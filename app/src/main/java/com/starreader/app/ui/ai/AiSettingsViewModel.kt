@@ -6,6 +6,8 @@ import com.starreader.app.data.prefs.AiPreferences
 import com.starreader.app.data.prefs.AiProfile
 import com.starreader.app.data.prefs.AiSettings
 import com.starreader.app.net.AiClient
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -25,6 +27,9 @@ data class AiSettingsUiState(
     val temperature: Float = 0.7f,
     val testing: Boolean = false,
     val testResult: String? = null,
+    val availableModels: List<String> = emptyList(),
+    val fetchingModels: Boolean = false,
+    val modelFetchHint: String? = null,
     val message: String? = null
 ) {
     val inEditor: Boolean get() = isNew || editing != null
@@ -41,6 +46,8 @@ class AiSettingsViewModel(
     private val _ui = MutableStateFlow(AiSettingsUiState())
     val ui: StateFlow<AiSettingsUiState> = _ui.asStateFlow()
 
+    private var autoFetchJob: Job? = null
+
     fun startCreate() {
         _ui.value = AiSettingsUiState(
             isNew = true,
@@ -49,6 +56,7 @@ class AiSettingsViewModel(
     }
 
     fun startEdit(profile: AiProfile) {
+        autoFetchJob?.cancel()
         _ui.value = AiSettingsUiState(
             editing = profile,
             name = profile.name,
@@ -58,9 +66,13 @@ class AiSettingsViewModel(
             systemPrompt = profile.systemPrompt,
             temperature = profile.temperature
         )
+        if (profile.apiKey.trim().length >= 8 && profile.baseUrl.startsWith("http", true)) {
+            fetchModels(silent = true)
+        }
     }
 
     fun cancelEdit() {
+        autoFetchJob?.cancel()
         _ui.value = AiSettingsUiState()
     }
 
@@ -69,11 +81,71 @@ class AiSettingsViewModel(
     }
 
     fun updateBaseUrl(value: String) {
-        _ui.value = _ui.value.copy(baseUrl = value, testResult = null)
+        _ui.value = _ui.value.copy(
+            baseUrl = value,
+            testResult = null,
+            availableModels = emptyList(),
+            modelFetchHint = null
+        )
+        scheduleAutoFetchModels()
     }
 
     fun updateApiKey(value: String) {
-        _ui.value = _ui.value.copy(apiKey = value, testResult = null)
+        _ui.value = _ui.value.copy(
+            apiKey = value,
+            testResult = null,
+            modelFetchHint = null
+        )
+        scheduleAutoFetchModels()
+    }
+
+    private fun scheduleAutoFetchModels() {
+        autoFetchJob?.cancel()
+        val state = _ui.value
+        val url = state.baseUrl.trim()
+        val key = state.apiKey.trim()
+        if (key.length < 10 || (!url.startsWith("http://", true) && !url.startsWith("https://", true))) {
+            return
+        }
+        autoFetchJob = viewModelScope.launch {
+            delay(650L)
+            fetchModels(silent = true)
+        }
+    }
+
+    fun fetchModels(silent: Boolean = false) {
+        val state = _ui.value
+        val url = state.baseUrl.trim()
+        val key = state.apiKey.trim()
+        if (key.isBlank() || url.isBlank()) {
+            if (!silent) {
+                _ui.value = state.copy(modelFetchHint = "请先填写接口地址和 API Key")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _ui.value = _ui.value.copy(fetchingModels = true, modelFetchHint = null)
+            val result = client.fetchModels(url, key)
+            result.onSuccess { models ->
+                val cur = _ui.value
+                val autoSelected = when {
+                    cur.modelId.isBlank() -> models.first()
+                    cur.isNew && cur.modelId == "deepseek-chat" && "deepseek-chat" !in models -> models.first()
+                    else -> cur.modelId
+                }
+                _ui.value = cur.copy(
+                    fetchingModels = false,
+                    availableModels = models,
+                    modelId = autoSelected,
+                    modelFetchHint = "已自动拉取 ${models.size} 个可用模型，点击下方直接选择"
+                )
+            }.onFailure { err ->
+                _ui.value = _ui.value.copy(
+                    fetchingModels = false,
+                    modelFetchHint = if (silent) null else "拉取模型失败：${err.message ?: "请手动填写"}"
+                )
+            }
+        }
     }
 
     fun updateModelId(value: String) {

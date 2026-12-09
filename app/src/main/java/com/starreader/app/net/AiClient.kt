@@ -130,6 +130,64 @@ class AiClient(
         }
     }
 
+    /** 拉取服务端可用模型列表：`GET {baseUrl}/models` */
+    suspend fun fetchModels(baseUrl: String, apiKey: String): Result<List<String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanKey = apiKey.trim()
+            if (cleanKey.isBlank()) throw IOException("请先填写 API Key")
+            val normalized = baseUrl.trim()
+                .trimEnd('/')
+                .removeSuffix("/chat/completions")
+                .removeSuffix("/models")
+            if (!normalized.startsWith("http://", true) && !normalized.startsWith("https://", true)) {
+                throw IOException("请先填写正确的接口地址（以 http:// 或 https:// 开头）")
+            }
+            val url = "$normalized/models"
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $cleanKey")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                val text = runCatching { response.body?.string() }.getOrNull().orEmpty()
+                if (!response.isSuccessful) throw IOException(httpError(response.code, text))
+                val ids = LinkedHashSet<String>()
+                val rootObj = runCatching { JSONObject(text) }.getOrNull()
+                if (rootObj != null) {
+                    val data = rootObj.optJSONArray("data") ?: rootObj.optJSONArray("models")
+                    if (data != null) {
+                        for (i in 0 until data.length()) {
+                            val item = data.opt(i)
+                            val id = when (item) {
+                                is JSONObject -> item.safeOptString("id").ifBlank { item.safeOptString("name") }
+                                is String -> item
+                                else -> ""
+                            }.trim()
+                            if (id.isNotEmpty()) ids.add(id)
+                        }
+                    }
+                } else {
+                    val arr = runCatching { JSONArray(text) }.getOrNull()
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val item = arr.opt(i)
+                            val id = when (item) {
+                                is JSONObject -> item.safeOptString("id").ifBlank { item.safeOptString("name") }
+                                is String -> item
+                                else -> ""
+                            }.trim()
+                            if (id.isNotEmpty()) ids.add(id)
+                        }
+                    }
+                }
+                if (ids.isEmpty()) throw IOException("接口未返回可用模型列表，可手动填写模型 ID")
+                ids.sorted()
+            }
+        }
+    }
+
     /** 测试连接：发一条极短请求，返回可读结果 */
     suspend fun testConnection(profile: AiProfile): Result<String> = withContext(Dispatchers.IO) {
         runCatching {

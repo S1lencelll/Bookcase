@@ -26,8 +26,8 @@ data class WebSearchBundle(
 /**
  * 通用客户端联网检索引擎：
  * 1) 若用户输入包含 http(s) 网页链接，直接抓取网页正文交给模型分析；
- * 2) 否则并发/回退检索 Bing CN 与 DuckDuckGo，把实时搜索结果注入上下文；
- * 兼容 DeepSeek / Kimi / 通义 / OpenRouter / 各类中转站，不依赖模型端私有工具协议。
+ * 2) 否则依次尝试 360 搜索（www.so.com，国内直连稳定且不截断中文）→ 国际版 Bing（www.bing.com）→ DuckDuckGo；
+ * 3) 把真实检索到的标题、摘要与链接注入模型上下文，支持搜索小说资源、在线阅读网址与最新资讯。
  */
 object AiWebSearch {
 
@@ -64,28 +64,42 @@ object AiWebSearch {
             }
         }
 
-        // 2. 常规关键词联网搜索（Bing CN 优先，失败回退 DuckDuckGo HTML）
-        val query = userMessage.trim().take(120)
+        // 2. 清理口语化冗余，提取更精准的搜索词
+        val query = buildSearchQuery(userMessage)
         if (query.isBlank()) return@withContext null
 
-        val hits = searchBingCn(query).ifEmpty { searchDuckDuckGo(query) }
+        // 优先 360 搜索（国内免代理稳定不截断 UTF-8），其次国际版 Bing，最后 DuckDuckGo
+        val hits = search360(query)
+            .ifEmpty { searchBingGlobal(query) }
+            .ifEmpty { searchDuckDuckGo(query) }
+
         if (hits.isEmpty()) return@withContext null
 
         val prompt = buildString {
-            appendLine("【联网实时搜索参考资料（当前日期：$today）】")
+            appendLine("【联网实时搜索参考资料（当前日期：$today，关键词：$query）】")
             hits.forEachIndexed { idx, item ->
                 appendLine("[${idx + 1}] ${item.title}")
                 if (item.snippet.isNotBlank()) appendLine("摘要：${item.snippet}")
                 if (item.url.isNotBlank()) appendLine("链接：${item.url}")
                 appendLine()
             }
-            appendLine("请优先参考以上最新联网检索信息回答用户问题；若资料不足请如实说明，不要编造。")
+            appendLine("请基于以上联网检索到的真实资料回答用户问题：")
+            appendLine("1. 若用户正在找小说资源、书名或在线阅读网址，请将上方相关结果中的真实标题、简介与链接清晰列出，方便用户复制网址到书架「粘贴网页链接读小说」中导入；")
+            appendLine("2. 不要编造搜索结果里未出现的链接或具体情节；若结果不足请如实说明。")
         }
         WebSearchBundle(
             contextPrompt = prompt,
             sourceCount = hits.size,
             summaryLabel = "已联网检索 ${hits.size} 条参考资料"
         )
+    }
+
+    private fun buildSearchQuery(raw: String): String {
+        val cleaned = raw.trim()
+            .replace(Regex("^(帮我|请帮我|麻烦|你能|可以|能不能|请问)"), "")
+            .replace(Regex("[？?！!。]+$"), "")
+            .trim()
+        return (cleaned.ifBlank { raw.trim() }).take(80)
     }
 
     private fun fetchUrlSummary(url: String): String? {
@@ -112,10 +126,11 @@ object AiWebSearch {
         }.getOrNull()
     }
 
-    private fun searchBingCn(query: String): List<WebSearchSnippet> {
+    /** 360 搜索（www.so.com）：国内直连可用，UTF-8 中文完整，res-title 带 data-mdurl 真实目标链接 */
+    private fun search360(query: String): List<WebSearchSnippet> {
         return runCatching {
             val encoded = URLEncoder.encode(query, "UTF-8")
-            val url = "https://cn.bing.com/search?q=$encoded&setlang=zh-Hans"
+            val url = "https://www.so.com/s?q=$encoded"
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", UA)
@@ -125,17 +140,50 @@ object AiWebSearch {
                 if (!resp.isSuccessful) return emptyList()
                 val html = resp.body?.string().orEmpty()
                 val doc = Jsoup.parse(html, url)
-                val out = ArrayList<WebSearchSnippet>(5)
+                val out = ArrayList<WebSearchSnippet>(6)
+                for (li in doc.select("li.res-list")) {
+                    val a = li.selectFirst("h3.res-title a") ?: continue
+                    val title = a.text().trim()
+                    val href = a.attr("data-mdurl").trim()
+                        .ifBlank { a.absUrl("href").trim() }
+                        .ifBlank { a.attr("href").trim() }
+                    val snippet = li.selectFirst(".res-desc, .res-rich, p")
+                        ?.text()?.trim().orEmpty()
+                    if (title.isNotBlank() && href.startsWith("http", ignoreCase = true)) {
+                        out.add(WebSearchSnippet(title, href, snippet.take(240)))
+                    }
+                    if (out.size >= 6) break
+                }
+                out
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /** 国际版 Bing（www.bing.com），避免 cn.bing.com 截断中文查询词的问题 */
+    private fun searchBingGlobal(query: String): List<WebSearchSnippet> {
+        return runCatching {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val url = "https://www.bing.com/search?q=$encoded"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", UA)
+                .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                val html = resp.body?.string().orEmpty()
+                val doc = Jsoup.parse(html, url)
+                val out = ArrayList<WebSearchSnippet>(6)
                 for (li in doc.select("li.b_algo")) {
                     val a = li.selectFirst("h2 a") ?: continue
                     val title = a.text().trim()
                     val href = a.absUrl("href").ifBlank { a.attr("href").trim() }
                     val snippet = li.selectFirst(".b_caption p, .b_lineclamp2, .b_lineclamp3, .b_lineclamp4")
                         ?.text()?.trim().orEmpty()
-                    if (title.isNotBlank()) {
-                        out.add(WebSearchSnippet(title, href, snippet.take(220)))
+                    if (title.isNotBlank() && href.startsWith("http", ignoreCase = true)) {
+                        out.add(WebSearchSnippet(title, href, snippet.take(240)))
                     }
-                    if (out.size >= 5) break
+                    if (out.size >= 6) break
                 }
                 out
             }
@@ -155,16 +203,16 @@ object AiWebSearch {
                 if (!resp.isSuccessful) return emptyList()
                 val html = resp.body?.string().orEmpty()
                 val doc = Jsoup.parse(html, url)
-                val out = ArrayList<WebSearchSnippet>(5)
+                val out = ArrayList<WebSearchSnippet>(6)
                 for (el in doc.select(".result")) {
                     val a = el.selectFirst("a.result__a") ?: continue
                     val title = a.text().trim()
                     val href = a.absUrl("href").ifBlank { a.attr("href").trim() }
                     val snippet = el.selectFirst(".result__snippet")?.text()?.trim().orEmpty()
-                    if (title.isNotBlank()) {
-                        out.add(WebSearchSnippet(title, href, snippet.take(220)))
+                    if (title.isNotBlank() && href.startsWith("http", ignoreCase = true)) {
+                        out.add(WebSearchSnippet(title, href, snippet.take(240)))
                     }
-                    if (out.size >= 5) break
+                    if (out.size >= 6) break
                 }
                 out
             }

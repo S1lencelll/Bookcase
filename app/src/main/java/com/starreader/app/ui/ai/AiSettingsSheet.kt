@@ -10,9 +10,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,7 +28,9 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Science
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -42,6 +48,9 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -281,14 +290,132 @@ private fun ProfileEditor(viewModel: AiSettingsViewModel, ui: AiSettingsUiState)
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(10.dp))
+        var showModelPicker by remember { mutableStateOf(false) }
         OutlinedTextField(
             value = ui.modelId,
             onValueChange = viewModel::updateModelId,
-            label = { Text("模型 ID") },
+            label = { Text("模型 ID（填完 Key 后自动拉取）") },
             placeholder = { Text("deepseek-chat") },
             singleLine = true,
+            trailingIcon = {
+                if (ui.fetchingModels) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = AccentRed
+                    )
+                } else {
+                    IconButton(onClick = { viewModel.fetchModels(silent = false) }) {
+                        Icon(
+                            Icons.Filled.Refresh,
+                            contentDescription = "拉取模型列表",
+                            tint = AccentRed
+                        )
+                    }
+                }
+            },
             modifier = Modifier.fillMaxWidth()
         )
+        ui.modelFetchHint?.let { hint ->
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = hint,
+                fontSize = 11.sp,
+                color = if (hint.startsWith("拉取模型失败")) MaterialTheme.colorScheme.error else AccentRed
+            )
+        }
+        if (ui.availableModels.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LazyRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(ui.availableModels.take(12)) { model ->
+                        val selected = model == ui.modelId
+                        Surface(
+                            onClick = { viewModel.updateModelId(model) },
+                            shape = RoundedCornerShape(50),
+                            color = if (selected) AccentRed else MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                text = model,
+                                fontSize = 11.sp,
+                                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+                if (ui.availableModels.size > 6) {
+                    TextButton(onClick = { showModelPicker = true }) {
+                        Text("全部(${ui.availableModels.size})", fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+        if (showModelPicker) {
+            var filter by remember { mutableStateOf("") }
+            val filtered = remember(ui.availableModels, filter) {
+                val q = filter.trim()
+                if (q.isEmpty()) ui.availableModels
+                else ui.availableModels.filter { it.contains(q, ignoreCase = true) }
+            }
+            AlertDialog(
+                onDismissRequest = { showModelPicker = false },
+                title = { Text("选择模型（共 ${ui.availableModels.size} 个）", fontSize = 16.sp) },
+                text = {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = filter,
+                            onValueChange = { filter = it },
+                            placeholder = { Text("搜索模型名…", fontSize = 12.sp) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
+                            items(filtered) { model ->
+                                val selected = model == ui.modelId
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            viewModel.updateModelId(model)
+                                            showModelPicker = false
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = model,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) AccentRed else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (selected) {
+                                        Icon(
+                                            Icons.Filled.Check,
+                                            contentDescription = null,
+                                            tint = AccentRed,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showModelPicker = false }) { Text("关闭") }
+                }
+            )
+        }
         Spacer(Modifier.height(10.dp))
         OutlinedTextField(
             value = ui.systemPrompt,
