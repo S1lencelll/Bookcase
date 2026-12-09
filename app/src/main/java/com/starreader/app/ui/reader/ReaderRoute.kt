@@ -191,7 +191,7 @@ fun ReaderRoute(
     val characterBusy by viewModel.characterBusy.collectAsStateWithLifecycle()
     val characterMessage by viewModel.characterMessage.collectAsStateWithLifecycle()
 
-    // 伴读上下文跟着章节走：切章后新建会话，避免把上一章的内容带进新提问
+    // 伴读上下文跟着章节走：切章后新建会话，且在正文加载完成后实时同步最新书名与章节内容
     val companionViewModel: AiCompanionViewModel = viewModel(
         key = "companion-$bookId-${state.chapterIndex}",
         factory = viewModelFactory {
@@ -210,6 +210,18 @@ fun ReaderRoute(
             }
         }
     )
+
+    LaunchedEffect(book?.title, state.chapterIndex, state.chapterTitle, state.displayContent) {
+        companionViewModel.updateContext(
+            CompanionContext(
+                bookTitle = book?.title ?: "",
+                chapterIndex = state.chapterIndex,
+                chapterTitle = state.chapterTitle,
+                chapterText = state.displayContent,
+                selectedText = null
+            )
+        )
+    }
 
     val ruleViewModel: RuleViewModel = viewModel(
         key = "rules-$bookId",

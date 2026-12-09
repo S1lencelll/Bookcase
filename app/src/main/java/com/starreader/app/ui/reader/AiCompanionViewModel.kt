@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -32,12 +33,16 @@ data class CompanionMessage(
 
 class AiCompanionViewModel(
     private val client: AiClient,
-    aiPreferences: AiPreferences,
-    private val context: CompanionContext
+    private val aiPreferences: AiPreferences,
+    private var context: CompanionContext
 ) : ViewModel() {
 
     val settings: StateFlow<AiSettings> = aiPreferences.aiSettings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AiSettings())
+
+    fun updateContext(newContext: CompanionContext) {
+        context = newContext
+    }
 
     private val _messages = MutableStateFlow<List<CompanionMessage>>(emptyList())
     val messages: StateFlow<List<CompanionMessage>> = _messages.asStateFlow()
@@ -54,18 +59,20 @@ class AiCompanionViewModel(
         val text = question.trim()
         if (text.isEmpty() || _busy.value) return
 
-        val profile = settings.value.activeProfile
-        if (profile == null || profile.apiKey.isBlank()) {
-            _error.value = "还没有配置 AI，请到「我的 → AI 配置」里添加一套"
-            return
-        }
-
         _error.value = null
-        _messages.value = _messages.value + CompanionMessage("user", text)
-        _messages.value = _messages.value + CompanionMessage("assistant", "")
         _busy.value = true
 
         job = viewModelScope.launch {
+            val profile = aiPreferences.aiSettings.first().activeProfile
+            if (profile == null || profile.apiKey.isBlank()) {
+                _error.value = "还没有配置 AI，请到「我的 → AI 配置」里添加一套"
+                _busy.value = false
+                return@launch
+            }
+
+            _messages.value = _messages.value + CompanionMessage("user", text)
+            _messages.value = _messages.value + CompanionMessage("assistant", "")
+
             val payload = buildPayload(profile.systemPrompt)
             client.streamChat(profile, payload).collect { event ->
                 when (event) {

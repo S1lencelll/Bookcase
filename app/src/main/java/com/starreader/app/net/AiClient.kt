@@ -108,12 +108,12 @@ class AiClient(
         awaitClose { runCatching { call.cancel() } }
     }.buffer(Channel.UNLIMITED)
 
-    /** 非流式补全（用于摘要、人物卡、润色这类一次性任务） */
+    /** 非流式补全（用于摘要、人物卡、润色这类一次性任务；若中转站仅支持流式或返回空正文则自动回退流式聚合） */
     suspend fun complete(
         profile: AiProfile,
         messages: List<ChatMessage>
     ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        val direct = runCatching {
             val body = buildRequestBody(profile, messages, stream = false)
             val request = Request.Builder()
                 .url(profile.chatCompletionsUrl)
@@ -126,6 +126,27 @@ class AiClient(
                 val text = runCatching { response.body?.string() }.getOrNull().orEmpty()
                 if (!response.isSuccessful) throw IOException(httpError(response.code, text))
                 extractContent(text)
+            }
+        }
+        val directText = direct.getOrNull().orEmpty().trim()
+        if (directText.isNotEmpty()) return@withContext Result.success(directText)
+
+        // 自动回退流式聚合，兼容只支持 stream=true 的中转站/思考模型
+        runCatching {
+            val sb = StringBuilder()
+            var streamErr: String? = null
+            streamChat(profile, messages).collect { event ->
+                when (event) {
+                    is AiStreamEvent.Delta -> sb.append(event.text)
+                    is AiStreamEvent.Failed -> streamErr = event.message
+                    else -> Unit
+                }
+            }
+            val collected = sb.toString().trim()
+            if (collected.isNotEmpty()) {
+                collected
+            } else {
+                throw IOException(streamErr ?: direct.exceptionOrNull()?.message ?: "模型未返回有效内容")
             }
         }
     }

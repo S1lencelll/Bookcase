@@ -251,7 +251,7 @@ private fun MessageBubble(message: CompanionMessage) {
             }
 
             val text = message.content
-            if (text.isNotEmpty() || isUser) {
+            if (text.isNotEmpty() || isUser || reasoning.isNullOrBlank()) {
                 Box(
                     modifier = Modifier
                         .clip(

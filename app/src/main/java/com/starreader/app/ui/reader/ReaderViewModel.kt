@@ -398,7 +398,10 @@ class ReaderViewModel(
                 return@launch
             }
             val state = _uiState.value
-            val book = book.value ?: return@launch
+            val book = book.value ?: repository.getBook(bookId) ?: run {
+                _summaryError.value = "书籍信息尚未加载完成，请稍后再试"
+                return@launch
+            }
 
             _summaryLoading.value = true
             _summaryError.value = null
@@ -454,7 +457,10 @@ class ReaderViewModel(
                 return@launch
             }
             val state = _uiState.value
-            val book = book.value ?: return@launch
+            val book = book.value ?: repository.getBook(bookId) ?: run {
+                _characterMessage.value = "书籍信息尚未加载完成，请稍后再试"
+                return@launch
+            }
 
             _characterBusy.value = true
             _characterMessage.value = null
@@ -467,6 +473,15 @@ class ReaderViewModel(
                 if (text.isBlank()) continue
                 digest.append("第 ").append(index + 1).append(" 章 ").append(chapter.title).append("\n")
                 digest.append(text.take(1800)).append("\n\n")
+            }
+            if (digest.isEmpty() && state.displayContent.isNotBlank()) {
+                digest.append("第 ").append(state.chapterIndex + 1).append(" 章 ").append(state.chapterTitle).append("\n")
+                digest.append(state.displayContent.take(3000)).append("\n\n")
+            }
+            if (digest.isEmpty()) {
+                _characterMessage.value = "当前章节暂无可分析的正文内容"
+                _characterBusy.value = false
+                return@launch
             }
 
             val existing = characters.value.joinToString("\n") { "${it.name}：${it.summary}" }
@@ -510,12 +525,28 @@ class ReaderViewModel(
     }
 
     private fun parseCharacterCards(raw: String, chapterIndex: Int): List<CharacterCardEntity> {
-        val start = raw.indexOf('[')
-        val end = raw.lastIndexOf(']')
-        if (start < 0 || end <= start) return emptyList()
-        val json = raw.substring(start, end + 1)
+        val cleaned = raw.trim()
+            .replace(Regex("^```(?:json)?\\s*", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s*```$"), "")
+            .trim()
+        val array = runCatching {
+            val start = cleaned.indexOf('[')
+            val end = cleaned.lastIndexOf(']')
+            if (start >= 0 && end > start) {
+                JSONArray(cleaned.substring(start, end + 1))
+            } else {
+                val objStart = cleaned.indexOf('{')
+                val objEnd = cleaned.lastIndexOf('}')
+                if (objStart >= 0 && objEnd > objStart) {
+                    val root = org.json.JSONObject(cleaned.substring(objStart, objEnd + 1))
+                    root.optJSONArray("characters") ?: root.optJSONArray("data") ?: root.optJSONArray("list")
+                } else {
+                    null
+                }
+            }
+        }.getOrNull() ?: return emptyList()
+
         return runCatching {
-            val array = JSONArray(json)
             buildList {
                 for (i in 0 until array.length()) {
                     val obj = array.optJSONObject(i) ?: continue
