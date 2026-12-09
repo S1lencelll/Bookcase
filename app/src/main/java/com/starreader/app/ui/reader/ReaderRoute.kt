@@ -591,7 +591,7 @@ private fun ReaderContent(
     var showBookmarks by remember { mutableStateOf(false) }
 
     var liveOffset by remember(state.loadToken) {
-        mutableIntStateOf(if (state.initialCharOffset == Int.MAX_VALUE) 0 else state.initialCharOffset)
+        mutableIntStateOf(state.initialCharOffset)
     }
 
     val clockText by produceState(initialValue = currentTime()) {
@@ -686,7 +686,7 @@ private fun ReaderContent(
         val paragraphs = remember(formattedContent) { splitParagraphs(formattedContent) }
         val measurer = rememberTextMeasurer()
 
-        var pages by remember { mutableStateOf<List<ChapterPaginator.Page>>(emptyList()) }
+        var pages by remember(state.loadToken) { mutableStateOf<List<ChapterPaginator.Page>>(emptyList()) }
         var paginating by remember { mutableStateOf(false) }
 
         LaunchedEffect(
@@ -701,7 +701,7 @@ private fun ReaderContent(
             contentHeightPx
         ) {
             if (settings.pageMode != PageMode.SCROLL && contentWidthPx > 0 && contentHeightPx > 0) {
-                paginating = true
+                if (pages.isEmpty()) paginating = true
                 pages = withContext(Dispatchers.Default) {
                     ChapterPaginator(measurer, textStyle, contentWidthPx, contentHeightPx)
                         .paginate(formattedContent)
@@ -724,7 +724,7 @@ private fun ReaderContent(
                     }
                 }
 
-                pages.isEmpty() || paginating -> {
+                pages.isEmpty() -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("正在排版…", color = foreground.copy(alpha = 0.5f))
                     }
@@ -743,7 +743,7 @@ private fun ReaderContent(
                         foregroundColor = foreground,
                         isDark = theme.isDark,
                         frameInsets = frameInsets,
-                        initialCharOffset = state.initialCharOffset,
+                        initialCharOffset = liveOffset,
                         loadToken = state.loadToken,
                         highlightCharRange = highlightSentence?.let { it.startChar..it.endChar },
                         turnCommands = turnCommands,

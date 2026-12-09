@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -71,7 +72,10 @@ fun AiChatScreen(viewModel: AiChatViewModel, onBack: () -> Unit) {
     val sessions by viewModel.sessions.collectAsStateWithLifecycle()
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val streaming by viewModel.streaming.collectAsStateWithLifecycle()
+    val reasoning by viewModel.reasoning.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
+    val webSearchEnabled by viewModel.webSearchEnabled.collectAsStateWithLifecycle()
+    val searchStatus by viewModel.searchStatus.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
 
     var input by remember { mutableStateOf("") }
@@ -142,9 +146,36 @@ fun AiChatScreen(viewModel: AiChatViewModel, onBack: () -> Unit) {
                             reasoning = message.reasoning
                         )
                     }
-                    if (streaming.isNotEmpty()) {
+                    if (streaming.isNotEmpty() || reasoning.isNotEmpty() || searchStatus != null) {
                         item {
-                            ChatBubble(role = "assistant", content = streaming, reasoning = null)
+                            Column {
+                                searchStatus?.let { hint ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(bottom = 6.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Language,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(13.dp),
+                                            tint = AccentRed
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            hint,
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                if (streaming.isNotEmpty() || reasoning.isNotEmpty()) {
+                                    ChatBubble(
+                                        role = "assistant",
+                                        content = streaming,
+                                        reasoning = reasoning.ifBlank { null }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -186,8 +217,41 @@ fun AiChatScreen(viewModel: AiChatViewModel, onBack: () -> Unit) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    onClick = viewModel::toggleWebSearch,
+                    shape = RoundedCornerShape(50),
+                    color = if (webSearchEnabled) AccentRed.copy(alpha = 0.14f)
+                    else MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Filled.Language,
+                            contentDescription = null,
+                            modifier = Modifier.size(13.dp),
+                            tint = if (webSearchEnabled) AccentRed else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (webSearchEnabled) "联网搜索：已开启" else "联网搜索：已关闭",
+                            fontSize = 11.sp,
+                            fontWeight = if (webSearchEnabled) FontWeight.Medium else FontWeight.Normal,
+                            color = if (webSearchEnabled) AccentRed else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.Bottom
             ) {
                 OutlinedTextField(

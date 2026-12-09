@@ -299,6 +299,7 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
         if (allBooks.isEmpty() && !state.isSearching) {
             EmptyShelf(
                 onImport = { importLauncher.launch(BOOK_PICKER_MIME) },
+                onWebImport = { showWebDialog = true },
                 onScan = { startScan() },
                 onOpenRules = { showRules = true }
             )
@@ -1478,6 +1479,7 @@ private fun BookCover(
 @Composable
 private fun EmptyShelf(
     onImport: () -> Unit,
+    onWebImport: () -> Unit,
     onScan: () -> Unit,
     onOpenRules: () -> Unit
 ) {
@@ -1534,6 +1536,13 @@ private fun EmptyShelf(
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(10.dp))
+        QuickEntry(
+            icon = Icons.Filled.Language,
+            title = "粘贴网页链接读小说",
+            subtitle = "直接输入小说目录页或章节网址在线追更",
+            onClick = onWebImport
         )
         Spacer(Modifier.height(10.dp))
         QuickEntry(

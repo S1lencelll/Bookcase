@@ -37,7 +37,7 @@ object WebNovelParser {
                     .flatMap { node -> collectLinks(node) }
             }
         } else {
-            heuristicTocLinks(doc)
+            heuristicTocLinks(doc, baseUrl)
         }
 
         val entries = links
@@ -120,43 +120,115 @@ object WebNovelParser {
         return node.select("a[href]").map { it.text() to it.attr("href") }
     }
 
+    private val CHAPTER_LINK_REGEX = Regex(
+        """(第\s*[零一二三四五六七八九十百千万两〇0-9]+\s*[章回节卷集部篇话]|Chapter\s*\d+|序章|楔子|引子|番外|后记|尾声|终章|^\s*\d{1,5}[\.、\s]\s*\S+)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val NOISE_LINK_REGEX = Regex(
+        """^(首页|主页|返回首页|返回目录|目录|章节目录|书架|加入书架|我的书架|投推荐票|推荐票|投票|收藏|上一页|下一页|上一章|下一章|登录|注册|搜索|报错|举报|客户端|下载|排行榜|分类|全本|完本|完结|书库)$"""
+    )
+
+    private val TOC_CONTAINER_HINT = Regex("""(list|chapter|catalog|dir|menu|mulu|volume|zj|book_list)""", RegexOption.IGNORE_CASE)
+    private val BAD_CONTAINER_HINT = Regex("""(nav|header|footer|hot|recommend|rank|related|sidebar|comment|crumb|bread|latest|newlist)""", RegexOption.IGNORE_CASE)
+
     /**
-     * 目录页启发式：找「链接最密集」的容器，只保留同一路径段下的链接，
-     * 避免把导航栏、友情链接算进章节。
+     * 智能目录页启发式：
+     * 1) 剔除页眉/页脚/导航栏，避免把导航和推荐书单当成章节；
+     * 2) 识别 <dl> 内常见的「最新章节」+「正文卷」结构，自动跳过置顶的最新章节重复区；
+     * 3) 结合章节名正则命中率、容器语义权重、紧凑度打分，优先选最内层的真目录容器。
      */
-    private fun heuristicTocLinks(doc: Document): List<Pair<String, String>> {
-        val candidates = doc.select("ul,div,dl,table,article,section")
-        var best: Element? = null
-        var bestScore = 0
+    private fun heuristicTocLinks(doc: Document, baseUrl: String): List<Pair<String, String>> {
+        val cleaned = doc.clone()
+        cleaned.select("header, nav, footer, aside, script, style, noscript").remove()
+
+        val candidates = cleaned.select("dl, ul, ol, div, section, article, table")
+        var bestLinks: List<Pair<String, String>> = emptyList()
+        var bestScore = Double.NEGATIVE_INFINITY
 
         candidates.forEach { element ->
-            val links = element.select("a[href]")
-            if (links.size < 5) return@forEach
-            val score = links.size
+            val rawLinks = extractCandidateLinks(element, baseUrl)
+            if (rawLinks.size < 3) return@forEach
+
+            val chapterHits = rawLinks.count { (text, _) -> CHAPTER_LINK_REGEX.containsMatchIn(text) }
+            val hitRatio = chapterHits.toDouble() / rawLinks.size.toDouble()
+
+            val idClass = "${element.id()} ${element.className()}"
+            var score = chapterHits * 4.5 + rawLinks.size * 0.45 + hitRatio * 30.0
+            if (TOC_CONTAINER_HINT.containsMatchIn(idClass)) score += 25.0
+            if (BAD_CONTAINER_HINT.containsMatchIn(idClass)) score -= 45.0
+            // 同等章节数下，优先选更紧凑的内层容器（避免选到包裹整页的大 div）
+            val nestedContainerPenalty = element.select("div, ul, dl, table").size * 0.6
+            score -= nestedContainerPenalty
+
             if (score > bestScore) {
                 bestScore = score
-                best = element
+                bestLinks = rawLinks
             }
         }
 
-        val root = best ?: return emptyList()
-        val links = root.select("a[href]")
-            .map { it.text().trim() to it.attr("href") }
-            .filter { (text, href) -> text.isNotEmpty() && href.isNotBlank() }
+        if (bestLinks.isEmpty()) return emptyList()
 
-        // 取出现次数最多的首段路径，过滤掉无关链接
-        val prefix = links
-            .map { (_, href) -> href.substringBeforeLast('/') }
+        // 若绝大多数链接符合章节名特征，直接按目录顺序过滤掉极少数非章节杂项
+        val chapterHits = bestLinks.count { (text, _) -> CHAPTER_LINK_REGEX.containsMatchIn(text) }
+        if (chapterHits >= 3 && chapterHits * 2 >= bestLinks.size) {
+            return bestLinks.filter { (text, _) -> !NOISE_LINK_REGEX.matches(text) }
+        }
+
+        // 否则按标准化后的父路径分组，取最密集的一组作为章节列表
+        val prefix = bestLinks
+            .map { (_, absHref) -> absHref.substringBeforeLast('/') }
             .groupingBy { it }
             .eachCount()
             .maxByOrNull { it.value }
             ?.key
 
         return if (prefix.isNullOrBlank()) {
-            links
+            bestLinks
         } else {
-            links.filter { (_, href) -> href.startsWith(prefix) }
+            bestLinks.filter { (_, absHref) -> absHref.startsWith(prefix) }
         }
+    }
+
+    /** 从单个候选容器提取链接；针对 <dl> 自动跳过「最新章节」区块 */
+    private fun extractCandidateLinks(element: Element, baseUrl: String): List<Pair<String, String>> {
+        val rawElements: List<Element> = if (element.tagName().equals("dl", ignoreCase = true)) {
+            val dts = element.select("> dt")
+            val hasMainBodyDt = dts.any { dt ->
+                val t = dt.text()
+                (t.contains("正文") || t.contains("全部") || t.contains("章节列表") || t.contains("目录")) &&
+                    !t.contains("最新")
+            }
+            if (hasMainBodyDt) {
+                val collected = ArrayList<Element>()
+                var skippingLatest = false
+                for (child in element.children()) {
+                    if (child.tagName().equals("dt", ignoreCase = true)) {
+                        val t = child.text()
+                        skippingLatest = t.contains("最新") && !t.contains("正文")
+                    } else if (!skippingLatest) {
+                        collected.addAll(child.select("a[href]"))
+                    }
+                }
+                collected
+            } else {
+                element.select("a[href]")
+            }
+        } else {
+            element.select("a[href]")
+        }
+
+        return rawElements
+            .mapNotNull { a ->
+                val text = a.text().trim()
+                val href = a.attr("href").trim()
+                if (text.isEmpty() || href.isEmpty()) return@mapNotNull null
+                if (href.startsWith("#") || href.startsWith("javascript", ignoreCase = true)) return@mapNotNull null
+                if (NOISE_LINK_REGEX.matches(text)) return@mapNotNull null
+                val abs = absUrl(baseUrl, href)
+                if (!abs.startsWith("http://", true) && !abs.startsWith("https://", true)) return@mapNotNull null
+                text to abs
+            }
     }
 
     /** 正文启发式：文本量最大且 <p> 最多的容器 */

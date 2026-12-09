@@ -9,6 +9,7 @@ import com.starreader.app.data.prefs.AiSettings
 import com.starreader.app.data.repo.AiRepository
 import com.starreader.app.net.AiClient
 import com.starreader.app.net.AiStreamEvent
+import com.starreader.app.net.AiWebSearch
 import com.starreader.app.net.ChatMessage
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -57,10 +58,20 @@ class AiChatViewModel(
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
+    private val _webSearchEnabled = MutableStateFlow(true)
+    val webSearchEnabled: StateFlow<Boolean> = _webSearchEnabled.asStateFlow()
+
+    private val _searchStatus = MutableStateFlow<String?>(null)
+    val searchStatus: StateFlow<String?> = _searchStatus.asStateFlow()
+
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
     private var job: Job? = null
+
+    fun toggleWebSearch() {
+        _webSearchEnabled.value = !_webSearchEnabled.value
+    }
 
     fun newSession() {
         stop()
@@ -99,6 +110,7 @@ class AiChatViewModel(
         _busy.value = true
         _streaming.value = ""
         _reasoning.value = ""
+        _searchStatus.value = null
 
         job = viewModelScope.launch {
             val sessionId = _sessionId.value ?: run {
@@ -109,12 +121,24 @@ class AiChatViewModel(
 
             aiRepository.appendMessage(sessionId, "user", content)
 
+            val webBundle = if (_webSearchEnabled.value) {
+                _searchStatus.value = "正在联网检索资料…"
+                val bundle = AiWebSearch.searchForPrompt(content)
+                _searchStatus.value = bundle?.summaryLabel ?: "联网未命中结果，改用模型直接回答"
+                bundle
+            } else {
+                null
+            }
+
             val history = aiRepository.getMessages(sessionId)
                 .filter { it.content.isNotBlank() }
                 .map { ChatMessage(it.role, it.content) }
 
             val payload = buildList {
                 add(ChatMessage.system(profile.systemPrompt))
+                if (webBundle != null) {
+                    add(ChatMessage.system(webBundle.contextPrompt))
+                }
                 addAll(history)
             }
 
@@ -150,6 +174,7 @@ class AiChatViewModel(
             }
             _streaming.value = ""
             _reasoning.value = ""
+            _searchStatus.value = null
             _busy.value = false
         }
     }
@@ -173,6 +198,7 @@ class AiChatViewModel(
         }
         _streaming.value = ""
         _reasoning.value = ""
+        _searchStatus.value = null
         _busy.value = false
     }
 
