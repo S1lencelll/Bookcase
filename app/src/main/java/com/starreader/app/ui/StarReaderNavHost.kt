@@ -27,6 +27,9 @@ fun StarReaderNavHost() {
         composable("main") {
             MainScaffold(
                 onOpenBook = { bookId -> navController.navigate("reader/$bookId") },
+                onOpenBookmark = { bookId, chapterIndex, charOffset ->
+                    navController.navigate("reader/$bookId?chapter=$chapterIndex&offset=$charOffset")
+                },
                 onOpenAiChat = { navController.navigate("ai_chat") }
             )
         }
@@ -48,12 +51,26 @@ fun StarReaderNavHost() {
         }
 
         composable(
-            route = "reader/{bookId}",
-            arguments = listOf(navArgument("bookId") { type = NavType.LongType })
+            route = "reader/{bookId}?chapter={chapter}&offset={offset}",
+            arguments = listOf(
+                navArgument("bookId") { type = NavType.LongType },
+                navArgument("chapter") {
+                    type = NavType.IntType
+                    defaultValue = -1
+                },
+                navArgument("offset") {
+                    type = NavType.IntType
+                    defaultValue = -1
+                }
+            )
         ) { entry ->
             val bookId = entry.arguments?.getLong("bookId") ?: 0L
+            val initialChapter = entry.arguments?.getInt("chapter") ?: -1
+            val initialOffset = entry.arguments?.getInt("offset") ?: -1
             ReaderRoute(
                 bookId = bookId,
+                initialChapter = initialChapter,
+                initialOffset = initialOffset,
                 onBack = { navController.popBackStack() }
             )
         }

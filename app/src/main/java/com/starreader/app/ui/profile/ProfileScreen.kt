@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.Rule
 import androidx.compose.material.icons.filled.Cached
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Cloud
@@ -143,6 +144,7 @@ fun ProfileRoute(onOpenAiChat: () -> Unit = {}) {
     var showReplaceRules by remember { mutableStateOf(false) }
     var showWebDav by remember { mutableStateOf(false) }
     var showUpdateSource by remember { mutableStateOf(false) }
+    var showDownloadCenter by remember { mutableStateOf(false) }
     var updateSourceUrl by remember { mutableStateOf("") }
     var updateMirror by remember { mutableStateOf("") }
 
@@ -301,6 +303,17 @@ fun ProfileRoute(onOpenAiChat: () -> Unit = {}) {
             }
 
             Spacer(Modifier.height(16.dp))
+            GroupTitle("下载")
+            ProfileGroupCard {
+                ProfileRow(
+                    icon = Icons.Filled.Download,
+                    title = "下载管理",
+                    subtitle = "后台缓存进度 / 暂停继续 / 重试失败章节",
+                    onClick = { showDownloadCenter = true }
+                )
+            }
+
+            Spacer(Modifier.height(16.dp))
             GroupTitle("更新")
             ProfileGroupCard {
                 ProfileRow(
@@ -370,6 +383,12 @@ fun ProfileRoute(onOpenAiChat: () -> Unit = {}) {
         com.starreader.app.ui.ai.ReplaceRuleSheet(
             viewModel = replaceRuleViewModel,
             onDismiss = { showReplaceRules = false }
+        )
+    }
+
+    if (showDownloadCenter) {
+        com.starreader.app.ui.downloads.DownloadCenterSheet(
+            onDismiss = { showDownloadCenter = false }
         )
     }
 

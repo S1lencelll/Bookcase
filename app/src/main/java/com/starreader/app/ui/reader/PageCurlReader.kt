@@ -38,12 +38,15 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.starreader.app.data.local.HighlightNoteEntity
 import com.starreader.app.data.prefs.PageMode
+import com.starreader.app.ui.stats.highlightTagColor
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import ptq.mpga.ptqbookpageview.widget.PTQBookPageView
@@ -93,6 +96,7 @@ fun InteractivePagedReader(
     initialCharOffset: Int,
     loadToken: Int,
     highlightCharRange: IntRange?,
+    chapterHighlights: List<HighlightNoteEntity> = emptyList(),
     turnCommands: Flow<TurnCommand>,
     onOffsetChanged: (Int) -> Unit,
     onMenuToggle: () -> Unit,
@@ -207,7 +211,7 @@ fun InteractivePagedReader(
         )
     }
 
-    val layoutCache = remember(pages, content, textStyle, contentW, contentH, highlightCharRange) {
+    val layoutCache = remember(pages, content, textStyle, contentW, contentH, highlightCharRange, chapterHighlights) {
         HashMap<Int, TextLayoutResult>(6)
     }
     val footerRightCache = remember(pages.size, overallPercentText, footerStyle, contentW) {
@@ -221,7 +225,7 @@ fun InteractivePagedReader(
             val safeStart = page.startChar.coerceIn(0, content.length)
             val safeEnd = page.endChar.coerceIn(safeStart, content.length)
             val slice = content.substring(safeStart, safeEnd)
-            val annotated = buildHighlightedText(slice, safeStart, highlightCharRange)
+            val annotated = buildHighlightedText(slice, safeStart, highlightCharRange, chapterHighlights)
             measurer.measure(
                 text = annotated,
                 style = textStyle,
@@ -278,6 +282,7 @@ fun InteractivePagedReader(
             footerLeftText,
             overallPercentText,
             highlightCharRange,
+            chapterHighlights,
             frameInsets,
             canvasSize
         ) {
@@ -716,14 +721,35 @@ private fun buildHalfPlaneClipPath(
 private fun buildHighlightedText(
     slice: String,
     pageStartChar: Int,
-    highlightCharRange: IntRange?
+    highlightCharRange: IntRange?,
+    chapterHighlights: List<HighlightNoteEntity> = emptyList()
 ): AnnotatedString {
-    if (highlightCharRange == null) return AnnotatedString(slice)
-    val start = (highlightCharRange.first - pageStartChar).coerceIn(0, slice.length)
-    val end = (highlightCharRange.last - pageStartChar).coerceIn(0, slice.length)
-    if (end <= start) return AnnotatedString(slice)
+    if (highlightCharRange == null && chapterHighlights.isEmpty()) return AnnotatedString(slice)
     return buildAnnotatedString {
         append(slice)
-        addStyle(SpanStyle(background = Color(0x382196F3)), start, end)
+        chapterHighlights.forEach { note ->
+            val q = note.quoteText.trim()
+            if (q.length >= 2) {
+                val idx = slice.indexOf(q)
+                if (idx >= 0) {
+                    val tagColor = highlightTagColor(note.colorTag)
+                    addStyle(
+                        SpanStyle(
+                            textDecoration = TextDecoration.Underline,
+                            background = tagColor.copy(alpha = 0.16f)
+                        ),
+                        idx,
+                        (idx + q.length).coerceAtMost(slice.length)
+                    )
+                }
+            }
+        }
+        if (highlightCharRange != null) {
+            val start = (highlightCharRange.first - pageStartChar).coerceIn(0, slice.length)
+            val end = (highlightCharRange.last - pageStartChar).coerceIn(0, slice.length)
+            if (end > start) {
+                addStyle(SpanStyle(background = Color(0x382196F3)), start, end)
+            }
+        }
     }
 }

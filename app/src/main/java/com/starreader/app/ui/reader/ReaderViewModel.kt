@@ -18,6 +18,7 @@ import com.starreader.app.data.prefs.TtsEngineKind
 import com.starreader.app.data.prefs.TtsSettings
 import com.starreader.app.data.repo.AiPrompts
 import com.starreader.app.data.repo.AiRepository
+import com.starreader.app.data.repo.AchievementEngine
 import com.starreader.app.data.repo.BookSearchHit
 import com.starreader.app.data.repo.LibraryRepository
 import com.starreader.app.data.repo.TextPurifyProcessor
@@ -26,6 +27,7 @@ import com.starreader.app.net.AiClient
 import com.starreader.app.net.ChatMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,6 +36,11 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import java.io.File
 
@@ -71,6 +78,7 @@ class ReaderViewModel(
     private val aiClient: AiClient,
     private val aiPreferences: AiPreferences,
     private val aiRepository: AiRepository,
+    private val legadoService: com.starreader.app.data.repo.LegadoService,
     private val bookId: Long,
     private val targetChapterIndex: Int = -1,
     private val targetCharOffset: Int = -1
@@ -356,13 +364,228 @@ class ReaderViewModel(
                 charOffset = originalOffset,
                 chapterCharCount = originalLength
             )
+            maybePromptFinish()
         }
     }
 
-    /** 阅读页前后台切换时累计阅读时长 */
+    // ---- 完结盖章 ----
+
+    private val _showFinishPrompt = MutableStateFlow(false)
+    val showFinishPrompt: StateFlow<Boolean> = _showFinishPrompt.asStateFlow()
+
+    private var finishPromptChecked = false
+
+    /** 进度首次越过 95% 且还没打过卡时，弹「星光通关盖章」 */
+    private suspend fun maybePromptFinish() {
+        if (finishPromptChecked) return
+        val target = book.value ?: return
+        val progress = runCatching { repository.getBook(bookId) }.getOrNull()?.progressPercent
+            ?: target.progressPercent
+        if (progress < 0.95f) return
+
+        finishPromptChecked = true
+        val existing = runCatching { repository.getBookReviews().firstOrNull { it.bookId == bookId } }
+            .getOrNull()
+        if (existing != null && existing.rating > 0) return
+        _showFinishPrompt.value = true
+    }
+
+    fun saveFinishReview(rating: Int, shortReview: String) {
+        viewModelScope.launch {
+            val target = book.value ?: return@launch
+            runCatching {
+                repository.saveBookReview(
+                    com.starreader.app.data.local.BookReviewEntity(
+                        bookId = bookId,
+                        bookTitle = target.title,
+                        rating = rating.coerceIn(1, 5),
+                        shortReview = shortReview.trim(),
+                        finishYear = java.util.Calendar.getInstance()
+                            .get(java.util.Calendar.YEAR),
+                        finishedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+            _showFinishPrompt.value = false
+            evaluateAchievements()
+        }
+    }
+
+    fun dismissFinishPrompt() {
+        _showFinishPrompt.value = false
+    }
+
+    /** 阅读页前后台切换时累计阅读时长（旧统计，保持不变） */
     fun recordReadingSeconds(seconds: Int) {
         if (seconds <= 0) return
         viewModelScope.launch { repository.addReadingSeconds(seconds.toLong()) }
+    }
+
+    // ---- 成就 ----
+
+    private val _achievementToast = MutableStateFlow<String?>(null)
+    val achievementToast: StateFlow<String?> = _achievementToast.asStateFlow()
+
+    /** 阅读结束/摘抄后调用，评估 10 枚徽章；有晋级就抛一个 Toast 文案 */
+    fun evaluateAchievements() {
+        viewModelScope.launch {
+            val update = runCatching { AchievementEngine.evaluate(repository) }.getOrNull() ?: return@launch
+            if (update.newlyUpgraded.isNotEmpty()) {
+                _achievementToast.value = update.newlyUpgraded.joinToString("、") {
+                    "${it.def.name} · ${it.tierName}"
+                }
+            }
+        }
+    }
+
+    fun consumeAchievementToast() {
+        _achievementToast.value = null
+    }
+
+    // ---- 换源 ----
+
+    private val _switchCandidates = MutableStateFlow<List<com.starreader.app.data.repo.SourceBook>>(emptyList())
+    val switchCandidates: StateFlow<List<com.starreader.app.data.repo.SourceBook>> =
+        _switchCandidates.asStateFlow()
+
+    private val _switchSearching = MutableStateFlow(false)
+    val switchSearching: StateFlow<Boolean> = _switchSearching.asStateFlow()
+
+    private val _switchMessage = MutableStateFlow<String?>(null)
+    val switchMessage: StateFlow<String?> = _switchMessage.asStateFlow()
+
+    fun findSwitchCandidates() {
+        if (_switchSearching.value) return
+        viewModelScope.launch {
+            val target = book.value ?: return@launch
+            _switchSearching.value = true
+            _switchMessage.value = null
+            _switchCandidates.value = emptyList()
+
+            val sources = runCatching { repository.getEnabledLegadoSources() }.getOrDefault(emptyList())
+            if (sources.isEmpty()) {
+                _switchSearching.value = false
+                _switchMessage.value = "没有启用的书源，先到「发现 → 书源管理」导入"
+                return@launch
+            }
+
+            val keyword = target.title
+            val semaphore = Semaphore(4)
+            val collected = coroutineScope {
+                sources.map { source ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            runCatching { legadoService.search(source, keyword) }.getOrDefault(emptyList())
+                        }
+                    }
+                }.awaitAll()
+            }.flatten()
+
+            _switchCandidates.value = collected
+                .filter { it.sourceUrl != target.originSourceUrl }
+                .distinctBy { "${it.name}#${it.author}#${it.sourceUrl}" }
+            _switchSearching.value = false
+            if (_switchCandidates.value.isEmpty()) {
+                _switchMessage.value = "没有搜到其他可用书源"
+            }
+        }
+    }
+
+    fun applySwitchSource(candidate: com.starreader.app.data.repo.SourceBook) {
+        viewModelScope.launch {
+            val sources = runCatching { repository.getEnabledLegadoSources() }.getOrDefault(emptyList())
+            val source = sources.firstOrNull { it.bookSourceUrl == candidate.sourceUrl } ?: run {
+                _switchMessage.value = "该书源已被删除"
+                return@launch
+            }
+            _switchMessage.value = "正在切换…"
+            val chapters = runCatching { legadoService.loadToc(source, candidate.bookUrl) }
+                .getOrDefault(emptyList())
+            if (chapters.isEmpty()) {
+                _switchMessage.value = "该源目录解析失败，换一个源试试"
+                return@launch
+            }
+            val newIndex = repository.switchBookSource(
+                bookId = bookId,
+                sourceUrl = source.bookSourceUrl,
+                sourceName = source.bookSourceName,
+                tocUrl = candidate.bookUrl,
+                chapters = chapters
+            )
+            if (newIndex >= 0) {
+                _switchCandidates.value = emptyList()
+                _switchMessage.value = "已切换到「${source.bookSourceName}」，共 ${chapters.size} 章"
+                openChapter(newIndex, 0)
+            }
+        }
+    }
+
+    fun consumeSwitchMessage() {
+        _switchMessage.value = null
+    }
+
+    fun clearSwitchCandidates() {
+        _switchCandidates.value = emptyList()
+    }
+
+    // ---- 导出 ----
+
+    fun exportTxt(uri: android.net.Uri, onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            val count = runCatching { repository.exportCachedTxt(bookId, uri) }.getOrDefault(0)
+            onDone(if (count > 0) "已导出 $count 章到所选文件" else "没有可导出的已缓存章节")
+        }
+    }
+
+    // ---- 划线摘抄（UI 待实现，数据接口已就绪）----
+
+    /** 当前章的金句，UI 用来在正文上叠加下划线 */
+    fun observeChapterHighlights(chapterIndex: Int): kotlinx.coroutines.flow.Flow<List<com.starreader.app.data.local.HighlightNoteEntity>> =
+        repository.observeHighlightsByBook(bookId).map { list ->
+            list.filter { it.chapterIndex == chapterIndex }
+        }
+
+    /**
+     * 保存一条划线/批注。
+     *
+     * ===== GEMINI 用法 =====
+     * 长按选中正文后调用：
+     *   saveHighlight(
+     *       quote = 选中文本,
+     *       offset = 该段落在本章的字符偏移（用 TextLayoutResult 算）,
+     *       color = HighlightNoteEntity.COLOR_PURPLE / COLOR_PINK / COLOR_AMBER / COLOR_CYAN,
+     *       note = 批注内容（可为空）,
+     *       chapterIndex = 当前章下标,
+     *       chapterTitle = 当前章标题
+     *   )
+     */
+    fun saveHighlight(
+        quote: String,
+        offset: Int,
+        color: String,
+        note: String,
+        chapterIndex: Int,
+        chapterTitle: String
+    ) {
+        if (quote.isBlank()) return
+        viewModelScope.launch {
+            val target = book.value ?: return@launch
+            runCatching {
+                repository.saveHighlight(
+                    com.starreader.app.data.local.HighlightNoteEntity(
+                        bookId = bookId,
+                        bookTitle = target.title,
+                        chapterIndex = chapterIndex,
+                        chapterTitle = chapterTitle,
+                        paragraphOffset = offset.coerceAtLeast(0),
+                        quoteText = quote.trim().take(500),
+                        noteText = note.trim(),
+                        colorTag = color
+                    )
+                )
+            }
+            evaluateAchievements()
+        }
     }
 
     fun toggleBookmark(excerpt: String) {

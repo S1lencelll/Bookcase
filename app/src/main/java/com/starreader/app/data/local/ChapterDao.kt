@@ -32,4 +32,16 @@ interface ChapterDao {
 
     @Query("UPDATE chapters SET cachedContent = :content WHERE bookId = :bookId AND chapterIndex = :chapterIndex")
     suspend fun updateCached(bookId: Long, chapterIndex: Int, content: String?)
+
+    @Query("UPDATE chapters SET downloadStatus = :status WHERE bookId = :bookId AND chapterIndex = :chapterIndex")
+    suspend fun markDownloadStatus(bookId: Long, chapterIndex: Int, status: Int)
+
+    @Query("SELECT * FROM chapters WHERE bookId = :bookId AND downloadStatus = 2 ORDER BY chapterIndex ASC")
+    suspend fun findFailed(bookId: Long): List<ChapterEntity>
+
+    @Query("SELECT COUNT(*) FROM chapters WHERE bookId = :bookId AND downloadStatus = 2")
+    fun observeFailedCount(bookId: Long): kotlinx.coroutines.flow.Flow<Int>
+
+    @Query("UPDATE chapters SET downloadStatus = 0 WHERE bookId = :bookId AND downloadStatus = 2")
+    suspend fun resetFailed(bookId: Long): Int
 }

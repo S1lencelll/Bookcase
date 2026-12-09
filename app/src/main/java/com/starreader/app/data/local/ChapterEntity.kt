@@ -36,7 +36,9 @@ data class ChapterEntity(
     /** AI 精校润色后的缓存文本（可与原文切换对照） */
     val polishedContent: String? = null,
     /** 本章内嵌插画的本地路径 JSON 数组（EPUB） */
-    val imagePathsJson: String? = null
+    val imagePathsJson: String? = null,
+    /** 网页章节缓存状态：0=未缓存 1=已缓存 2=抓取失败 */
+    val downloadStatus: Int = 0
 ) {
     val byteLength: Long get() = (endOffset - startOffset).coerceAtLeast(0L)
 }

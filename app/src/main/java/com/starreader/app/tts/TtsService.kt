@@ -553,11 +553,20 @@ class TtsService : Service() {
 
     private fun flushListeningDuration() {
         if (listenSegmentStartMs <= 0L) return
-        val elapsedSec = ((System.currentTimeMillis() - listenSegmentStartMs) / 1000L)
+        val start = listenSegmentStartMs
+        val now = System.currentTimeMillis()
+        val elapsedSec = (now - start) / 1000L
         listenSegmentStartMs = 0L
         if (elapsedSec >= 5L) {
+            val trackedBookId = bookId
+            val trackedTitle = bookTitle
             scope.launch {
                 runCatching { repository.addReadingSeconds(elapsedSec) }
+                // 双轨明细：按日期/小时拆分写入 reading_logs
+                runCatching {
+                    (application as StarReaderApp).container.readingTracker
+                        .recordListenSegment(start, now, trackedBookId, trackedTitle)
+                }
             }
         }
     }

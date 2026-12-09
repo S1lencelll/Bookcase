@@ -56,7 +56,15 @@ data class BookEntity(
     /** 封面图片路径（优先于 [coverPath]，EPUB / 网页书用） */
     val coverImagePath: String? = null,
     /** 单书自定义字体路径（为空则用全局设置） */
-    val customFontPath: String? = null
+    val customFontPath: String? = null,
+    /** 来源书源的 bookSourceUrl（网页书 / Legado 源导入时记录，便于一键换源） */
+    val originSourceUrl: String? = null,
+    /** 来源书源名称 */
+    val originSourceName: String? = null,
+    /** 书籍详情页地址 */
+    val bookInfoUrl: String? = null,
+    /** 简介 */
+    val intro: String? = null
 ) {
     /** 书架展示用的一句话进度，例如「读至第 18 章 · 12.5%」 */
     val progressLabel: String

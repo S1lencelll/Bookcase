@@ -254,13 +254,8 @@ class TxtImporter(private val context: Context) {
         return controls * 100 / sample.size < 5
     }
 
-    /** 去掉 QQ 重复后缀与扩展名，得到干净书名 */
-    private fun String.toBookTitle(): String {
-        val stripped = QQ_SUFFIX_REGEX.replace(this.trim(), "")
-        val withoutExt = stripped.substringBeforeLast('.', stripped)
-        val cleaned = withoutExt.replace(Regex("[_\\[\\]【】]"), " ").trim()
-        return cleaned.ifBlank { "未命名" }.take(60)
-    }
+    /** 去掉 QQ 重复后缀与扩展名，并交给 [BookTitleNormalizer] 清洗杂质与作者 */
+    private fun String.toBookTitle(): String = BookTitleNormalizer.normalize(this).title
 
     companion object {
         private const val LARGE_BUFFER = 128 * 1024

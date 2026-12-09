@@ -19,9 +19,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -54,12 +56,15 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Brightness4
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -89,10 +94,14 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -107,12 +116,14 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.starreader.app.StarReaderApp
+import com.starreader.app.data.local.HighlightNoteEntity
 import com.starreader.app.data.prefs.PageMode
 import com.starreader.app.data.prefs.ReaderFontPreset
 import com.starreader.app.data.repo.AiPrompts
 import com.starreader.app.data.prefs.ReaderSettings
 import com.starreader.app.tts.Sentence
 import com.starreader.app.tts.TtsService
+import com.starreader.app.ui.stats.highlightTagColor
 import com.starreader.app.ui.theme.SparkleIcon
 import com.starreader.app.ui.theme.StarGold
 import com.starreader.app.ui.theme.StarViolet
@@ -149,6 +160,7 @@ fun ReaderRoute(
                     aiClient = app.container.aiClient,
                     aiPreferences = app.container.aiPreferences,
                     aiRepository = app.container.aiRepository,
+                    legadoService = app.container.legadoService,
                     bookId = bookId,
                     targetChapterIndex = initialChapter,
                     targetCharOffset = initialOffset
@@ -161,6 +173,9 @@ fun ReaderRoute(
     val book by viewModel.book.collectAsStateWithLifecycle()
     val chapters by viewModel.chapters.collectAsStateWithLifecycle()
     val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
+    val chapterHighlights by remember(state.chapterIndex) {
+        viewModel.observeChapterHighlights(state.chapterIndex)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val ttsSettings by viewModel.ttsSettings.collectAsStateWithLifecycle()
     val ttsState by TtsService.state.collectAsStateWithLifecycle()
@@ -168,6 +183,12 @@ fun ReaderRoute(
     val refreshingToc by viewModel.refreshingToc.collectAsStateWithLifecycle()
     val ruleAnalyzing by viewModel.ruleAnalyzing.collectAsStateWithLifecycle()
     val offlineCaching by viewModel.offlineCaching.collectAsStateWithLifecycle()
+    val switchCandidates by viewModel.switchCandidates.collectAsStateWithLifecycle()
+    val switchSearching by viewModel.switchSearching.collectAsStateWithLifecycle()
+    val switchMessage by viewModel.switchMessage.collectAsStateWithLifecycle()
+    val showFinishPrompt by viewModel.showFinishPrompt.collectAsStateWithLifecycle()
+    var finishRating by remember { mutableIntStateOf(5) }
+    var finishReview by remember { mutableStateOf("") }
     val searching by viewModel.searching.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
@@ -180,6 +201,17 @@ fun ReaderRoute(
     var showAi by remember { mutableStateOf(false) }
     var showAiTools by remember { mutableStateOf(false) }
     var showCharacters by remember { mutableStateOf(false) }
+    var showSwitchSheet by remember { mutableStateOf(false) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportTxt(uri) { message ->
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     val summary by viewModel.summary.collectAsStateWithLifecycle()
     val summaryLoading by viewModel.summaryLoading.collectAsStateWithLifecycle()
@@ -265,18 +297,23 @@ fun ReaderRoute(
         }
     }
 
-    // 前后台切换与退出时落库 / 结算阅读时长
+    // 前后台切换与退出时落库 / 结算阅读时长（双轨计时器负责明细与防挂机）
     val lifecycleOwner = LocalLifecycleOwner.current
-    var sessionStart by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val readingTracker = app.container.readingTracker
+    var lastTrackerOffset by remember { mutableIntStateOf(0) }
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> sessionStart = System.currentTimeMillis()
+                Lifecycle.Event.ON_RESUME -> {
+                    readingTracker.startReading(bookId, book?.title ?: "")
+                    lastTrackerOffset = state.initialCharOffset.coerceAtLeast(0)
+                }
+
                 Lifecycle.Event.ON_PAUSE -> {
                     viewModel.persistProgress()
-                    val seconds = ((System.currentTimeMillis() - sessionStart) / 1000L).toInt()
-                    viewModel.recordReadingSeconds(seconds)
-                    sessionStart = System.currentTimeMillis()
+                    readingTracker.setReadingVisible(false)
+                    readingTracker.stopReading()
+                    viewModel.evaluateAchievements()
                 }
 
                 else -> Unit
@@ -286,8 +323,8 @@ fun ReaderRoute(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             viewModel.persistProgress()
-            val seconds = ((System.currentTimeMillis() - sessionStart) / 1000L).toInt()
-            viewModel.recordReadingSeconds(seconds)
+            readingTracker.stopReading()
+            viewModel.evaluateAchievements()
         }
     }
 
@@ -306,6 +343,18 @@ fun ReaderRoute(
         overallPercent = book?.progressPercent ?: 0f,
         chapters = chapters,
         bookmarks = bookmarks,
+        chapterHighlights = chapterHighlights,
+        onSaveHighlight = { quote, offset, color, note ->
+            viewModel.saveHighlight(
+                quote = quote,
+                offset = offset,
+                color = color,
+                note = note,
+                chapterIndex = state.chapterIndex,
+                chapterTitle = state.chapterTitle
+            )
+            Toast.makeText(context, "已保存金句划线", Toast.LENGTH_SHORT).show()
+        },
         settings = settings,
         systemDark = systemDark,
         turnCommands = turnCommands,
@@ -325,7 +374,15 @@ fun ReaderRoute(
             viewModel.persistProgress()
             viewModel.nextChapter()
         },
-        onOffsetChanged = viewModel::onCharOffsetChanged,
+        onOffsetChanged = { offset ->
+            viewModel.onCharOffsetChanged(offset)
+            readingTracker.onInteraction()
+            val delta = kotlin.math.abs(offset - lastTrackerOffset)
+            if (delta in 1..5000) {
+                readingTracker.addWords(delta)
+                lastTrackerOffset = offset
+            }
+        },
         onToggleBookmark = { excerpt -> viewModel.toggleBookmark(excerpt) },
         onRemoveBookmark = viewModel::removeBookmark,
         onFontSizeChange = viewModel::setFontSize,
@@ -352,9 +409,29 @@ fun ReaderRoute(
         refreshingToc = refreshingToc,
         offlineCaching = offlineCaching,
         onCacheNext = {
-            viewModel.cacheNextChapters(50) { cached ->
-                Toast.makeText(context, "已缓存 $cached 章", Toast.LENGTH_SHORT).show()
-            }
+            com.starreader.app.service.CrawlerForegroundService.start(
+                context,
+                bookId,
+                state.chapterIndex + 1,
+                50
+            )
+            Toast.makeText(context, "已开始后台缓存，可在通知栏查看进度", Toast.LENGTH_SHORT).show()
+        },
+        onSwitchSource = {
+            showSwitchSheet = true
+            viewModel.findSwitchCandidates()
+        },
+        onExportTxt = {
+            exportLauncher.launch("${book?.title ?: "小说"}.txt")
+        },
+        onCacheRange = { from, count ->
+            com.starreader.app.service.CrawlerForegroundService.start(
+                context,
+                bookId,
+                from,
+                count
+            )
+            Toast.makeText(context, "已开始缓存 $count 章，可在通知栏查看", Toast.LENGTH_SHORT).show()
         },
         onRefreshToc = {
             viewModel.refreshWebToc { added ->
@@ -442,6 +519,37 @@ fun ReaderRoute(
                         viewModel.reloadChapterFromWeb()
                     }
                 }
+            }
+        )
+    }
+
+    if (showFinishPrompt) {
+        FinishStampDialog(
+            bookTitle = book?.title ?: "",
+            rating = finishRating,
+            review = finishReview,
+            onRatingChange = { finishRating = it },
+            onReviewChange = { finishReview = it },
+            onSave = {
+                viewModel.saveFinishReview(finishRating, finishReview)
+                finishRating = 5
+                finishReview = ""
+            },
+            onDismiss = viewModel::dismissFinishPrompt
+        )
+    }
+
+    if (showSwitchSheet) {        SwitchSourceSheet(
+            searching = switchSearching,
+            candidates = switchCandidates,
+            message = switchMessage,
+            onDismiss = {
+                showSwitchSheet = false
+                viewModel.clearSwitchCandidates()
+                viewModel.consumeSwitchMessage()
+            },
+            onSelect = { candidate ->
+                viewModel.applySwitchSource(candidate)
             }
         )
     }
@@ -554,6 +662,8 @@ private fun ReaderContent(
     overallPercent: Float,
     chapters: List<com.starreader.app.data.local.ChapterEntity>,
     bookmarks: List<com.starreader.app.data.local.BookmarkEntity>,
+    chapterHighlights: List<HighlightNoteEntity>,
+    onSaveHighlight: (quote: String, offset: Int, color: String, note: String) -> Unit,
     settings: ReaderSettings,
     systemDark: Boolean,
     turnCommands: Flow<TurnCommand>,
@@ -585,6 +695,9 @@ private fun ReaderContent(
     refreshingToc: Boolean,
     offlineCaching: Boolean,
     onCacheNext: () -> Unit,
+    onSwitchSource: () -> Unit,
+    onExportTxt: () -> Unit,
+    onCacheRange: (from: Int, count: Int) -> Unit,
     onRefreshToc: () -> Unit,
     highlightSentence: Sentence?,
     onStartTts: (Int) -> Unit,
@@ -601,6 +714,7 @@ private fun ReaderContent(
     var showGallery by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showBookmarks by remember { mutableStateOf(false) }
+    var highlightDraft by remember { mutableStateOf<Pair<String, Int>?>(null) }
 
     var liveOffset by remember(state.loadToken) {
         mutableIntStateOf(state.initialCharOffset)
@@ -758,6 +872,7 @@ private fun ReaderContent(
                         initialCharOffset = liveOffset,
                         loadToken = state.loadToken,
                         highlightCharRange = highlightSentence?.let { it.startChar..it.endChar },
+                        chapterHighlights = chapterHighlights,
                         turnCommands = turnCommands,
                         onOffsetChanged = { offset ->
                             liveOffset = offset
@@ -812,6 +927,8 @@ private fun ReaderContent(
                             ),
                             loadToken = state.loadToken,
                             highlightCharRange = highlightSentence?.let { it.startChar..it.endChar },
+                            chapterHighlights = chapterHighlights,
+                            onRequestHighlight = { quote, offset -> highlightDraft = quote to offset },
                             turnCommands = turnCommands,
                             onOffsetChanged = { offset ->
                                 liveOffset = offset
@@ -828,7 +945,7 @@ private fun ReaderContent(
                             pages = pages,
                             content = formattedContent,
                             textStyle = textStyle,
-                            initialCharOffset = state.initialCharOffset,
+                            initialCharOffset = liveOffset,
                             loadToken = state.loadToken,
                             highlightCharRange = highlightSentence?.let { it.startChar..it.endChar },
                             turnCommands = turnCommands,
@@ -883,6 +1000,11 @@ private fun ReaderContent(
                 onSearch = {
                     menuVisible = false
                     onOpenSearch()
+                },
+                onHighlight = {
+                    menuVisible = false
+                    val excerpt = takeExcerpt(state.displayContent, liveOffset).ifBlank { state.displayContent.take(120) }
+                    highlightDraft = excerpt to liveOffset
                 },
                 onToggleBookmark = {
                     val isCurrentChapterBookmarked =
@@ -941,7 +1063,10 @@ private fun ReaderContent(
             onOpenGallery = {
                 showToc = false
                 showGallery = true
-            }
+            },
+            onSwitchSource = onSwitchSource,
+            onExportTxt = onExportTxt,
+            onCacheRange = onCacheRange
         )
     }
 
@@ -984,8 +1109,20 @@ private fun ReaderContent(
             onRemove = onRemoveBookmark
         )
     }
+
+    highlightDraft?.let { (initialQuote, draftOffset) ->
+        HighlightEditorDialog(
+            initialQuote = initialQuote,
+            onDismiss = { highlightDraft = null },
+            onSave = { quote, color, note ->
+                highlightDraft = null
+                onSaveHighlight(quote, draftOffset, color, note)
+            }
+        )
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ScrollReader(
     paragraphs: List<Paragraph>,
@@ -994,6 +1131,8 @@ private fun ScrollReader(
     initialParagraphIndex: Int,
     loadToken: Int,
     highlightCharRange: IntRange?,
+    chapterHighlights: List<HighlightNoteEntity> = emptyList(),
+    onRequestHighlight: (quote: String, offset: Int) -> Unit = { _, _ -> },
     turnCommands: Flow<TurnCommand>,
     onOffsetChanged: (Int) -> Unit,
     onMenuToggle: () -> Unit
@@ -1082,14 +1221,37 @@ private fun ScrollReader(
                                 .clip(RoundedCornerShape(8.dp))
                         )
                     } else {
+                        val styledText = remember(paragraph.text, chapterHighlights) {
+                            buildParagraphHighlightText(paragraph.text, chapterHighlights)
+                        }
                         Text(
-                            text = paragraph.text,
+                            text = styledText,
                             style = textStyle,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(
                                     if (highlighted) Color(0x332196F3) else Color.Transparent
                                 )
+                                .pointerInput(paragraph.startChar, paragraph.text) {
+                                    detectTapGestures(
+                                        onTap = { tapPos ->
+                                            val third = size.width / 3f
+                                            val viewport = listState.layoutInfo.viewportSize.height.toFloat().coerceAtLeast(300f)
+                                            when {
+                                                tapPos.x < third -> scope.launch {
+                                                    listState.animateScrollBy(-viewport * 0.85f)
+                                                }
+                                                tapPos.x > third * 2 -> scope.launch {
+                                                    listState.animateScrollBy(viewport * 0.85f)
+                                                }
+                                                else -> onMenuToggle()
+                                            }
+                                        },
+                                        onLongPress = {
+                                            onRequestHighlight(paragraph.text.trim(), paragraph.startChar)
+                                        }
+                                    )
+                                }
                                 .padding(bottom = paragraphSpacingDp.dp)
                         )
                     }
@@ -1218,6 +1380,7 @@ private fun TopControlBar(
     isBookmarked: Boolean,
     onBack: () -> Unit,
     onSearch: () -> Unit,
+    onHighlight: () -> Unit,
     onToggleBookmark: () -> Unit
 ) {
     Surface(
@@ -1258,6 +1421,13 @@ private fun TopControlBar(
                 Icon(
                     imageVector = Icons.Filled.Search,
                     contentDescription = "书内搜索",
+                    tint = contentColor
+                )
+            }
+            IconButton(onClick = onHighlight) {
+                Icon(
+                    imageVector = Icons.Filled.FormatQuote,
+                    contentDescription = "划线摘抄",
                     tint = contentColor
                 )
             }
@@ -1488,4 +1658,111 @@ private fun rememberBatteryPercent(): Int {
         }
     }
     return percent
+}
+
+private fun buildParagraphHighlightText(
+    text: String,
+    highlights: List<HighlightNoteEntity>
+): AnnotatedString {
+    if (highlights.isEmpty()) return AnnotatedString(text)
+    return buildAnnotatedString {
+        append(text)
+        highlights.forEach { note ->
+            val q = note.quoteText.trim()
+            if (q.length >= 2) {
+                val idx = text.indexOf(q)
+                if (idx >= 0) {
+                    val tagColor = highlightTagColor(note.colorTag)
+                    addStyle(
+                        SpanStyle(
+                            textDecoration = TextDecoration.Underline,
+                            background = tagColor.copy(alpha = 0.16f)
+                        ),
+                        idx,
+                        (idx + q.length).coerceAtMost(text.length)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HighlightEditorDialog(
+    initialQuote: String,
+    onDismiss: () -> Unit,
+    onSave: (quote: String, colorTag: String, note: String) -> Unit
+) {
+    var quote by remember(initialQuote) { mutableStateOf(initialQuote.trim()) }
+    var note by remember { mutableStateOf("") }
+    var colorTag by remember { mutableStateOf(HighlightNoteEntity.COLOR_PURPLE) }
+    val colorOptions = listOf(
+        HighlightNoteEntity.COLOR_PURPLE,
+        HighlightNoteEntity.COLOR_PINK,
+        HighlightNoteEntity.COLOR_AMBER,
+        HighlightNoteEntity.COLOR_CYAN
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("划线摘抄与批注", fontSize = 16.sp) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = quote,
+                    onValueChange = { quote = it },
+                    label = { Text("摘抄金句（可裁剪编辑）", fontSize = 11.sp) },
+                    minLines = 2,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    colorOptions.forEach { tag ->
+                        val selected = tag == colorTag
+                        val accent = highlightTagColor(tag)
+                        Surface(
+                            onClick = { colorTag = tag },
+                            shape = RoundedCornerShape(50),
+                            color = if (selected) accent.copy(alpha = 0.22f) else Color.Transparent,
+                            modifier = Modifier
+                                .weight(1f)
+                                .border(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) accent else accent.copy(alpha = 0.35f),
+                                    shape = RoundedCornerShape(50)
+                                )
+                        ) {
+                            Text(
+                                text = HighlightNoteEntity.colorLabel(tag).substringBefore('·'),
+                                fontSize = 11.sp,
+                                color = accent,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text("写点批注（可选）", fontSize = 11.sp) },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { if (quote.isNotBlank()) onSave(quote, colorTag, note) },
+                enabled = quote.isNotBlank()
+            ) { Text("保存") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
 }

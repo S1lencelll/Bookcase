@@ -10,6 +10,8 @@ import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -52,6 +54,52 @@ class WebPageFetcher(private val context: Context? = null) {
         .build()
 
     private val webViewFetcher: WebViewFetcher? = context?.let { WebViewFetcher(it) }
+
+    /**
+     * 通用请求（给 Legado 书源用）：支持 GET / POST、自定义 Header、强制编码。
+     */
+    suspend fun fetchRaw(
+        url: String,
+        method: String = "GET",
+        body: String? = null,
+        headers: Map<String, String> = emptyMap(),
+        forceEncoding: String? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val builder = Request.Builder()
+                .url(url)
+                .header("User-Agent", MOBILE_UA)
+                .header("Accept-Language", "zh-CN,zh;q=0.9")
+            headers.forEach { (key, value) ->
+                runCatching { builder.header(key, value) }
+            }
+
+            if (method.equals("POST", ignoreCase = true)) {
+                val mediaType = (headers["Content-Type"] ?: "application/x-www-form-urlencoded")
+                    .toMediaTypeOrNull()
+                builder.post((body ?: "").toRequestBody(mediaType))
+            } else {
+                builder.get()
+            }
+
+            client.newCall(builder.build()).execute().use { response ->
+                if (!response.isSuccessful) error("HTTP ${response.code}${httpHint(response.code)}")
+                val bytes = response.body?.bytes() ?: ByteArray(0)
+                if (bytes.isEmpty()) error("响应为空")
+
+                if (!forceEncoding.isNullOrBlank()) {
+                    val charset = runCatching { java.nio.charset.Charset.forName(forceEncoding) }
+                        .getOrDefault(Charsets.UTF_8)
+                    return@use String(bytes, charset)
+                }
+                val headerCharset = response.header("Content-Type")
+                    ?.substringAfter("charset=", "")
+                    ?.substringBefore(";")
+                    ?.trim()
+                decode(bytes, headerCharset)
+            }
+        }
+    }
 
     /**
      * @param forceWebView 书源规则里 `useWebView = true` 时直接走渲染通道

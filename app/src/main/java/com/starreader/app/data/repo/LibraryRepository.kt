@@ -2,11 +2,17 @@ package com.starreader.app.data.repo
 
 import android.net.Uri
 import androidx.room.withTransaction
+import com.starreader.app.data.local.AchievementEntity
+import com.starreader.app.data.local.AiReportEntity
 import com.starreader.app.data.local.AppDatabase
 import com.starreader.app.data.local.BookEntity
+import com.starreader.app.data.local.BookReviewEntity
 import com.starreader.app.data.local.BookmarkEntity
 import com.starreader.app.data.local.BookmarkWithBook
 import com.starreader.app.data.local.ChapterEntity
+import com.starreader.app.data.local.HighlightNoteEntity
+import com.starreader.app.data.local.LegadoSourceEntity
+import com.starreader.app.data.local.ReadingLogEntity
 import com.starreader.app.data.local.ReadingStatEntity
 import com.starreader.app.data.local.RegexRuleEntity
 import com.starreader.app.data.local.ReplaceRuleEntity
@@ -60,6 +66,7 @@ data class BackupRestoreSummary(
  * 书库仓库：导入（TXT / EPUB）、目录、按需读章、全文搜索、进度、书签、备份，以及分章规则管理。
  */
 class LibraryRepository(
+    private val context: android.content.Context,
     private val database: AppDatabase,
     private val importer: TxtImporter,
     private val epubImporter: EpubImporter,
@@ -73,6 +80,12 @@ class LibraryRepository(
     private val statDao = database.readingStatDao()
     private val webRuleDao = database.webRuleDao()
     private val replaceRuleDao = database.replaceRuleDao()
+    private val legadoSourceDao = database.legadoSourceDao()
+    private val readingLogDao = database.readingLogDao()
+    private val highlightNoteDao = database.highlightNoteDao()
+    private val bookReviewDao = database.bookReviewDao()
+    private val achievementDao = database.achievementDao()
+    private val aiReportDao = database.aiReportDao()
 
     val books: Flow<List<BookEntity>> = bookDao.observeAll()
 
@@ -179,9 +192,13 @@ class LibraryRepository(
             throw IOException("文件为空或无法解析")
         }
 
+        // 书名清洗：剥离「作者：xxx」「全本」「精校」「第1-1024章」等杂质
+        val normalized = BookTitleNormalizer.normalize(imported.originalName)
+
         val bookId = bookDao.insert(
             BookEntity(
-                title = imported.title,
+                title = normalized.title.ifBlank { imported.title },
+                author = normalized.author,
                 fileName = imported.originalName,
                 filePath = imported.file.absolutePath,
                 fileSize = imported.file.length(),
@@ -241,6 +258,32 @@ class LibraryRepository(
         chapter: ChapterEntity
     ): String {
         val url = chapter.chapterUrl ?: return ""
+
+        // 1) 优先用 Legado 书源的正文规则（originSourceUrl 指向书源）
+        val legadoUrl = book.originSourceUrl
+        if (!legadoUrl.isNullOrBlank()) {
+            val source = runCatching { legadoSourceDao.find(legadoUrl) }.getOrNull()
+            if (source != null) {
+                val headers = runCatching {
+                    val json = org.json.JSONObject(source.header)
+                    buildMap { json.keys().forEach { key -> put(key, json.optString(key, "")) } }
+                }.getOrDefault(emptyMap())
+                val html = webFetcher.fetchRaw(url, headers = headers).getOrNull()
+                if (!html.isNullOrBlank()) {
+                    val doc = org.jsoup.Jsoup.parse(html, url)
+                    val rule = runCatching { org.json.JSONObject(source.ruleContentJson) }.getOrNull()
+                    val raw = LegadoRuleEngine.evaluateString(rule?.optString("content"), doc, url)
+                    if (raw.isNotBlank()) {
+                        val text = purifyForBook(book.id, raw)
+                        chapterDao.updateCached(book.id, chapter.chapterIndex, text)
+                        chapterDao.markDownloadStatus(book.id, chapter.chapterIndex, 1)
+                        return text
+                    }
+                }
+            }
+        }
+
+        // 2) 回落到通用书源规则 / 启发式解析
         val rule = book.hostDomain?.let { domain ->
             runCatching { webRuleDao.find(domain) }.getOrNull()
         }
@@ -251,9 +294,25 @@ class LibraryRepository(
         ).getOrElse { return "" }
         val text = WebNovelParser.parseContent(html, url, rule)
         if (text.isNotBlank()) {
-            chapterDao.updateCached(book.id, chapter.chapterIndex, text)
+            val purified = purifyForBook(book.id, text)
+            chapterDao.updateCached(book.id, chapter.chapterIndex, purified)
+            chapterDao.markDownloadStatus(book.id, chapter.chapterIndex, 1)
+            return purified
+        } else {
+            chapterDao.markDownloadStatus(book.id, chapter.chapterIndex, 2)
         }
-        return text
+        return ""
+    }
+
+    /** 落库前套用该书的正文净化规则（全局 + 本书专属）；失败则原样返回 */
+    private suspend fun purifyForBook(bookId: Long, text: String): String {
+        if (text.isBlank()) return text
+        return runCatching {
+            val rules = replaceRuleDao.getEnabledFor(bookId)
+            if (rules.isEmpty()) return@runCatching text
+            val compiled = TextPurifyProcessor.compile(rules)
+            if (compiled.isEmpty()) text else TextPurifyProcessor.apply(text, compiled)
+        }.getOrDefault(text)
     }
 
     suspend fun savePolished(bookId: Long, chapterIndex: Int, text: String?) =
@@ -265,6 +324,121 @@ class LibraryRepository(
         withContext(Dispatchers.IO) {
             chapterDao.updateCached(bookId, chapterIndex, text)
         }
+
+    suspend fun markChapterDownloadStatus(bookId: Long, chapterIndex: Int, status: Int) =
+        withContext(Dispatchers.IO) {
+            chapterDao.markDownloadStatus(bookId, chapterIndex, status)
+        }
+
+    /** 抓取失败的章节 */
+    suspend fun getFailedChapters(bookId: Long): List<ChapterEntity> =
+        withContext(Dispatchers.IO) { chapterDao.findFailed(bookId) }
+
+    fun observeFailedChapterCount(bookId: Long): kotlinx.coroutines.flow.Flow<Int> =
+        chapterDao.observeFailedCount(bookId)
+
+    /** 把失败章节状态重置为「未缓存」，随后交给 CrawlerEngine 重试 */
+    suspend fun resetFailedChapters(bookId: Long): Int =
+        withContext(Dispatchers.IO) { chapterDao.resetFailed(bookId) }
+
+    /** 全书抓取进度统计：已缓存 / 失败 / 总数 */
+    data class DownloadStats(val cached: Int, val failed: Int, val total: Int)
+
+    suspend fun downloadStats(bookId: Long): DownloadStats = withContext(Dispatchers.IO) {
+        val chapters = chapterDao.findByBook(bookId)
+        DownloadStats(
+            cached = chapters.count { !it.cachedContent.isNullOrBlank() },
+            failed = chapters.count { it.downloadStatus == 2 && it.cachedContent.isNullOrBlank() },
+            total = chapters.size
+        )
+    }
+
+    /** 把已缓存章节流式导出为 UTF-8 TXT */
+    suspend fun exportCachedTxt(bookId: Long, uri: android.net.Uri): Int = withContext(Dispatchers.IO) {
+        val book = bookDao.findById(bookId) ?: return@withContext 0
+        val chapters = chapterDao.findByBook(bookId)
+        if (chapters.isEmpty()) return@withContext 0
+
+        var exported = 0
+        context.contentResolver.openOutputStream(uri)?.use { output ->
+            java.io.BufferedWriter(
+                java.io.OutputStreamWriter(output, Charsets.UTF_8),
+                128 * 1024
+            ).use { writer ->
+                writer.write(book.title)
+                writer.write("\n")
+                if (book.author.isNotBlank()) {
+                    writer.write("作者：${book.author}\n")
+                }
+                writer.write("\n")
+                chapters.forEach { chapter ->
+                    val text = readChapter(bookId, chapter.chapterIndex)
+                    if (text.isBlank()) return@forEach
+                    writer.write(chapter.title)
+                    writer.write("\n\n")
+                    writer.write(text)
+                    writer.write("\n\n")
+                    exported++
+                }
+            }
+        } ?: return@withContext 0
+        exported
+    }
+
+    /**
+     * 一键换源：用新书源的目录替换章节表，按章名匹配保留阅读位置。
+     * @return 新书源里对应的章节下标（-1 表示失败）
+     */
+    suspend fun switchBookSource(
+        bookId: Long,
+        sourceUrl: String,
+        sourceName: String,
+        tocUrl: String,
+        chapters: List<SourceChapter>
+    ): Int = withContext(Dispatchers.IO) {
+        if (chapters.isEmpty()) return@withContext -1
+        val book = bookDao.findById(bookId) ?: return@withContext -1
+        val oldChapters = chapterDao.findByBook(bookId)
+        val oldTitle = oldChapters.getOrNull(book.lastReadChapterIndex)?.title?.trim().orEmpty()
+
+        val matched = chapters.indexOfFirst { it.title.trim() == oldTitle }
+        val newIndex = if (matched >= 0) {
+            matched
+        } else {
+            (book.progressPercent * chapters.size).toInt().coerceIn(0, chapters.size - 1)
+        }
+
+        database.withTransaction {
+            chapterDao.deleteByBook(bookId)
+            chapterDao.insertAll(
+                chapters.mapIndexed { index, chapter ->
+                    ChapterEntity(
+                        bookId = bookId,
+                        chapterIndex = index,
+                        title = chapter.title,
+                        startOffset = 0L,
+                        endOffset = 0L,
+                        chapterUrl = chapter.url
+                    )
+                }
+            )
+            bookDao.update(
+                book.copy(
+                    chapterCount = chapters.size,
+                    lastReadChapterIndex = newIndex,
+                    lastReadOffset = 0,
+                    progressPercent = newIndex.toFloat() / chapters.size,
+                    sourceType = BookEntity.SOURCE_WEB_NOVEL,
+                    originSourceUrl = sourceUrl,
+                    originSourceName = sourceName,
+                    tocUrl = tocUrl,
+                    hostDomain = sourceUrl,
+                    lastUpdateCheckTime = System.currentTimeMillis()
+                )
+            )
+        }
+        newIndex
+    }
 
     suspend fun saveProgress(
         bookId: Long,
@@ -929,6 +1103,209 @@ class LibraryRepository(
             }
             done
         }
+
+    // ================= 阅读手账 =================
+
+    fun observeReadingLogs(): Flow<List<ReadingLogEntity>> = readingLogDao.observeAll()
+
+    suspend fun addReadingLogs(logs: List<ReadingLogEntity>) = withContext(Dispatchers.IO) {
+        if (logs.isEmpty()) return@withContext
+        readingLogDao.insertAll(logs)
+    }
+
+    suspend fun getReadingLogs(): List<ReadingLogEntity> = withContext(Dispatchers.IO) {
+        readingLogDao.getAll()
+    }
+
+    fun observeHighlights(): Flow<List<HighlightNoteEntity>> = highlightNoteDao.observeAll()
+
+    fun observeHighlightsByBook(bookId: Long): Flow<List<HighlightNoteEntity>> =
+        highlightNoteDao.observeByBook(bookId)
+
+    suspend fun getHighlights(bookId: Long): List<HighlightNoteEntity> =
+        withContext(Dispatchers.IO) { highlightNoteDao.findByBook(bookId) }
+
+    suspend fun saveHighlight(note: HighlightNoteEntity): Long = withContext(Dispatchers.IO) {
+        highlightNoteDao.insert(note)
+    }
+
+    suspend fun updateHighlight(id: Long, note: String, color: String) = withContext(Dispatchers.IO) {
+        highlightNoteDao.updateNote(id, note, color)
+    }
+
+    suspend fun deleteHighlight(id: Long) = withContext(Dispatchers.IO) {
+        highlightNoteDao.delete(id)
+    }
+
+    suspend fun countHighlights(): Int = withContext(Dispatchers.IO) { highlightNoteDao.count() }
+
+    /** 给 AI 报告用的最近若干条金句 */
+    suspend fun notesForReport(limit: Int = 10): List<HighlightNoteEntity> =
+        withContext(Dispatchers.IO) { highlightNoteDao.getRecent(limit) }
+
+    fun observeBookReviews(): Flow<List<BookReviewEntity>> = bookReviewDao.observeAll()
+
+    suspend fun getBookReviews(): List<BookReviewEntity> = withContext(Dispatchers.IO) {
+        bookReviewDao.getAll()
+    }
+
+    suspend fun saveBookReview(review: BookReviewEntity) = withContext(Dispatchers.IO) {
+        bookReviewDao.upsert(review)
+    }
+
+    fun observeAchievements(): Flow<List<AchievementEntity>> = achievementDao.observeAll()
+
+    suspend fun getAchievements(): Map<String, AchievementEntity> = withContext(Dispatchers.IO) {
+        achievementDao.getAll().associateBy { it.badgeId }
+    }
+
+    suspend fun saveAchievements(items: List<AchievementEntity>) = withContext(Dispatchers.IO) {
+        achievementDao.upsertAll(items)
+    }
+
+    fun observeAiReports(): Flow<List<AiReportEntity>> = aiReportDao.observeAll()
+
+    suspend fun saveAiReport(report: AiReportEntity): Long = withContext(Dispatchers.IO) {
+        aiReportDao.insert(report)
+    }
+
+    suspend fun deleteAiReport(id: Long) = withContext(Dispatchers.IO) { aiReportDao.delete(id) }
+
+    // ================= Legado 书源 =================
+
+    /** 把 Legado 书源的搜索结果落成一本书（WEB_NOVEL，正文走书源规则按需抓取） */
+    suspend fun importLegadoBook(
+        source: LegadoSourceEntity,
+        book: SourceBook,
+        chapters: List<SourceChapter>
+    ): Long = withContext(Dispatchers.IO) {
+        if (chapters.isEmpty()) throw IOException("目录为空，可能是书源规则失效")
+
+        val title = book.name.ifBlank { "未命名" }
+        val bookId = bookDao.insert(
+            BookEntity(
+                title = title,
+                author = book.author,
+                fileName = source.bookSourceName,
+                filePath = "",
+                fileSize = 0L,
+                charCount = 0L,
+                chapterCount = chapters.size,
+                sourceType = BookEntity.SOURCE_WEB_NOVEL,
+                tocUrl = book.bookUrl,
+                hostDomain = source.bookSourceUrl,
+                originSourceUrl = source.bookSourceUrl,
+                originSourceName = source.bookSourceName,
+                bookInfoUrl = book.bookUrl,
+                intro = book.intro,
+                coverSeed = title.hashCode()
+            )
+        )
+
+        chapterDao.insertAll(
+            chapters.mapIndexed { index, chapter ->
+                ChapterEntity(
+                    bookId = bookId,
+                    chapterIndex = index,
+                    title = chapter.title,
+                    startOffset = 0L,
+                    endOffset = 0L,
+                    chapterUrl = chapter.url
+                )
+            }
+        )
+        bookId
+    }
+
+    fun observeLegadoSources(): Flow<List<LegadoSourceEntity>> = legadoSourceDao.observeAll()
+
+    fun observeLegadoEnabledCount(): Flow<Int> = legadoSourceDao.observeEnabledCount()
+
+    suspend fun getEnabledLegadoSources(): List<LegadoSourceEntity> =
+        withContext(Dispatchers.IO) { legadoSourceDao.getEnabled() }
+
+    suspend fun upsertLegadoSources(sources: List<LegadoSourceEntity>): Int =
+        withContext(Dispatchers.IO) {
+            if (sources.isEmpty()) return@withContext 0
+            legadoSourceDao.upsertAll(sources)
+            sources.size
+        }
+
+    suspend fun setLegadoSourceEnabled(url: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+        legadoSourceDao.setEnabled(url, enabled)
+    }
+
+    suspend fun updateLegadoSourceHealth(url: String, ms: Long, valid: Boolean) =
+        withContext(Dispatchers.IO) { legadoSourceDao.updateHealth(url, ms, valid) }
+
+    suspend fun deleteLegadoSource(url: String) = withContext(Dispatchers.IO) {
+        legadoSourceDao.delete(url)
+    }
+
+    suspend fun deleteInvalidLegadoSources(): Int = withContext(Dispatchers.IO) {
+        legadoSourceDao.deleteInvalid()
+    }
+
+    // ================= 在线书本地固封 =================
+
+    /**
+     * 「转为本地永久书」：把已缓存章节写成本地 UTF-8 文件并重建字节偏移。
+     * 源站失效也能永久阅读；封面、进度、书签、笔记全部保留。
+     */
+    suspend fun lockOnlineBook(bookId: Long): Boolean = withContext(Dispatchers.IO) {
+        val book = bookDao.findById(bookId) ?: return@withContext false
+        val chapters = chapterDao.findByBook(bookId)
+        if (chapters.isEmpty()) return@withContext false
+        if (chapters.any { it.cachedContent.isNullOrBlank() }) return@withContext false
+
+        val booksDir = File(context.filesDir, "books").apply { if (!exists()) mkdirs() }
+        val target = File(booksDir, "locked_$bookId.txt")
+        var offset = 0L
+        val rebuilt = ArrayList<ChapterEntity>(chapters.size)
+
+        try {
+            java.io.BufferedWriter(
+                java.io.OutputStreamWriter(target.outputStream(), Charsets.UTF_8),
+                128 * 1024
+            ).use { writer ->
+                chapters.forEach { chapter ->
+                    val text = chapter.cachedContent.orEmpty()
+                    val bytes = (text + "\n").toByteArray(Charsets.UTF_8)
+                    writer.write(text)
+                    writer.write("\n")
+                    rebuilt.add(
+                        chapter.copy(
+                            startOffset = offset,
+                            endOffset = offset + bytes.size,
+                            cachedContent = null,
+                            downloadStatus = 1
+                        )
+                    )
+                    offset += bytes.size
+                }
+            }
+        } catch (e: Exception) {
+            target.delete()
+            return@withContext false
+        }
+
+        database.withTransaction {
+            chapterDao.deleteByBook(bookId)
+            chapterDao.insertAll(rebuilt)
+            bookDao.update(
+                book.copy(
+                    filePath = target.absolutePath,
+                    fileSize = target.length(),
+                    sourceType = BookEntity.SOURCE_LOCAL_TXT,
+                    tocUrl = null,
+                    bookInfoUrl = null,
+                    hostDomain = null,
+                    lastUpdateCheckTime = 0L
+                )
+            )
+        }
+        true
+    }
 
     private fun readRange(file: File, from: Long, to: Long): String {
         if (to <= from || !file.exists()) return ""

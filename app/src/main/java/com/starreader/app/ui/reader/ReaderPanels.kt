@@ -99,9 +99,15 @@ fun TocSheet(
     offlineCaching: Boolean = false,
     onCacheNext: () -> Unit = {},
     hasIllustrations: Boolean = false,
-    onOpenGallery: () -> Unit = {}
+    onOpenGallery: () -> Unit = {},
+    onSwitchSource: () -> Unit = {},
+    onExportTxt: () -> Unit = {},
+    onCacheRange: (from: Int, count: Int) -> Unit = { _, _ -> }
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showRangeDialog by remember { mutableStateOf(false) }
+    var rangeFrom by remember { mutableStateOf("") }
+    var rangeTo by remember { mutableStateOf("") }
     var reversed by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
 
@@ -276,10 +282,77 @@ fun TocSheet(
                         Text(if (offlineCaching) "缓存中…" else "缓存后续 50 章", fontSize = 12.sp)
                     }
                 }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onSwitchSource,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("一键换源", fontSize = 12.sp) }
+                    OutlinedButton(
+                        onClick = onExportTxt,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("导出 TXT", fontSize = 12.sp) }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { showRangeDialog = true },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("自定义区间", fontSize = 12.sp) }
+                }
             }
 
             Spacer(Modifier.height(16.dp))
         }
+    }
+
+    if (showRangeDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showRangeDialog = false },
+            title = { Text("自定义缓存区间") },
+            text = {
+                Column {
+                    Text("本书共 ${chapters.size} 章", fontSize = 11.sp)
+                    Spacer(Modifier.height(8.dp))
+                    androidx.compose.material3.OutlinedTextField(
+                        value = rangeFrom,
+                        onValueChange = { rangeFrom = it },
+                        label = { Text("起始章（从 1 开始）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    androidx.compose.material3.OutlinedTextField(
+                        value = rangeTo,
+                        onValueChange = { rangeTo = it },
+                        label = { Text("缓存章数") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val from = ((rangeFrom.toIntOrNull() ?: 1) - 1).coerceAtLeast(0)
+                    val count = (rangeTo.toIntOrNull() ?: 50).coerceAtLeast(1)
+                    showRangeDialog = false
+                    rangeFrom = ""
+                    rangeTo = ""
+                    onCacheRange(from, count)
+                }) { Text("开始缓存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRangeDialog = false }) { Text("取消") }
+            }
+        )
     }
 }
 /** 书内全文搜索面板 */

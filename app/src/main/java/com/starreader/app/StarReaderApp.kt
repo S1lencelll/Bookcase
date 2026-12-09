@@ -9,6 +9,7 @@ import com.starreader.app.data.repo.AiRepository
 import com.starreader.app.data.repo.AppUpdateManager
 import com.starreader.app.data.repo.EpubImporter
 import com.starreader.app.data.repo.LibraryRepository
+import com.starreader.app.data.repo.ReadingSessionTracker
 import com.starreader.app.data.repo.TxtImporter
 import com.starreader.app.net.AiClient
 import com.starreader.app.net.WebDavClient
@@ -23,6 +24,7 @@ class AppContainer(application: Application) {
     val aiPreferences: AiPreferences = AiPreferences(application)
     val webFetcher: WebPageFetcher = WebPageFetcher(application)
     val repository: LibraryRepository = LibraryRepository(
+        context = application,
         database = database,
         importer = TxtImporter(application),
         epubImporter = EpubImporter(application),
@@ -33,6 +35,13 @@ class AppContainer(application: Application) {
     val webDavClient: WebDavClient = WebDavClient()
     val updatePreferences: UpdatePreferences = UpdatePreferences(application)
     val updateManager: AppUpdateManager = AppUpdateManager(application, updatePreferences)
+    val statsPreferences: com.starreader.app.data.prefs.StatsPreferences =
+        com.starreader.app.data.prefs.StatsPreferences(application)
+    val readingTracker: ReadingSessionTracker = ReadingSessionTracker(repository = repository)
+    val legadoService: com.starreader.app.data.repo.LegadoService =
+        com.starreader.app.data.repo.LegadoService(application, webFetcher, repository)
+    val crawlerEngine: com.starreader.app.data.repo.CrawlerEngine =
+        com.starreader.app.data.repo.CrawlerEngine(repository = repository)
 }
 
 class StarReaderApp : Application() {
