@@ -1,0 +1,383 @@
+package com.starreader.app.ui.bookshelf
+
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.starreader.app.data.local.BookEntity
+import com.starreader.app.data.local.ReadingStatEntity
+import com.starreader.app.data.repo.LibraryRepository
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+/** 分类筛选 */
+enum class ShelfFilter(val label: String) {
+    ALL("全部"),
+    READING("在读"),
+    FINISHED("已完结")
+}
+
+/** 排序方式 */
+enum class ShelfSort(val label: String) {
+    RECENT("最近阅读"),
+    TITLE("书名")
+}
+
+data class BookshelfUiState(
+    val query: String = "",
+    val isGridView: Boolean = true,
+    val isSearching: Boolean = false,
+    val importing: Boolean = false,
+    val message: String? = null,
+    val actionTarget: BookEntity? = null,
+    val filter: ShelfFilter = ShelfFilter.ALL,
+    val sort: ShelfSort = ShelfSort.RECENT,
+    val selectedGroup: String = "",
+    val batchMode: Boolean = false,
+    val selectedIds: Set<Long> = emptySet()
+)
+
+class BookshelfViewModel(private val repository: LibraryRepository) : ViewModel() {
+
+    private val uiStateInternal = MutableStateFlow(BookshelfUiState())
+    val uiState: StateFlow<BookshelfUiState> = uiStateInternal.asStateFlow()
+
+    private val allBooks: StateFlow<List<BookEntity>> = repository.books
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val books: StateFlow<List<BookEntity>> = allBooks
+
+    val groups: StateFlow<List<String>> = allBooks
+        .map { list -> list.map { it.groupName.trim() }.filter { it.isNotEmpty() }.distinct().sorted() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val visibleBooks: StateFlow<List<BookEntity>> =
+        combine(allBooks, uiState) { books, state -> applyFilters(books, state) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** 最近在读的一本（用于「继续阅读」卡片） */
+    val continueBook: StateFlow<BookEntity?> = combine(allBooks, visibleBooks) { all, visible ->
+        visible.firstOrNull { it.progressPercent < 0.999f } ?: all.firstOrNull()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    private val stats: StateFlow<List<ReadingStatEntity>> = repository.observeStats()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val todayMinutes: StateFlow<Int> = stats
+        .map { list -> (list.firstOrNull { it.day == todayKey() }?.seconds ?: 0L).toInt() / 60 }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    val streakDays: StateFlow<Int> = stats
+        .map { computeStreak(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    private fun applyFilters(books: List<BookEntity>, state: BookshelfUiState): List<BookEntity> {
+        val query = state.query.trim()
+        var list = books
+        if (query.isNotEmpty()) {
+            list = list.filter {
+                it.title.contains(query, ignoreCase = true) ||
+                    it.author.contains(query, ignoreCase = true)
+            }
+        }
+        if (state.selectedGroup.isNotEmpty()) {
+            list = list.filter { it.groupName == state.selectedGroup }
+        }
+        list = when (state.filter) {
+            ShelfFilter.ALL -> list
+            ShelfFilter.READING -> list.filter { it.progressPercent < 0.999f }
+            ShelfFilter.FINISHED -> list.filter { it.progressPercent >= 0.999f }
+        }
+        list = when (state.sort) {
+            ShelfSort.RECENT -> list.sortedWith(
+                compareByDescending<BookEntity> { it.isPinned }
+                    .thenByDescending { it.lastReadTimestamp }
+            )
+
+            ShelfSort.TITLE -> list.sortedWith(
+                compareByDescending<BookEntity> { it.isPinned }
+                    .thenBy { it.title }
+            )
+        }
+        return list
+    }
+
+    fun setQuery(query: String) {
+        uiStateInternal.value = uiStateInternal.value.copy(query = query)
+    }
+
+    fun toggleSearch() {
+        val current = uiStateInternal.value
+        uiStateInternal.value = current.copy(
+            isSearching = !current.isSearching,
+            query = if (current.isSearching) "" else current.query
+        )
+    }
+
+    fun toggleViewMode() {
+        uiStateInternal.value = uiStateInternal.value.copy(isGridView = !uiStateInternal.value.isGridView)
+    }
+
+    fun setFilter(filter: ShelfFilter) {
+        uiStateInternal.value = uiStateInternal.value.copy(filter = filter)
+    }
+
+    fun setSelectedGroup(group: String) {
+        uiStateInternal.value = uiStateInternal.value.copy(selectedGroup = group)
+    }
+
+    fun toggleBatchMode(enabled: Boolean) {
+        uiStateInternal.value = uiStateInternal.value.copy(
+            batchMode = enabled,
+            selectedIds = emptySet(),
+            actionTarget = null
+        )
+    }
+
+    fun toggleSelectBook(bookId: Long) {
+        val current = uiStateInternal.value.selectedIds
+        val next = if (bookId in current) current - bookId else current + bookId
+        uiStateInternal.value = uiStateInternal.value.copy(selectedIds = next)
+    }
+
+    fun toggleSelectAllVisible() {
+        val visibleIds = visibleBooks.value.map { it.id }.toSet()
+        val current = uiStateInternal.value.selectedIds
+        val allSelected = visibleIds.isNotEmpty() && visibleIds.all { it in current }
+        uiStateInternal.value = uiStateInternal.value.copy(
+            selectedIds = if (allSelected) emptySet() else visibleIds
+        )
+    }
+
+    fun setGroup(book: BookEntity, groupName: String) {
+        viewModelScope.launch {
+            repository.setBookGroup(book.id, groupName)
+            uiStateInternal.value = uiStateInternal.value.copy(
+                actionTarget = null,
+                message = if (groupName.isBlank()) "已移出分组" else "已移至「$groupName」"
+            )
+        }
+    }
+
+    fun moveSelectedToGroup(groupName: String) {
+        val ids = uiStateInternal.value.selectedIds.toList()
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            repository.setGroupBatch(ids, groupName)
+            uiStateInternal.value = uiStateInternal.value.copy(
+                batchMode = false,
+                selectedIds = emptySet(),
+                message = if (groupName.isBlank()) "已将 ${ids.size} 本书移出分组" else "已将 ${ids.size} 本书移至「$groupName」"
+            )
+        }
+    }
+
+    fun deleteSelected() {
+        val ids = uiStateInternal.value.selectedIds.toList()
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            repository.deleteBooksBatch(ids)
+            uiStateInternal.value = uiStateInternal.value.copy(
+                batchMode = false,
+                selectedIds = emptySet(),
+                message = "已批量删除 ${ids.size} 本书"
+            )
+        }
+    }
+
+    fun toggleSort() {
+        val next = if (uiStateInternal.value.sort == ShelfSort.RECENT) ShelfSort.TITLE else ShelfSort.RECENT
+        uiStateInternal.value = uiStateInternal.value.copy(sort = next)
+    }
+
+    fun showActions(book: BookEntity?) {
+        uiStateInternal.value = uiStateInternal.value.copy(actionTarget = book)
+    }
+
+    fun consumeMessage() {
+        uiStateInternal.value = uiStateInternal.value.copy(message = null)
+    }
+
+    fun importBooks(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            uiStateInternal.value = uiStateInternal.value.copy(importing = true)
+            var success = 0
+            var failed = 0
+            var firstError: String? = null
+
+            uris.forEach { uri ->
+                runCatching { repository.importBook(uri) }
+                    .onSuccess { success++ }
+                    .onFailure { error ->
+                        failed++
+                        if (firstError == null) firstError = error.message
+                    }
+            }
+
+            val message = when {
+                success > 0 && failed == 0 -> "已导入 $success 本书"
+                success > 0 -> "导入 $success 本，失败 $failed 本（${firstError ?: "原因未知"}）"
+                else -> firstError ?: "导入失败，请确认文件是 TXT 文本"
+            }
+            uiStateInternal.value = uiStateInternal.value.copy(importing = false, message = message)
+        }
+    }
+
+    fun rename(book: BookEntity, title: String) {
+        viewModelScope.launch {
+            repository.renameBook(book.id, title)
+            uiStateInternal.value = uiStateInternal.value.copy(actionTarget = null)
+        }
+    }
+
+    fun updateCover(context: android.content.Context, book: BookEntity, uri: Uri) {
+        viewModelScope.launch {
+            val ok = repository.updateBookCover(context.applicationContext, book.id, uri)
+            uiStateInternal.value = uiStateInternal.value.copy(
+                actionTarget = null,
+                message = if (ok) "已更换封面" else "无法读取所选图片"
+            )
+        }
+    }
+
+    fun clearCover(book: BookEntity) {
+        viewModelScope.launch {
+            repository.clearBookCover(book.id)
+            uiStateInternal.value = uiStateInternal.value.copy(
+                actionTarget = null,
+                message = "已恢复默认精装封面"
+            )
+        }
+    }
+
+    fun togglePin(book: BookEntity) {
+        viewModelScope.launch {
+            repository.togglePin(book.id)
+            uiStateInternal.value = uiStateInternal.value.copy(actionTarget = null)
+        }
+    }
+
+    fun delete(book: BookEntity) {
+        viewModelScope.launch {
+            repository.deleteBook(book.id)
+            uiStateInternal.value = uiStateInternal.value.copy(
+                actionTarget = null,
+                message = "已删除《${book.title}》"
+            )
+        }
+    }
+
+    // ---- 网页小说导入 ----
+
+    private val _webImporting = MutableStateFlow(false)
+    val webImporting: StateFlow<Boolean> = _webImporting.asStateFlow()
+
+    fun importWebNovel(url: String) {
+        val trimmed = url.trim()
+        if (trimmed.isBlank()) return
+        viewModelScope.launch {
+            _webImporting.value = true
+            runCatching { repository.importWebNovel(trimmed) }
+                .onSuccess {
+                    uiStateInternal.value = uiStateInternal.value.copy(
+                        message = "已加入书架，打开后会按目录逐章抓取"
+                    )
+                }
+                .onFailure { error ->
+                    uiStateInternal.value = uiStateInternal.value.copy(
+                        message = "网页导入失败：${error.message ?: "网络错误"}"
+                    )
+                }
+            _webImporting.value = false
+        }
+    }
+
+    // ---- 本地目录扫描 ----
+
+    private val _scanning = MutableStateFlow(false)
+    val scanning: StateFlow<Boolean> = _scanning.asStateFlow()
+
+    private val _scanFiles = MutableStateFlow<List<File>?>(null)
+    val scanFiles: StateFlow<List<File>?> = _scanFiles.asStateFlow()
+
+    fun scanLocal() {
+        viewModelScope.launch {
+            _scanning.value = true
+            val files = runCatching { repository.scanLocalTxt() }.getOrDefault(emptyList())
+            _scanning.value = false
+            if (files.isEmpty()) {
+                uiStateInternal.value = uiStateInternal.value.copy(
+                    message = "没在常见目录找到 TXT，试试「导入」手动选择文件"
+                )
+            } else {
+                _scanFiles.value = files
+            }
+        }
+    }
+
+    fun dismissScan() {
+        _scanFiles.value = null
+    }
+
+    fun importScanned(selectedFiles: List<File>? = null) {
+        val files = selectedFiles ?: _scanFiles.value ?: return
+        if (files.isEmpty()) return
+        _scanFiles.value = null
+        viewModelScope.launch {
+            uiStateInternal.value = uiStateInternal.value.copy(importing = true)
+            var success = 0
+            var failed = 0
+            var firstError: String? = null
+
+            files.forEach { file ->
+                runCatching { repository.importLocalFile(file) }
+                    .onSuccess { success++ }
+                    .onFailure { error ->
+                        failed++
+                        if (firstError == null) firstError = error.message
+                    }
+            }
+
+            val message = when {
+                success > 0 && failed == 0 -> "已从本地导入 $success 本"
+                success > 0 -> "已导入 $success 本，$failed 本失败（${firstError ?: "原因未知"}）"
+                else -> firstError ?: "导入失败，请检查文件权限"
+            }
+            uiStateInternal.value = uiStateInternal.value.copy(importing = false, message = message)
+        }
+    }
+
+    private fun todayKey(): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+    private fun computeStreak(stats: List<ReadingStatEntity>): Int {
+        val days = stats.filter { it.seconds > 0 }.map { it.day }.toSet()
+        if (days.isEmpty()) return 0
+        val format = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val calendar = Calendar.getInstance()
+        if (format.format(calendar.time) !in days) {
+            calendar.add(Calendar.DAY_OF_YEAR, -1)
+        }
+        var streak = 0
+        while (streak < 3650) {
+            if (format.format(calendar.time) in days) {
+                streak++
+                calendar.add(Calendar.DAY_OF_YEAR, -1)
+            } else {
+                break
+            }
+        }
+        return streak
+    }
+}

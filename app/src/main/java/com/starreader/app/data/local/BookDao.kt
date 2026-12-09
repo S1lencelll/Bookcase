@@ -1,0 +1,80 @@
+package com.starreader.app.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface BookDao {
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(book: BookEntity): Long
+
+    @Update
+    suspend fun update(book: BookEntity)
+
+    @Query(
+        """
+        SELECT * FROM books
+        ORDER BY isPinned DESC, pinnedAt DESC, lastReadTimestamp DESC
+        """
+    )
+    fun observeAll(): Flow<List<BookEntity>>
+
+    @Query("SELECT * FROM books WHERE id = :bookId")
+    fun observe(bookId: Long): Flow<BookEntity?>
+
+    @Query("SELECT * FROM books WHERE id = :bookId")
+    suspend fun findById(bookId: Long): BookEntity?
+
+    @Query("SELECT * FROM books")
+    suspend fun getAll(): List<BookEntity>
+
+    @Query("UPDATE books SET isPinned = :pinned, pinnedAt = :pinnedAt WHERE id = :bookId")
+    suspend fun setPinned(bookId: Long, pinned: Boolean, pinnedAt: Long)
+
+    @Query("UPDATE books SET title = :title WHERE id = :bookId")
+    suspend fun rename(bookId: Long, title: String)
+
+    @Query("UPDATE books SET coverPath = :coverPath, coverImagePath = NULL WHERE id = :bookId")
+    suspend fun setCover(bookId: Long, coverPath: String?)
+
+    @Query("UPDATE books SET groupName = :groupName WHERE id = :bookId")
+    suspend fun setGroup(bookId: Long, groupName: String)
+
+    @Query("UPDATE books SET groupName = :groupName WHERE id IN (:bookIds)")
+    suspend fun setGroupBatch(bookIds: List<Long>, groupName: String)
+
+    @Query("DELETE FROM books WHERE id IN (:bookIds)")
+    suspend fun deleteBatch(bookIds: List<Long>)
+
+    @Query(
+        """
+        UPDATE books SET
+            lastReadChapterIndex = :chapterIndex,
+            lastReadOffset = :charOffset,
+            progressPercent = :percent,
+            lastReadTimestamp = :timestamp
+        WHERE id = :bookId
+        """
+    )
+    suspend fun updateProgress(
+        bookId: Long,
+        chapterIndex: Int,
+        charOffset: Int,
+        percent: Float,
+        timestamp: Long
+    )
+
+    @Query("UPDATE books SET lastReadTimestamp = :timestamp WHERE id = :bookId")
+    suspend fun touch(bookId: Long, timestamp: Long)
+
+    @Query("DELETE FROM books WHERE id = :bookId")
+    suspend fun delete(bookId: Long)
+
+    @Query("SELECT COUNT(*) FROM books")
+    suspend fun count(): Int
+}

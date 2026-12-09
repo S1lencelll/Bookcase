@@ -1,0 +1,42 @@
+package com.starreader.app.data.local
+
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+
+/**
+ * 章节索引。只保存字节区间，不保存正文 —— 大文件因此可以秒开且不占内存。
+ */
+@Entity(
+    tableName = "chapters",
+    primaryKeys = ["bookId", "chapterIndex"],
+    indices = [Index("bookId")],
+    foreignKeys = [
+        ForeignKey(
+            entity = BookEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["bookId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ]
+)
+data class ChapterEntity(
+    val bookId: Long,
+    /** 0 基章节序号 */
+    val chapterIndex: Int,
+    val title: String,
+    /** 章节正文在 UTF-8 文件中的起始字节偏移 */
+    val startOffset: Long,
+    /** 章节正文结束字节偏移（不含） */
+    val endOffset: Long,
+    /** 网页小说的章节链接 */
+    val chapterUrl: String? = null,
+    /** 网页拉取 / EPUB 解析后的章节缓存正文（有值时优先于文件区间） */
+    val cachedContent: String? = null,
+    /** AI 精校润色后的缓存文本（可与原文切换对照） */
+    val polishedContent: String? = null,
+    /** 本章内嵌插画的本地路径 JSON 数组（EPUB） */
+    val imagePathsJson: String? = null
+) {
+    val byteLength: Long get() = (endOffset - startOffset).coerceAtLeast(0L)
+}

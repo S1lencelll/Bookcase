@@ -1,0 +1,211 @@
+package com.starreader.app.data.local
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+
+@Database(
+    entities = [
+        BookEntity::class,
+        ChapterEntity::class,
+        BookmarkEntity::class,
+        RegexRuleEntity::class,
+        ReadingStatEntity::class,
+        AiSessionEntity::class,
+        AiMessageEntity::class,
+        WebRuleEntity::class,
+        CharacterCardEntity::class,
+        ReplaceRuleEntity::class
+    ],
+    version = 6,
+    exportSchema = false
+)
+abstract class AppDatabase : RoomDatabase() {
+
+    abstract fun bookDao(): BookDao
+    abstract fun chapterDao(): ChapterDao
+    abstract fun bookmarkDao(): BookmarkDao
+    abstract fun regexRuleDao(): RegexRuleDao
+    abstract fun readingStatDao(): ReadingStatDao
+    abstract fun aiSessionDao(): AiSessionDao
+    abstract fun aiMessageDao(): AiMessageDao
+    abstract fun webRuleDao(): WebRuleDao
+    abstract fun characterCardDao(): CharacterCardDao
+    abstract fun replaceRuleDao(): ReplaceRuleDao
+
+    companion object {
+        private const val DB_NAME = "star_reader.db"
+
+        @Volatile
+        private var instance: AppDatabase? = null
+
+        /** v1 → v2：书籍表加规则绑定列，新建分章规则表 */
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `customRegexRuleId` INTEGER")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `regex_rules` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT NOT NULL, " +
+                        "`pattern` TEXT NOT NULL, " +
+                        "`maxTitleLength` INTEGER NOT NULL, " +
+                        "`isBuiltIn` INTEGER NOT NULL, " +
+                        "`isEnabled` INTEGER NOT NULL, " +
+                        "`sortOrder` INTEGER NOT NULL)"
+                )
+            }
+        }
+
+        /** v2 → v3：新增每日阅读时长表 */
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `reading_stats` (" +
+                        "`day` TEXT NOT NULL, " +
+                        "`seconds` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`day`))"
+                )
+            }
+        }
+
+        /** v3 → v4：书籍表新增作者、分组、封面路径 */
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `author` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `groupName` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `coverPath` TEXT")
+            }
+        }
+
+        /** v4 → v5：刷新内置分章正则 */
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "UPDATE `regex_rules` SET `pattern` = '^\\s*第\\s*[零一二三四五六七八九十百千万两〇0-9]+\\s*[章回节卷集部篇话].*', `maxTitleLength` = 45 " +
+                        "WHERE `isBuiltIn` = 1 AND `sortOrder` = 0"
+                )
+                db.execSQL(
+                    "UPDATE `regex_rules` SET `name` = '轻小说 / 特殊章节', `pattern` = '^\\s*(序章|楔子|引子|幕间|间章|番外|后记|终章|尾声)(\\s|$|[:：\\-—·]).*', `maxTitleLength` = 45 " +
+                        "WHERE `isBuiltIn` = 1 AND `sortOrder` = 1"
+                )
+                db.execSQL(
+                    "UPDATE `regex_rules` SET `pattern` = '^\\s*(Chapter\\s+\\d+|Prologue|Epilogue|\\d{1,4}[\\.、]\\s*\\S+).*', `maxTitleLength` = 45 " +
+                        "WHERE `isBuiltIn` = 1 AND `sortOrder` = 2"
+                )
+            }
+        }
+
+        /**
+         * v5 → v6：AI 伴读 / 网页追更 / 净化规则 / 人物卡 的一揽子升级。
+         * 全部使用 ADD COLUMN 与建新表，不动既有数据，阅读进度零损失。
+         */
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // --- books 扩展 ---
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `sourceType` TEXT NOT NULL DEFAULT 'LOCAL_TXT'")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `tocUrl` TEXT")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `hostDomain` TEXT")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `lastUpdateCheckTime` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `coverImagePath` TEXT")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `customFontPath` TEXT")
+
+                // --- chapters 扩展 ---
+                db.execSQL("ALTER TABLE `chapters` ADD COLUMN `chapterUrl` TEXT")
+                db.execSQL("ALTER TABLE `chapters` ADD COLUMN `cachedContent` TEXT")
+                db.execSQL("ALTER TABLE `chapters` ADD COLUMN `polishedContent` TEXT")
+                db.execSQL("ALTER TABLE `chapters` ADD COLUMN `imagePathsJson` TEXT")
+
+                // --- AI 会话 ---
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `ai_sessions` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`bookId` INTEGER, " +
+                        "`title` TEXT NOT NULL, " +
+                        "`createdAt` INTEGER NOT NULL, " +
+                        "`updatedAt` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `ai_messages` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`sessionId` INTEGER NOT NULL, " +
+                        "`role` TEXT NOT NULL, " +
+                        "`content` TEXT NOT NULL, " +
+                        "`reasoning` TEXT, " +
+                        "`createdAt` INTEGER NOT NULL, " +
+                        "FOREIGN KEY(`sessionId`) REFERENCES `ai_sessions`(`id`) " +
+                        "ON UPDATE NO ACTION ON DELETE CASCADE )"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_messages_sessionId` ON `ai_messages` (`sessionId`)")
+
+                // --- 网页书源规则 ---
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `web_rules` (" +
+                        "`domain` TEXT NOT NULL, " +
+                        "`name` TEXT NOT NULL, " +
+                        "`tocSelector` TEXT NOT NULL, " +
+                        "`contentSelector` TEXT NOT NULL, " +
+                        "`removeSelectors` TEXT NOT NULL, " +
+                        "`nextPageSelector` TEXT NOT NULL, " +
+                        "`useWebView` INTEGER NOT NULL, " +
+                        "`updatedAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`domain`))"
+                )
+
+                // --- 人物卡 ---
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `character_cards` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`bookId` INTEGER NOT NULL, " +
+                        "`name` TEXT NOT NULL, " +
+                        "`aliases` TEXT NOT NULL, " +
+                        "`summary` TEXT NOT NULL, " +
+                        "`firstAppearChapterIndex` INTEGER NOT NULL, " +
+                        "`lastUpdatedChapterIndex` INTEGER NOT NULL, " +
+                        "`updatedAt` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_character_cards_bookId_name` " +
+                        "ON `character_cards` (`bookId`, `name`)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_character_cards_bookId` ON `character_cards` (`bookId`)")
+
+                // --- 净化替换规则 ---
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `replace_rules` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT NOT NULL, " +
+                        "`pattern` TEXT NOT NULL, " +
+                        "`replacement` TEXT NOT NULL, " +
+                        "`isRegex` INTEGER NOT NULL, " +
+                        "`scopeBookId` INTEGER, " +
+                        "`isEnabled` INTEGER NOT NULL, " +
+                        "`sortOrder` INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_replace_rules_scopeBookId` ON `replace_rules` (`scopeBookId`)")
+            }
+        }
+
+        fun get(context: Context): AppDatabase {
+            return instance ?: synchronized(this) {
+                instance ?: Room.databaseBuilder(
+                    context.applicationContext,
+                    AppDatabase::class.java,
+                    DB_NAME
+                )
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6
+                    )
+                    .fallbackToDestructiveMigration()
+                    .build()
+                    .also { instance = it }
+            }
+        }
+    }
+}

@@ -1,0 +1,32 @@
+# ---------- Gradle / 构建产物 ----------
+.gradle/
+build/
+app/build/
+captures/
+.cxx/
+local.properties
+
+# ---------- 签名与密钥（绝对不要提交） ----------
+keystore.properties
+*.jks
+*.keystore
+StarReader.jks
+
+# ---------- 发版产物（由 tools/release.ps1 生成） ----------
+releases/
+tools/release-config.json
+tools/.release-log.txt
+
+# ---------- IDE / 系统 ----------
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# ---------- 日志与临时文件 ----------
+*.log
+*.hprof
+.kotlin/
+
+# ---------- 本地预览图（可选，需要留档就删掉这行） ----------
+preview/

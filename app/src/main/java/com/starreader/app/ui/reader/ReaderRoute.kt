@@ -1,0 +1,1479 @@
+package com.starreader.app.ui.reader
+
+import android.Manifest
+import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.graphics.Typeface
+import android.os.BatteryManager
+import android.os.Build
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Brightness4
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import coil.compose.AsyncImage
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.starreader.app.StarReaderApp
+import com.starreader.app.data.prefs.PageMode
+import com.starreader.app.data.prefs.ReaderFontPreset
+import com.starreader.app.data.repo.AiPrompts
+import com.starreader.app.data.prefs.ReaderSettings
+import com.starreader.app.tts.Sentence
+import com.starreader.app.tts.TtsService
+import com.starreader.app.ui.theme.SparkleIcon
+import com.starreader.app.ui.theme.StarGold
+import com.starreader.app.ui.theme.StarViolet
+import com.starreader.app.ui.theme.StarVioletLight
+import com.starreader.app.util.VolumeDirection
+import com.starreader.app.util.VolumeKeyBus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
+
+@Composable
+fun ReaderRoute(
+    bookId: Long,
+    initialChapter: Int = -1,
+    initialOffset: Int = -1,
+    onBack: () -> Unit
+) {
+    val app = LocalContext.current.applicationContext as StarReaderApp
+    val viewModel: ReaderViewModel = viewModel(
+        key = "reader-$bookId-$initialChapter-$initialOffset",
+        factory = viewModelFactory {
+            initializer {
+                ReaderViewModel(
+                    repository = app.container.repository,
+                    preferences = app.container.preferences,
+                    aiClient = app.container.aiClient,
+                    aiPreferences = app.container.aiPreferences,
+                    aiRepository = app.container.aiRepository,
+                    bookId = bookId,
+                    targetChapterIndex = initialChapter,
+                    targetCharOffset = initialOffset
+                )
+            }
+        }
+    )
+
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val book by viewModel.book.collectAsStateWithLifecycle()
+    val chapters by viewModel.chapters.collectAsStateWithLifecycle()
+    val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val ttsSettings by viewModel.ttsSettings.collectAsStateWithLifecycle()
+    val ttsState by TtsService.state.collectAsStateWithLifecycle()
+    val searchHits by viewModel.searchHits.collectAsStateWithLifecycle()
+    val refreshingToc by viewModel.refreshingToc.collectAsStateWithLifecycle()
+    val ruleAnalyzing by viewModel.ruleAnalyzing.collectAsStateWithLifecycle()
+    val offlineCaching by viewModel.offlineCaching.collectAsStateWithLifecycle()
+    val searching by viewModel.searching.collectAsStateWithLifecycle()
+
+    val context = LocalContext.current
+    val systemDark = isSystemInDarkTheme()
+    val effectiveTheme = settings.effectiveTheme(systemDark)
+
+    var showRules by remember { mutableStateOf(false) }
+    var showTts by remember { mutableStateOf(false) }
+    var showSearch by remember { mutableStateOf(false) }
+    var showAi by remember { mutableStateOf(false) }
+    var showAiTools by remember { mutableStateOf(false) }
+    var showCharacters by remember { mutableStateOf(false) }
+
+    val summary by viewModel.summary.collectAsStateWithLifecycle()
+    val summaryLoading by viewModel.summaryLoading.collectAsStateWithLifecycle()
+    val summaryError by viewModel.summaryError.collectAsStateWithLifecycle()
+    val polishing by viewModel.polishing.collectAsStateWithLifecycle()
+    val polishProgress by viewModel.polishProgress.collectAsStateWithLifecycle()
+    val polishError by viewModel.polishError.collectAsStateWithLifecycle()
+    val characters by viewModel.characters.collectAsStateWithLifecycle()
+    val characterBusy by viewModel.characterBusy.collectAsStateWithLifecycle()
+    val characterMessage by viewModel.characterMessage.collectAsStateWithLifecycle()
+
+    // 伴读上下文跟着章节走：切章后新建会话，避免把上一章的内容带进新提问
+    val companionViewModel: AiCompanionViewModel = viewModel(
+        key = "companion-$bookId-${state.chapterIndex}",
+        factory = viewModelFactory {
+            initializer {
+                AiCompanionViewModel(
+                    client = app.container.aiClient,
+                    aiPreferences = app.container.aiPreferences,
+                    context = CompanionContext(
+                        bookTitle = book?.title ?: "",
+                        chapterIndex = state.chapterIndex,
+                        chapterTitle = state.chapterTitle,
+                        chapterText = state.displayContent,
+                        selectedText = null
+                    )
+                )
+            }
+        }
+    )
+
+    val ruleViewModel: RuleViewModel = viewModel(
+        key = "rules-$bookId",
+        factory = viewModelFactory {
+            initializer { RuleViewModel(app.container.repository, bookId) }
+        }
+    )
+
+    // 首次点击听书时按需申请通知权限（Android 13+）
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+
+    // 自定义字体文件选择器
+    val fontPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importCustomFont(context, uri) { ok ->
+                Toast.makeText(
+                    context,
+                    if (ok) "自定义字体已生效" else "字体文件无效，请选择 TTF/OTF",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    // 沉浸式 + 独立亮度 + 屏幕常亮
+    ImmersiveAndWindowEffect(
+        isDark = effectiveTheme.isDark,
+        brightness = settings.brightness,
+        keepScreenOn = settings.keepScreenOn
+    )
+
+    // 音量键翻页开关绑定（听书播放中自动让给系统调音量）
+    DisposableEffect(settings.volumeKeyTurnPage, ttsState.playing) {
+        VolumeKeyBus.interceptInReader = settings.volumeKeyTurnPage && !ttsState.playing
+        onDispose {
+            VolumeKeyBus.interceptInReader = false
+        }
+    }
+
+    // 前后台切换与退出时落库 / 结算阅读时长
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var sessionStart by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> sessionStart = System.currentTimeMillis()
+                Lifecycle.Event.ON_PAUSE -> {
+                    viewModel.persistProgress()
+                    val seconds = ((System.currentTimeMillis() - sessionStart) / 1000L).toInt()
+                    viewModel.recordReadingSeconds(seconds)
+                    sessionStart = System.currentTimeMillis()
+                }
+
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.persistProgress()
+            val seconds = ((System.currentTimeMillis() - sessionStart) / 1000L).toInt()
+            viewModel.recordReadingSeconds(seconds)
+        }
+    }
+
+    val turnCommands: Flow<TurnCommand> = remember {
+        VolumeKeyBus.events.map { dir ->
+            when (dir) {
+                VolumeDirection.UP -> TurnCommand.PREV
+                VolumeDirection.DOWN -> TurnCommand.NEXT
+            }
+        }
+    }
+
+    ReaderContent(
+        state = state,
+        bookTitle = book?.title ?: "",
+        overallPercent = book?.progressPercent ?: 0f,
+        chapters = chapters,
+        bookmarks = bookmarks,
+        settings = settings,
+        systemDark = systemDark,
+        turnCommands = turnCommands,
+        onBack = {
+            viewModel.persistProgress()
+            onBack()
+        },
+        onChapterSelected = { chapterIdx, offset ->
+            viewModel.persistProgress()
+            viewModel.openChapter(chapterIdx, offset)
+        },
+        onPreviousChapter = { atEnd ->
+            viewModel.persistProgress()
+            viewModel.previousChapter(atEnd = atEnd)
+        },
+        onNextChapter = {
+            viewModel.persistProgress()
+            viewModel.nextChapter()
+        },
+        onOffsetChanged = viewModel::onCharOffsetChanged,
+        onToggleBookmark = { excerpt -> viewModel.toggleBookmark(excerpt) },
+        onRemoveBookmark = viewModel::removeBookmark,
+        onFontSizeChange = viewModel::setFontSize,
+        onLineSpacingChange = viewModel::setLineSpacing,
+        onThemeChange = viewModel::setTheme,
+        onPageModeChange = viewModel::setPageMode,
+        onParagraphSpacingChange = viewModel::setParagraphSpacing,
+        onHorizontalPaddingChange = viewModel::setHorizontalPadding,
+        onFirstLineIndentChange = viewModel::setFirstLineIndent,
+        onBrightnessChange = viewModel::setBrightness,
+        onKeepScreenOnChange = viewModel::setKeepScreenOn,
+        onFollowSystemDarkChange = viewModel::setFollowSystemDark,
+        onVolumeKeyTurnChange = viewModel::setVolumeKeyTurnPage,
+        onFontPresetChange = viewModel::setFontPreset,
+        onPickCustomFont = { fontPickerLauncher.launch(arrayOf("*/*")) },
+        onResetCustomFont = {
+            viewModel.resetCustomFont()
+            Toast.makeText(context, "已恢复系统默认字体", Toast.LENGTH_SHORT).show()
+        },
+        onOpenRules = { showRules = true },
+        onOpenSearch = { showSearch = true },
+        onAskAi = { showAiTools = true },
+        isWebNovel = book?.isWebNovel == true,
+        refreshingToc = refreshingToc,
+        offlineCaching = offlineCaching,
+        onCacheNext = {
+            viewModel.cacheNextChapters(50) { cached ->
+                Toast.makeText(context, "已缓存 $cached 章", Toast.LENGTH_SHORT).show()
+            }
+        },
+        onRefreshToc = {
+            viewModel.refreshWebToc { added ->
+                Toast.makeText(
+                    context,
+                    if (added > 0) "已追更 $added 章" else "目录已是最新",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        },
+        highlightSentence = ttsState.currentSentence?.takeIf {
+            ttsState.active && ttsState.bookId == bookId && ttsState.chapterIndex == state.chapterIndex
+        },
+        onStartTts = { charOffset ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted) {
+                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+            TtsService.start(context, bookId, state.chapterIndex, charOffset)
+            showTts = true
+        },
+        onToast = { message ->
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
+    )
+
+    if (showRules) {
+        RuleSheet(
+            viewModel = ruleViewModel,
+            onDismiss = { showRules = false },
+            onRebuilt = { res ->
+                showRules = false
+                viewModel.openChapter(res.chapterIndex, res.charOffset)
+            }
+        )
+    }
+
+    if (showAi) {
+        AiCompanionSheet(
+            viewModel = companionViewModel,
+            chapterLabel = "第 ${state.chapterIndex + 1} 章 · ${state.chapterTitle}",
+            quickPrompts = AiPrompts.COMPANION_QUICK_PROMPTS,
+            onDismiss = { showAi = false },
+            onQuickPrompt = { preset ->
+                companionViewModel.ask(
+                    AiPrompts.quickPrompt(preset, book?.title ?: "", state.chapterTitle)
+                )
+            }
+        )
+    }
+
+    if (showAiTools) {
+        AiToolsSheet(
+            chapterLabel = "第 ${state.chapterIndex + 1} 章 · ${state.chapterTitle}",
+            hasPolished = state.hasPolished,
+            showingPolished = state.showingPolished,
+            summary = summary,
+            summaryLoading = summaryLoading,
+            summaryError = summaryError,
+            polishing = polishing,
+            polishProgress = polishProgress,
+            polishError = polishError,
+            onDismiss = { showAiTools = false },
+            onAskAi = { showAi = true },
+            onGenerateSummary = viewModel::generateSummary,
+            onClearSummary = viewModel::clearSummary,
+            onOpenCharacters = { showCharacters = true },
+            onPolish = viewModel::polishCurrentChapter,
+            onTogglePolishView = {
+                viewModel.togglePolishView()
+                showAiTools = false
+            },
+            onDismissPolishError = viewModel::clearPolishError,
+            isWebNovel = book?.isWebNovel == true,
+            ruleAnalyzing = ruleAnalyzing,
+            onAnalyzeRule = {
+                viewModel.analyzeWebRule { message ->
+                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                    if (message.startsWith("已保存")) {
+                        viewModel.reloadChapterFromWeb()
+                    }
+                }
+            }
+        )
+    }
+
+    if (showCharacters) {
+        CharacterCardSheet(
+            characters = characters,
+            busy = characterBusy,
+            message = characterMessage,
+            onDismiss = { showCharacters = false },
+            onRefresh = viewModel::refreshCharacters,
+            onDelete = viewModel::deleteCharacter
+        )
+    }
+
+    if (showSearch) {
+        BookSearchSheet(
+            hits = searchHits,
+            searching = searching,
+            onSearch = viewModel::searchInBook,
+            onSelect = { hit ->
+                showSearch = false
+                viewModel.persistProgress()
+                viewModel.openChapter(hit.chapterIndex, hit.charOffset)
+            },
+            onDismiss = {
+                showSearch = false
+                viewModel.clearSearch()
+            }
+        )
+    }
+
+    if (showTts) {
+        TtsSheet(
+            state = ttsState,
+            settings = ttsSettings,
+            onDismiss = { showTts = false },
+            onTogglePlay = { TtsService.send(context, TtsService.ACTION_TOGGLE) },
+            onNext = { TtsService.send(context, TtsService.ACTION_NEXT) },
+            onPrevious = { TtsService.send(context, TtsService.ACTION_PREV) },
+            onStop = {
+                TtsService.stop(context)
+                showTts = false
+            },
+            onVoiceChange = viewModel::setTtsVoice,
+            onSpeedChange = viewModel::setTtsSpeed,
+            onPitchChange = viewModel::setTtsPitch,
+            onEngineChange = viewModel::setTtsEngine,
+            onTimer = { TtsService.setTimer(context, it) }
+        )
+    }
+}
+
+@Composable
+private fun ImmersiveAndWindowEffect(
+    isDark: Boolean,
+    brightness: Float,
+    keepScreenOn: Boolean
+) {
+    val view = LocalView.current
+    val activity = view.context as? Activity ?: return
+
+    DisposableEffect(isDark) {
+        val controller = WindowCompat.getInsetsController(activity.window, view)
+        controller.isAppearanceLightStatusBars = !isDark
+        controller.isAppearanceLightNavigationBars = !isDark
+        onDispose { }
+    }
+
+    DisposableEffect(brightness) {
+        val params = activity.window.attributes
+        params.screenBrightness = if (brightness < 0f) {
+            WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        } else {
+            brightness.coerceIn(0.02f, 1f)
+        }
+        activity.window.attributes = params
+        onDispose {
+            val reset = activity.window.attributes
+            reset.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            activity.window.attributes = reset
+        }
+    }
+
+    DisposableEffect(keepScreenOn) {
+        if (keepScreenOn) {
+            activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        val controller = WindowCompat.getInsetsController(activity.window, view)
+        controller.hide(WindowInsetsCompat.Type.statusBars())
+        onDispose {
+            controller.show(WindowInsetsCompat.Type.statusBars())
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReaderContent(
+    state: ReaderUiState,
+    bookTitle: String,
+    overallPercent: Float,
+    chapters: List<com.starreader.app.data.local.ChapterEntity>,
+    bookmarks: List<com.starreader.app.data.local.BookmarkEntity>,
+    settings: ReaderSettings,
+    systemDark: Boolean,
+    turnCommands: Flow<TurnCommand>,
+    onBack: () -> Unit,
+    onChapterSelected: (Int, Int) -> Unit,
+    onPreviousChapter: (Boolean) -> Unit,
+    onNextChapter: () -> Unit,
+    onOffsetChanged: (Int) -> Unit,
+    onToggleBookmark: (String) -> Unit,
+    onRemoveBookmark: (Long) -> Unit,
+    onFontSizeChange: (Int) -> Unit,
+    onLineSpacingChange: (com.starreader.app.data.prefs.LineSpacing) -> Unit,
+    onThemeChange: (Int) -> Unit,
+    onPageModeChange: (PageMode) -> Unit,
+    onParagraphSpacingChange: (Int) -> Unit,
+    onHorizontalPaddingChange: (Int) -> Unit,
+    onFirstLineIndentChange: (Boolean) -> Unit,
+    onBrightnessChange: (Float) -> Unit,
+    onKeepScreenOnChange: (Boolean) -> Unit,
+    onFollowSystemDarkChange: (Boolean) -> Unit,
+    onVolumeKeyTurnChange: (Boolean) -> Unit,
+    onFontPresetChange: (ReaderFontPreset) -> Unit,
+    onPickCustomFont: () -> Unit,
+    onResetCustomFont: () -> Unit,
+    onOpenRules: () -> Unit,
+    onOpenSearch: () -> Unit,
+    onAskAi: () -> Unit,
+    isWebNovel: Boolean,
+    refreshingToc: Boolean,
+    offlineCaching: Boolean,
+    onCacheNext: () -> Unit,
+    onRefreshToc: () -> Unit,
+    highlightSentence: Sentence?,
+    onStartTts: (Int) -> Unit,
+    onToast: (String) -> Unit
+) {
+    val theme = settings.effectiveTheme(systemDark)
+    val background = Color(theme.backgroundArgb)
+    val foreground = Color(theme.textArgb)
+    val panelColor = if (theme.isDark) Color(0xF215122A) else Color(0xF5F7F5FD)
+    val panelAccent = if (theme.isDark) StarVioletLight else StarViolet
+
+    var menuVisible by remember { mutableStateOf(false) }
+    var showToc by remember { mutableStateOf(false) }
+    var showGallery by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var showBookmarks by remember { mutableStateOf(false) }
+
+    var liveOffset by remember(state.loadToken) {
+        mutableIntStateOf(if (state.initialCharOffset == Int.MAX_VALUE) 0 else state.initialCharOffset)
+    }
+
+    val clockText by produceState(initialValue = currentTime()) {
+        while (true) {
+            value = currentTime()
+            delay(30_000L)
+        }
+    }
+    val batteryPercent = rememberBatteryPercent()
+
+    val customFontFamily = remember(settings.fontPreset, settings.customFontPath) {
+        resolveReaderFontFamily(settings.fontPreset, settings.customFontPath)
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(background)
+    ) {
+        val density = LocalDensity.current
+        val horizontalPadding = settings.horizontalPaddingDp.dp
+        val verticalTop = 20.dp
+        val verticalBottom = 14.dp
+
+        val statusTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+        val navBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+        val hPadPx = with(density) { horizontalPadding.toPx() }
+        val headerY = statusTopPx + with(density) { 8.dp.toPx() }
+        val contentTopPx = statusTopPx + with(density) { (16.dp + verticalTop).toPx() }
+        val footerHeightPx = with(density) { (26.dp + verticalBottom).toPx() }
+        val contentBottomPx = navBottomPx + footerHeightPx
+        val screenWidthPx = with(density) { maxWidth.toPx() }
+        val screenHeightPx = with(density) { maxHeight.toPx() }
+        val footerY = (screenHeightPx - navBottomPx - with(density) { (18.dp + verticalBottom * 0.5f).toPx() })
+            .coerceAtLeast(contentTopPx)
+
+        val frameInsets = remember(hPadPx, contentTopPx, contentBottomPx, headerY, footerY) {
+            PageFrameInsets(
+                leftPx = hPadPx,
+                rightPx = hPadPx,
+                topPx = contentTopPx,
+                bottomPx = contentBottomPx,
+                headerY = headerY,
+                footerY = footerY
+            )
+        }
+
+        val fullPageContentW = (screenWidthPx - hPadPx * 2f).roundToInt().coerceAtLeast(1)
+        val fullPageContentH = (screenHeightPx - contentTopPx - contentBottomPx).roundToInt().coerceAtLeast(1)
+
+        // 滚动/平移模式保留实测尺寸，全屏仿真/覆盖/无动画模式直接使用全屏帧内正文尺寸
+        var measuredWidthPx by remember { mutableIntStateOf(0) }
+        var measuredHeightPx by remember { mutableIntStateOf(0) }
+        val isFullScreenCanvasMode = settings.pageMode == PageMode.CURL ||
+            settings.pageMode == PageMode.COVER ||
+            settings.pageMode == PageMode.NONE
+        val contentWidthPx = if (isFullScreenCanvasMode) fullPageContentW else measuredWidthPx
+        val contentHeightPx = if (isFullScreenCanvasMode) fullPageContentH else measuredHeightPx
+
+        val textStyle = remember(settings.fontSize, settings.lineSpacing, foreground, customFontFamily) {
+            TextStyle(
+                fontSize = settings.fontSize.sp,
+                lineHeight = (settings.fontSize * settings.lineSpacing.multiplier).sp,
+                color = foreground,
+                fontFamily = customFontFamily
+            )
+        }
+
+        // 格式化后的正文（支持首行缩进）；润色模式下用润色文本
+        val rawContent = state.displayContent
+        // 分页/仿真翻页模式无法内联图片，把占位符换成文字；滚动模式保留给图片渲染
+        val contentForMode = remember(rawContent, settings.pageMode) {
+            if (settings.pageMode == PageMode.SCROLL) {
+                rawContent
+            } else {
+                rawContent.replace(ILLUSTRATION_STRIP_REGEX, "〔插图〕")
+            }
+        }
+        val formattedContent = remember(contentForMode, settings.firstLineIndent) {
+            if (!settings.firstLineIndent || contentForMode.isEmpty()) {
+                contentForMode
+            } else {
+                contentForMode.lineSequence()
+                    .map { line ->
+                        val trimmed = line.trimStart(' ', '\t', '\u3000')
+                        if (trimmed.isEmpty()) "" else "\u3000\u3000$trimmed"
+                    }
+                    .joinToString("\n")
+            }
+        }
+
+        val paragraphs = remember(formattedContent) { splitParagraphs(formattedContent) }
+        val measurer = rememberTextMeasurer()
+
+        var pages by remember { mutableStateOf<List<ChapterPaginator.Page>>(emptyList()) }
+        var paginating by remember { mutableStateOf(false) }
+
+        LaunchedEffect(
+            state.loadToken,
+            settings.pageMode,
+            settings.fontSize,
+            settings.lineSpacing,
+            settings.firstLineIndent,
+            settings.fontPreset,
+            settings.customFontPath,
+            contentWidthPx,
+            contentHeightPx
+        ) {
+            if (settings.pageMode != PageMode.SCROLL && contentWidthPx > 0 && contentHeightPx > 0) {
+                paginating = true
+                pages = withContext(Dispatchers.Default) {
+                    ChapterPaginator(measurer, textStyle, contentWidthPx, contentHeightPx)
+                        .paginate(formattedContent)
+                }
+                paginating = false
+            } else {
+                pages = emptyList()
+            }
+        }
+
+        val currentChapterTitle = state.chapterTitle
+        val progressText = String.format(Locale.US, "%.1f%%", (overallPercent * 100f).coerceIn(0f, 100f))
+
+        if (isFullScreenCanvasMode) {
+            // 仿真翻页 / 覆盖翻页 / 无动画：整屏 100% 占满，页眉章节名+正文+页脚状态栏作为完整书页一起翻动！
+            when {
+                state.loading -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("正在打开…", color = foreground.copy(alpha = 0.5f))
+                    }
+                }
+
+                pages.isEmpty() || paginating -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("正在排版…", color = foreground.copy(alpha = 0.5f))
+                    }
+                }
+
+                else -> {
+                    InteractivePagedReader(
+                        mode = settings.pageMode,
+                        pages = pages,
+                        content = formattedContent,
+                        chapterTitle = currentChapterTitle,
+                        footerLeftText = "$clockText · $batteryPercent%",
+                        overallPercentText = progressText,
+                        textStyle = textStyle,
+                        backgroundColor = background,
+                        foregroundColor = foreground,
+                        isDark = theme.isDark,
+                        frameInsets = frameInsets,
+                        initialCharOffset = state.initialCharOffset,
+                        loadToken = state.loadToken,
+                        highlightCharRange = highlightSentence?.let { it.startChar..it.endChar },
+                        turnCommands = turnCommands,
+                        onOffsetChanged = { offset ->
+                            liveOffset = offset
+                            onOffsetChanged(offset)
+                        },
+                        onMenuToggle = { menuVisible = !menuVisible },
+                        onPreviousChapter = { onPreviousChapter(true) },
+                        onNextChapter = onNextChapter
+                    )
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .padding(start = horizontalPadding, end = horizontalPadding)
+            ) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = currentChapterTitle,
+                    fontSize = 11.sp,
+                    color = foreground.copy(alpha = 0.45f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(verticalTop - 6.dp))
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .onSizeChanged { size ->
+                            if (size.width > 0 && size.height > 0) {
+                                measuredWidthPx = size.width
+                                measuredHeightPx = size.height
+                            }
+                        }
+                ) {
+                    if (state.loading) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("正在打开…", color = foreground.copy(alpha = 0.5f))
+                        }
+                    } else if (settings.pageMode == PageMode.SCROLL) {
+                        ScrollReader(
+                            paragraphs = paragraphs,
+                            textStyle = textStyle,
+                            paragraphSpacingDp = settings.paragraphSpacingDp,
+                            initialParagraphIndex = paragraphIndexAt(
+                                paragraphs,
+                                if (state.initialCharOffset == Int.MAX_VALUE) formattedContent.length else state.initialCharOffset
+                            ),
+                            loadToken = state.loadToken,
+                            highlightCharRange = highlightSentence?.let { it.startChar..it.endChar },
+                            turnCommands = turnCommands,
+                            onOffsetChanged = { offset ->
+                                liveOffset = offset
+                                onOffsetChanged(offset)
+                            },
+                            onMenuToggle = { menuVisible = !menuVisible }
+                        )
+                    } else if (pages.isEmpty() || paginating) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("正在排版…", color = foreground.copy(alpha = 0.5f))
+                        }
+                    } else {
+                        SlidePagedReader(
+                            pages = pages,
+                            content = formattedContent,
+                            textStyle = textStyle,
+                            initialCharOffset = state.initialCharOffset,
+                            loadToken = state.loadToken,
+                            highlightCharRange = highlightSentence?.let { it.startChar..it.endChar },
+                            turnCommands = turnCommands,
+                            onOffsetChanged = { offset ->
+                                liveOffset = offset
+                                onOffsetChanged(offset)
+                            },
+                            onMenuToggle = { menuVisible = !menuVisible },
+                            onPreviousChapter = { onPreviousChapter(true) },
+                            onNextChapter = onNextChapter
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "$clockText · $batteryPercent%",
+                        fontSize = 10.sp,
+                        color = foreground.copy(alpha = 0.38f)
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = progressText,
+                        fontSize = 10.sp,
+                        color = foreground.copy(alpha = 0.38f)
+                    )
+                }
+                Spacer(Modifier.height(verticalBottom))
+            }
+        }
+
+        // 上半部控制栏
+        AnimatedVisibility(
+            visible = menuVisible,
+            enter = fadeIn() + slideInVertically { -it },
+            exit = fadeOut() + slideOutVertically { -it },
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            TopControlBar(
+                bookTitle = bookTitle,
+                panelColor = panelColor,
+                contentColor = foreground,
+                accentColor = panelAccent,
+                isBookmarked = bookmarks.any { it.chapterIndex == state.chapterIndex },
+                onBack = onBack,
+                onSearch = {
+                    menuVisible = false
+                    onOpenSearch()
+                },
+                onToggleBookmark = {
+                    val isCurrentChapterBookmarked =
+                        bookmarks.any { it.chapterIndex == state.chapterIndex }
+                    onToggleBookmark(takeExcerpt(state.content, liveOffset))
+                    onToast(if (isCurrentChapterBookmarked) "书签已更新" else "已添加书签")
+                }
+            )
+        }
+
+        // 底部控制栏
+        AnimatedVisibility(
+            visible = menuVisible,
+            enter = fadeIn() + slideInVertically { it },
+            exit = fadeOut() + slideOutVertically { it },
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            BottomControlBar(
+                chapters = chapters,
+                currentChapterIndex = state.chapterIndex,
+                panelColor = panelColor,
+                contentColor = foreground,
+                accentColor = panelAccent,
+                onPrevious = { onPreviousChapter(false) },
+                onNext = onNextChapter,
+                onChapterSelected = { onChapterSelected(it, 0) },
+                onOpenToc = { showToc = true },
+                onOpenSettings = { showSettings = true },
+                onToggleNight = { onThemeChange(if (theme.isDark) 0 else 3) },
+                onOpenBookmarks = { showBookmarks = true },
+                onTtsClick = { onStartTts(liveOffset) },
+                onAskAi = onAskAi
+            )
+        }
+    }
+
+    if (showToc) {
+        TocSheet(
+            chapters = chapters,
+            currentChapterIndex = state.chapterIndex,
+            onDismiss = { showToc = false },
+            onSelect = {
+                showToc = false
+                onChapterSelected(it, 0)
+            },
+            onOpenRules = {
+                showToc = false
+                onOpenRules()
+            },
+            isWebNovel = isWebNovel,
+            refreshingToc = refreshingToc,
+            onRefreshToc = onRefreshToc,
+            offlineCaching = offlineCaching,
+            onCacheNext = onCacheNext,
+            hasIllustrations = collectIllustrations(chapters).isNotEmpty(),
+            onOpenGallery = {
+                showToc = false
+                showGallery = true
+            }
+        )
+    }
+
+    if (showGallery) {
+        IllustrationSheet(
+            chapters = chapters,
+            onDismiss = { showGallery = false }
+        )
+    }
+
+    if (showSettings) {
+        SettingsSheet(
+            settings = settings,
+            onDismiss = { showSettings = false },
+            onFontSizeChange = onFontSizeChange,
+            onLineSpacingChange = onLineSpacingChange,
+            onThemeChange = onThemeChange,
+            onPageModeChange = onPageModeChange,
+            onParagraphSpacingChange = onParagraphSpacingChange,
+            onHorizontalPaddingChange = onHorizontalPaddingChange,
+            onFirstLineIndentChange = onFirstLineIndentChange,
+            onBrightnessChange = onBrightnessChange,
+            onKeepScreenOnChange = onKeepScreenOnChange,
+            onFollowSystemDarkChange = onFollowSystemDarkChange,
+            onVolumeKeyTurnChange = onVolumeKeyTurnChange,
+            onFontPresetChange = onFontPresetChange,
+            onPickCustomFont = onPickCustomFont,
+            onResetCustomFont = onResetCustomFont
+        )
+    }
+
+    if (showBookmarks) {
+        BookmarkSheet(
+            bookmarks = bookmarks,
+            onDismiss = { showBookmarks = false },
+            onSelect = { bookmark ->
+                showBookmarks = false
+                onChapterSelected(bookmark.chapterIndex, bookmark.charOffset)
+            },
+            onRemove = onRemoveBookmark
+        )
+    }
+}
+
+@Composable
+private fun ScrollReader(
+    paragraphs: List<Paragraph>,
+    textStyle: TextStyle,
+    paragraphSpacingDp: Int,
+    initialParagraphIndex: Int,
+    loadToken: Int,
+    highlightCharRange: IntRange?,
+    turnCommands: Flow<TurnCommand>,
+    onOffsetChanged: (Int) -> Unit,
+    onMenuToggle: () -> Unit
+) {
+    key(loadToken) {
+        val listState = rememberLazyListState(
+            initialFirstVisibleItemIndex = initialParagraphIndex.coerceAtLeast(0)
+        )
+        val scope = rememberCoroutineScope()
+
+        LaunchedEffect(listState, paragraphs) {
+            snapshotFlow { listState.firstVisibleItemIndex }
+                .collect { index ->
+                    val paragraph = paragraphs.getOrNull(index)
+                    if (paragraph != null) onOffsetChanged(paragraph.startChar)
+                }
+        }
+
+        LaunchedEffect(highlightCharRange) {
+            val range = highlightCharRange ?: return@LaunchedEffect
+            val index = paragraphIndexAt(paragraphs, range.first)
+            if (index in paragraphs.indices) {
+                listState.animateScrollToItem(index.coerceAtLeast(0))
+            }
+        }
+
+        // 音量键翻屏
+        LaunchedEffect(turnCommands, listState) {
+            turnCommands.collect { cmd ->
+                val viewport = listState.layoutInfo.viewportSize.height.toFloat().coerceAtLeast(300f)
+                val delta = if (cmd == TurnCommand.NEXT) viewport * 0.85f else -viewport * 0.85f
+                listState.animateScrollBy(delta)
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(loadToken) {
+                    detectTapGestures { offset ->
+                        val third = size.width / 3f
+                        val viewport = listState.layoutInfo.viewportSize.height.toFloat()
+                        when {
+                            offset.x < third -> scope.launch {
+                                listState.animateScrollBy(-(viewport * 0.85f))
+                            }
+
+                            offset.x > third * 2 -> scope.launch {
+                                listState.animateScrollBy(viewport * 0.85f)
+                            }
+
+                            else -> onMenuToggle()
+                        }
+                    }
+                }
+        ) {
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(bottom = 40.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(
+                    count = paragraphs.size,
+                    key = { index -> index }
+                ) { index ->
+                    val paragraph = paragraphs[index]
+                    val highlighted = highlightCharRange != null &&
+                        paragraph.startChar < highlightCharRange.last &&
+                        (paragraph.startChar + paragraph.text.length) > highlightCharRange.first
+
+                    val imageMatch = ILLUSTRATION_REGEX.find(paragraph.text)
+                    if (imageMatch != null) {
+                        // EPUB 插图：占位符段落直接渲染成图片
+                        val path = imageMatch.groupValues[1]
+                        val context = LocalContext.current
+                        AsyncImage(
+                            model = coil.request.ImageRequest.Builder(context)
+                                .data(java.io.File(path))
+                                .crossfade(true)
+                                .build(),
+                            contentDescription = "插图",
+                            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 6.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                    } else {
+                        Text(
+                            text = paragraph.text,
+                            style = textStyle,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    if (highlighted) Color(0x332196F3) else Color.Transparent
+                                )
+                                .padding(bottom = paragraphSpacingDp.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SlidePagedReader(
+    pages: List<ChapterPaginator.Page>,
+    content: String,
+    textStyle: TextStyle,
+    initialCharOffset: Int,
+    loadToken: Int,
+    highlightCharRange: IntRange?,
+    turnCommands: Flow<TurnCommand>,
+    onOffsetChanged: (Int) -> Unit,
+    onMenuToggle: () -> Unit,
+    onPreviousChapter: () -> Unit,
+    onNextChapter: () -> Unit
+) {
+    key(loadToken, pages.size) {
+        val initialPage = if (initialCharOffset == Int.MAX_VALUE) {
+            pages.lastIndex
+        } else {
+            pages.indexOfLast { it.startChar <= initialCharOffset }.coerceAtLeast(0)
+        }
+        val pagerState = rememberPagerState(initialPage = initialPage) { pages.size }
+        val scope = rememberCoroutineScope()
+
+        LaunchedEffect(pagerState, pages) {
+            snapshotFlow { pagerState.currentPage }.collect { page ->
+                pages.getOrNull(page)?.let { onOffsetChanged(it.startChar) }
+            }
+        }
+
+        // 听书朗读自动翻页
+        LaunchedEffect(highlightCharRange, pages) {
+            val range = highlightCharRange ?: return@LaunchedEffect
+            val target = pages.indexOfLast { it.startChar <= range.first }.coerceAtLeast(0)
+            if (target != pagerState.currentPage) {
+                pagerState.animateScrollToPage(target)
+            }
+        }
+
+        // 音量键翻页
+        LaunchedEffect(turnCommands, pagerState, pages.size) {
+            turnCommands.collect { cmd ->
+                when (cmd) {
+                    TurnCommand.PREV -> {
+                        if (pagerState.currentPage > 0) {
+                            pagerState.animateScrollToPage(pagerState.currentPage - 1)
+                        } else {
+                            onPreviousChapter()
+                        }
+                    }
+
+                    TurnCommand.NEXT -> {
+                        if (pagerState.currentPage < pages.lastIndex) {
+                            pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                        } else {
+                            onNextChapter()
+                        }
+                    }
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(loadToken, pages.size) {
+                    detectTapGestures { offset ->
+                        val third = size.width / 3f
+                        when {
+                            offset.x < third -> scope.launch {
+                                if (pagerState.currentPage > 0) {
+                                    pagerState.animateScrollToPage(pagerState.currentPage - 1)
+                                } else {
+                                    onPreviousChapter()
+                                }
+                            }
+
+                            offset.x > third * 2 -> scope.launch {
+                                if (pagerState.currentPage < pages.lastIndex) {
+                                    pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                                } else {
+                                    onNextChapter()
+                                }
+                            }
+
+                            else -> onMenuToggle()
+                        }
+                    }
+                }
+        ) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize(),
+                pageSpacing = 0.dp
+            ) { pageIndex ->
+                val page = pages[pageIndex]
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Text(
+                        text = content.substring(
+                            page.startChar.coerceIn(0, content.length),
+                            page.endChar.coerceIn(page.startChar.coerceIn(0, content.length), content.length)
+                        ),
+                        style = textStyle,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopControlBar(
+    bookTitle: String,
+    panelColor: Color,
+    contentColor: Color,
+    accentColor: Color,
+    isBookmarked: Boolean,
+    onBack: () -> Unit,
+    onSearch: () -> Unit,
+    onToggleBookmark: () -> Unit
+) {
+    Surface(
+        color = panelColor,
+        shadowElevation = 8.dp,
+        shape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp),
+        modifier = Modifier.border(
+            width = 1.dp,
+            color = accentColor.copy(alpha = 0.16f),
+            shape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "返回",
+                    tint = contentColor
+                )
+            }
+            SparkleIcon(modifier = Modifier.size(12.dp), color = StarGold)
+            Spacer(Modifier.size(6.dp))
+            Text(
+                text = bookTitle,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = contentColor,
+                fontSize = 15.sp
+            )
+            IconButton(onClick = onSearch) {
+                Icon(
+                    imageVector = Icons.Filled.Search,
+                    contentDescription = "书内搜索",
+                    tint = contentColor
+                )
+            }
+            IconButton(onClick = onToggleBookmark) {
+                Icon(
+                    imageVector = if (isBookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                    contentDescription = "书签",
+                    tint = if (isBookmarked) accentColor else contentColor
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BottomControlBar(
+    chapters: List<com.starreader.app.data.local.ChapterEntity>,
+    currentChapterIndex: Int,
+    panelColor: Color,
+    contentColor: Color,
+    accentColor: Color,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onChapterSelected: (Int) -> Unit,
+    onOpenToc: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onToggleNight: () -> Unit,
+    onOpenBookmarks: () -> Unit,
+    onTtsClick: () -> Unit,
+    onAskAi: () -> Unit
+) {
+    var sliderValue by remember(currentChapterIndex) { mutableFloatStateOf(currentChapterIndex.toFloat()) }
+    val maxValue = (chapters.size - 1).coerceAtLeast(0)
+    val barShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+
+    Surface(
+        color = panelColor,
+        shadowElevation = 10.dp,
+        shape = barShape,
+        modifier = Modifier.border(1.dp, accentColor.copy(alpha = 0.18f), barShape)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onPrevious, enabled = currentChapterIndex > 0) {
+                    Text(
+                        "上一章",
+                        color = contentColor.copy(alpha = if (currentChapterIndex > 0) 0.92f else 0.35f),
+                        fontSize = 12.sp
+                    )
+                }
+
+                Box(modifier = Modifier.weight(1f)) {
+                    Slider(
+                        value = sliderValue.coerceIn(0f, maxValue.toFloat()),
+                        onValueChange = { sliderValue = it },
+                        valueRange = 0f..maxValue.toFloat().coerceAtLeast(0.0001f),
+                        onValueChangeFinished = {
+                            onChapterSelected(sliderValue.roundToInt().coerceIn(0, maxValue))
+                        }
+                    )
+                }
+
+                TextButton(onClick = onNext, enabled = currentChapterIndex < maxValue) {
+                    Text(
+                        "下一章",
+                        color = contentColor.copy(alpha = if (currentChapterIndex < maxValue) 0.92f else 0.35f),
+                        fontSize = 12.sp
+                    )
+                }
+            }
+
+            val previewTitle = chapters.getOrNull(sliderValue.roundToInt())?.title ?: ""
+            Text(
+                text = previewTitle,
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center,
+                fontSize = 11.sp,
+                color = accentColor.copy(alpha = 0.85f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp, bottom = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                ControlButton(Icons.AutoMirrored.Filled.List, "目录", contentColor, accentColor, onOpenToc, Modifier.weight(1f))
+                ControlButton(Icons.Filled.AutoAwesome, "AI", contentColor, accentColor, onAskAi, Modifier.weight(1f))
+                ControlButton(Icons.Filled.Headphones, "听书", contentColor, accentColor, onTtsClick, Modifier.weight(1f))
+                ControlButton(Icons.Filled.Brightness4, "日夜", contentColor, accentColor, onToggleNight, Modifier.weight(1f))
+                ControlButton(Icons.Filled.BookmarkBorder, "书签", contentColor, accentColor, onOpenBookmarks, Modifier.weight(1f))
+                ControlButton(Icons.Filled.Settings, "设置", contentColor, accentColor, onOpenSettings, Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ControlButton(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    accentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(accentColor.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = label, tint = accentColor, modifier = Modifier.size(17.dp))
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = label,
+            color = tint.copy(alpha = 0.88f),
+            fontSize = 11.sp,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+private fun takeExcerpt(content: String, offset: Int): String {
+    if (content.isEmpty()) return ""
+    val start = offset.coerceIn(0, (content.length - 1).coerceAtLeast(0))
+    val end = (start + 60).coerceAtMost(content.length)
+    return content.substring(start, end).replace('\n', ' ').trim()
+}
+
+private fun currentTime(): String =
+    SimpleDateFormat("HH:mm", Locale.US).format(Date())
+
+/** 解析阅读字体：优先自定义本地字体，其次 7 款内置精选字体（自动探测系统宋体/楷体） */
+private fun resolveReaderFontFamily(preset: ReaderFontPreset, customFontPath: String): FontFamily {
+    if (customFontPath.isNotBlank()) {
+        val loaded = runCatching {
+            val file = File(customFontPath)
+            if (file.exists()) FontFamily(Typeface.createFromFile(file)) else null
+        }.getOrNull()
+        if (loaded != null) return loaded
+    }
+    return when (preset) {
+        ReaderFontPreset.DEFAULT -> FontFamily.Default
+        ReaderFontPreset.SERIF -> loadFirstSystemFont(
+            listOf(
+                "/system/fonts/NotoSerifCJK-Regular.ttc",
+                "/system/fonts/NotoSerifSC-Regular.otf",
+                "/system/fonts/Songti.ttf"
+            )
+        ) ?: FontFamily.Serif
+
+        ReaderFontPreset.SANS -> FontFamily.SansSerif
+        ReaderFontPreset.LIGHT -> runCatching {
+            FontFamily(Typeface.create("sans-serif-light", Typeface.NORMAL))
+        }.getOrDefault(FontFamily.SansSerif)
+
+        ReaderFontPreset.MEDIUM -> runCatching {
+            FontFamily(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+        }.getOrDefault(FontFamily.SansSerif)
+
+        ReaderFontPreset.KAI -> loadFirstSystemFont(
+            listOf(
+                "/system/fonts/STKaiti.ttf",
+                "/system/fonts/DroidSansFallback.ttf",
+                "/system/fonts/FZKTK.TTF",
+                "/system/fonts/MiLanProVF.ttf",
+                "/system/fonts/HarmonyOS_Sans_SC_Regular.ttf"
+            )
+        ) ?: FontFamily.Cursive
+
+        ReaderFontPreset.MONO -> FontFamily.Monospace
+    }
+}
+
+private fun loadFirstSystemFont(paths: List<String>): FontFamily? {
+    for (path in paths) {
+        val f = File(path)
+        if (f.exists() && f.canRead()) {
+            val ff = runCatching { FontFamily(Typeface.createFromFile(f)) }.getOrNull()
+            if (ff != null) return ff
+        }
+    }
+    return null
+}
+
+/** EPUB 插图占位符：`[[img:/abs/path.jpg]]` */
+private val ILLUSTRATION_REGEX = Regex("""^\[\[img:(.+?)]]$""")
+private val ILLUSTRATION_STRIP_REGEX = Regex("""\[\[img:[^\]]+]]""")
+
+@Composable
+private fun rememberBatteryPercent(): Int {
+    val context = LocalContext.current
+    var percent by remember { mutableIntStateOf(100) }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent == null) return
+                val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+                if (level >= 0 && scale > 0) {
+                    percent = (level * 100 / scale).coerceIn(0, 100)
+                }
+            }
+        }
+        val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        val sticky = ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        sticky?.let { receiver.onReceive(context, it) }
+        onDispose {
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+    return percent
+}
