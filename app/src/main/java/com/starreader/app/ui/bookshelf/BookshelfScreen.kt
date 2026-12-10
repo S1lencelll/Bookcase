@@ -214,6 +214,8 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
     var showWebDialog by remember { mutableStateOf(false) }
     var webUrl by remember { mutableStateOf("") }
     val webImporting by viewModel.webImporting.collectAsStateWithLifecycle()
+    val sniffing by viewModel.sniffing.collectAsStateWithLifecycle()
+    val sniffedLinks by viewModel.sniffedLinks.collectAsStateWithLifecycle()
 
     val legacyPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -544,12 +546,12 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
 
     if (showWebDialog) {
         AlertDialog(
-            onDismissRequest = { if (!webImporting) showWebDialog = false },
-            title = { Text("粘贴网页链接") },
+            onDismissRequest = { if (!webImporting && !sniffing) showWebDialog = false },
+            title = { Text("网页链接导入 / 嗅探下载") },
             text = {
                 Column {
                     Text(
-                        "支持目录页或单章页，例如某小说站的 book 目录链接。导入后会按目录逐章抓取并缓存。",
+                        "支持小说目录页在线追更，也支持粘贴 Wenku8 书页或 TXT/EPUB 下载页自动嗅探直链下载进书架。",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -561,7 +563,7 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (webImporting) {
+                    if (webImporting || sniffing) {
                         Spacer(Modifier.height(8.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(
@@ -571,26 +573,93 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                "正在抓取目录…",
+                                if (sniffing) "正在嗅探 TXT / EPUB 直链…" else "正在抓取导入…",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = {
+                                viewModel.sniffWebBooks(webUrl, context)
+                                showWebDialog = false
+                            },
+                            enabled = webUrl.isNotBlank() && !webImporting && !sniffing,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("嗅探 TXT/EPUB", fontSize = 12.sp, maxLines = 1)
+                        }
+                        androidx.compose.material3.Button(
+                            onClick = {
+                                viewModel.importWebNovel(webUrl)
+                                webUrl = ""
+                                showWebDialog = false
+                            },
+                            enabled = webUrl.isNotBlank() && !webImporting && !sniffing,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("在线追更导入", fontSize = 12.sp, maxLines = 1)
+                        }
+                    }
                 }
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.importWebNovel(webUrl)
-                        webUrl = ""
-                        showWebDialog = false
-                    },
-                    enabled = webUrl.isNotBlank() && !webImporting
-                ) { Text("导入") }
-            },
+            confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { showWebDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
+    if (sniffedLinks.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { viewModel.clearSniffedLinks() },
+            title = { Text("嗅探到 ${sniffedLinks.size} 个电子书直链") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    sniffedLinks.take(8).forEach { link ->
+                        Surface(
+                            onClick = { viewModel.downloadAndImportSniffed(context, link) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = link.format,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = link.title,
+                                    fontSize = 13.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { viewModel.clearSniffedLinks() }) { Text("关闭") }
             }
         )
     }

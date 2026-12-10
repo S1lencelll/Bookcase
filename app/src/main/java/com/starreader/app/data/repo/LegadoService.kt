@@ -687,6 +687,21 @@ class LegadoService(
                     prev = prev.previousElementSibling()
                 }
             }
+
+            // 4) 轻小说文库 Wenku8：<tr><td class="vcss">第一卷 幼年期</td></tr> 后跟若干 <tr><td class="ccss"><a>...</a></td></tr>
+            val tr = element.parents().firstOrNull { it.tagName().equals("tr", true) }
+            if (tr != null) {
+                var prevRow = tr.previousElementSibling()
+                while (prevRow != null) {
+                    val vcss = prevRow.selectFirst("td.vcss, th.vcss")
+                    if (vcss != null) {
+                        val txt = vcss.text().trim()
+                        if (txt.isNotBlank() && txt.length <= 48) return txt
+                        break
+                    }
+                    prevRow = prevRow.previousElementSibling()
+                }
+            }
             return null
         }
 

@@ -283,6 +283,67 @@ class BookshelfViewModel(private val repository: LibraryRepository) : ViewModel(
     private val _webImporting = MutableStateFlow(false)
     val webImporting: StateFlow<Boolean> = _webImporting.asStateFlow()
 
+    private val _sniffing = MutableStateFlow(false)
+    val sniffing: StateFlow<Boolean> = _sniffing.asStateFlow()
+
+    private val _sniffedLinks = MutableStateFlow<List<com.starreader.app.data.repo.SniffedBookLink>>(emptyList())
+    val sniffedLinks: StateFlow<List<com.starreader.app.data.repo.SniffedBookLink>> = _sniffedLinks.asStateFlow()
+
+    fun sniffWebBooks(url: String, context: android.content.Context) {
+        val trimmed = url.trim()
+        if (trimmed.isBlank() || _sniffing.value) return
+        viewModelScope.launch {
+            _sniffing.value = true
+            _sniffedLinks.value = emptyList()
+            runCatching { com.starreader.app.data.repo.WebBookSniffer.sniff(trimmed) }
+                .onSuccess { links ->
+                    when {
+                        links.isEmpty() -> {
+                            uiStateInternal.value = uiStateInternal.value.copy(
+                                message = "未在该网页嗅探到 TXT/EPUB 直链，可改点「在线追更导入」"
+                            )
+                        }
+                        links.size == 1 -> {
+                            downloadAndImportSniffed(context, links.first())
+                        }
+                        else -> {
+                            _sniffedLinks.value = links
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    uiStateInternal.value = uiStateInternal.value.copy(
+                        message = "嗅探失败：${err.message ?: "网络错误"}"
+                    )
+                }
+            _sniffing.value = false
+        }
+    }
+
+    fun clearSniffedLinks() {
+        _sniffedLinks.value = emptyList()
+    }
+
+    fun downloadAndImportSniffed(context: android.content.Context, link: com.starreader.app.data.repo.SniffedBookLink) {
+        viewModelScope.launch {
+            _webImporting.value = true
+            _sniffedLinks.value = emptyList()
+            runCatching {
+                val file = com.starreader.app.data.repo.WebBookSniffer.downloadToCacheFile(context, link)
+                repository.importLocalFile(file)
+            }.onSuccess {
+                uiStateInternal.value = uiStateInternal.value.copy(
+                    message = "已下载并导入《${link.title}》到书架"
+                )
+            }.onFailure { err ->
+                uiStateInternal.value = uiStateInternal.value.copy(
+                    message = "直链下载失败：${err.message ?: "网络错误"}"
+                )
+            }
+            _webImporting.value = false
+        }
+    }
+
     fun importWebNovel(url: String) {
         val trimmed = url.trim()
         if (trimmed.isBlank()) return

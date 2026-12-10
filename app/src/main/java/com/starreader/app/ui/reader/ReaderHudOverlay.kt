@@ -746,6 +746,25 @@ fun DualColorTocSheet(
                                     color = readTextColor,
                                     fontSize = 11.sp
                                 )
+                                if (isWebNovel && entry.chapterCount > 0) {
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(StarHudViolet.copy(alpha = 0.16f))
+                                            .clickable {
+                                                onCacheRange(entry.firstChapterIndex, entry.chapterCount)
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(
+                                            text = "缓存本卷",
+                                            color = StarHudViolet,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
                                 Spacer(Modifier.width(4.dp))
                                 Icon(
                                     imageVector = if (isCollapsed) Icons.Filled.ExpandMore else Icons.Filled.ExpandLess,
@@ -960,7 +979,8 @@ private sealed interface TocEntry {
     data class VolumeHeader(
         override val volumeKey: String,
         val title: String,
-        val chapterCount: Int
+        val chapterCount: Int,
+        val firstChapterIndex: Int = 0
     ) : TocEntry {
         override val key: String = "vol_$volumeKey"
     }
@@ -1011,29 +1031,32 @@ private fun buildTocEntries(chapters: List<ChapterEntity>): List<TocEntry> {
     var groupIndex = 0
     var groupStartIdx = 0
 
-    fun flushHeaderCount(headerIdx: Int, count: Int) {
+    fun flushHeaderCount(headerIdx: Int, count: Int, minChapIdx: Int) {
         val h = out.getOrNull(headerIdx) as? TocEntry.VolumeHeader ?: return
-        out[headerIdx] = h.copy(chapterCount = count)
+        out[headerIdx] = h.copy(chapterCount = count, firstChapterIndex = minChapIdx)
     }
 
     var activeHeaderIdx = -1
     var activeVolKey = ""
     var activeCount = 0
+    var activeMinChapterIdx = Int.MAX_VALUE
 
     for ((ch, vol, display) in parsed) {
         val normalizedVol = vol.ifBlank { "正文" }
         if (normalizedVol != currentVol) {
-            if (activeHeaderIdx >= 0) flushHeaderCount(activeHeaderIdx, activeCount)
+            if (activeHeaderIdx >= 0) flushHeaderCount(activeHeaderIdx, activeCount, activeMinChapterIdx)
             currentVol = normalizedVol
             groupIndex++
             activeVolKey = "${groupIndex}_$normalizedVol"
             activeHeaderIdx = out.size
             activeCount = 0
-            out.add(TocEntry.VolumeHeader(volumeKey = activeVolKey, title = normalizedVol, chapterCount = 0))
+            activeMinChapterIdx = Int.MAX_VALUE
+            out.add(TocEntry.VolumeHeader(volumeKey = activeVolKey, title = normalizedVol, chapterCount = 0, firstChapterIndex = ch.chapterIndex))
         }
         out.add(TocEntry.ChapterRow(volumeKey = activeVolKey, chapter = ch, displayTitle = display))
         activeCount++
+        if (ch.chapterIndex < activeMinChapterIdx) activeMinChapterIdx = ch.chapterIndex
     }
-    if (activeHeaderIdx >= 0) flushHeaderCount(activeHeaderIdx, activeCount)
+    if (activeHeaderIdx >= 0) flushHeaderCount(activeHeaderIdx, activeCount, activeMinChapterIdx)
     return out
 }

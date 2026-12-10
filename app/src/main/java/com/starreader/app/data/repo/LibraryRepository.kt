@@ -308,6 +308,8 @@ class LibraryRepository(
                     val text = purifyForBook(book.id, raw)
                     chapterDao.updateCached(book.id, chapter.chapterIndex, text)
                     chapterDao.markDownloadStatus(book.id, chapter.chapterIndex, 1)
+                    // 分卷离线缓存时顺带把本章的轻小说插画与行内图片字一起落盘缓存
+                    prefetchChapterMediaOffline(text, book.originSourceUrl ?: book.tocUrl)
                     return text
                 }
             }
@@ -355,11 +357,30 @@ class LibraryRepository(
             val purified = purifyForBook(book.id, text)
             chapterDao.updateCached(book.id, chapter.chapterIndex, purified)
             chapterDao.markDownloadStatus(book.id, chapter.chapterIndex, 1)
+            prefetchChapterMediaOffline(purified, book.originSourceUrl ?: book.tocUrl)
             return purified
         } else {
             chapterDao.markDownloadStatus(book.id, chapter.chapterIndex, 2)
         }
         return ""
+    }
+
+    /** 离线缓存章节时，同步将本章的高清插画与行内防爬图片字落盘缓存 */
+    private suspend fun prefetchChapterMediaOffline(content: String, referer: String?) {
+        val illus = com.starreader.app.ui.reader.InlineGlyphStore.extractIllustrationPaths(content)
+        if (illus.isNotEmpty()) {
+            runCatching {
+                com.starreader.app.ui.reader.InlineGlyphStore.init(context)
+                com.starreader.app.ui.reader.InlineGlyphStore.prefetchIllustrations(illus, referer)
+            }
+        }
+        val glyphs = com.starreader.app.ui.reader.InlineGlyphStore.extractUrls(content)
+        if (glyphs.isNotEmpty()) {
+            runCatching {
+                com.starreader.app.ui.reader.InlineGlyphStore.init(context)
+                com.starreader.app.ui.reader.InlineGlyphStore.prefetchAll(glyphs, referer)
+            }
+        }
     }
 
     /** 落库前套用该书的正文净化规则（全局 + 本书专属）；失败则原样返回 */
