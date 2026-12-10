@@ -1,0 +1,224 @@
+package com.starreader.app.ui.reader
+
+import android.graphics.Typeface
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.ceil
+
+/**
+ * 单行排版快照：保存精确的 Y 偏移与原文字符区间，
+ * 供 [PageBitmapPool] 直接在离屏 Canvas 上零测量绘制。
+ */
+data class PageLine(
+    val text: String,
+    val baselineY: Float,
+    val topY: Float,
+    val bottomY: Float,
+    val startChar: Int,
+    val endChar: Int
+)
+
+/**
+ * 单页静态分页结果。
+ * [startChar] / [endChar] 严格对应章节正文偏移，确保切后台、切模式、听书高亮同步与书签跳转精确对齐。
+ */
+data class PageData(
+    val pageIndex: Int,
+    val totalPages: Int,
+    val startChar: Int,
+    val endChar: Int,
+    val lines: List<PageLine>
+)
+
+/**
+ * 静态分页排版参数。仅当其中任意字段变化时才重新触发后台分页。
+ */
+data class PageLayoutConfig(
+    val contentWidthPx: Int,
+    val contentHeightPx: Int,
+    val textSizePx: Float,
+    val lineSpacingMultiplier: Float,
+    val paragraphSpacingPx: Float,
+    val firstLineIndent: Boolean,
+    val typeface: Typeface
+)
+
+/**
+ * 后台精准静态分页引擎（基于 Android 原生 [StaticLayout.Builder]）。
+ *
+ * 在 [Dispatchers.Default] 协程中一次性将整章正文切分为 [List] of [PageData]：
+ * - 按段落构建 [StaticLayout]，精确测量每一行行高、基线与字符范围；
+ * - 自动应用首行缩进与段间距（默认 1.65 倍行距 + 14dp 段间距）；
+ * - 翻页手势期间完全不执行文本测量或 Compose 重组。
+ */
+object PageLayoutEngine {
+
+    private const val INDENT = "\u3000\u3000"
+
+    suspend fun paginate(
+        rawText: String,
+        config: PageLayoutConfig
+    ): List<PageData> = withContext(Dispatchers.Default) {
+        paginateSync(rawText, config)
+    }
+
+    fun paginateSync(
+        rawText: String,
+        config: PageLayoutConfig
+    ): List<PageData> {
+        val width = config.contentWidthPx.coerceAtLeast(1)
+        val maxHeight = config.contentHeightPx.coerceAtLeast(1)
+
+        if (rawText.isEmpty()) {
+            return listOf(
+                PageData(
+                    pageIndex = 0,
+                    totalPages = 1,
+                    startChar = 0,
+                    endChar = 0,
+                    lines = emptyList()
+                )
+            )
+        }
+
+        val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG or TextPaint.SUBPIXEL_TEXT_FLAG).apply {
+            textSize = config.textSizePx
+            typeface = config.typeface
+        }
+
+        val fontMetrics = paint.fontMetrics
+        val singleLineHeight = ceil((fontMetrics.descent - fontMetrics.ascent).toDouble()).toFloat()
+            .coerceAtLeast(1f)
+        val lineStepExtra = (singleLineHeight * (config.lineSpacingMultiplier - 1f)).coerceAtLeast(0f)
+
+        val pages = ArrayList<MutablePageBuilder>(rawText.length / 450 + 2)
+        var currentLines = ArrayList<PageLine>(24)
+        var currentPageStart = -1
+        var currentPageEnd = 0
+        var cursorY = 0f
+
+        fun flushPage() {
+            if (currentLines.isNotEmpty()) {
+                val start = if (currentPageStart >= 0) currentPageStart else 0
+                pages.add(
+                    MutablePageBuilder(
+                        startChar = start,
+                        endChar = currentPageEnd.coerceAtLeast(start),
+                        lines = currentLines
+                    )
+                )
+                currentLines = ArrayList(24)
+                currentPageStart = -1
+                cursorY = 0f
+            }
+        }
+
+        var pos = 0
+        val len = rawText.length
+        while (pos < len) {
+            val nlIndex = rawText.indexOf('\n', pos)
+            val paraEnd = if (nlIndex == -1) len else nlIndex
+            val rawPara = rawText.substring(pos, paraEnd)
+
+            // 去除段首多余空白，再按配置决定是否添加两个全角空格缩进
+            var trimLead = 0
+            while (trimLead < rawPara.length && (rawPara[trimLead] == ' ' || rawPara[trimLead] == '\t' || rawPara[trimLead] == '\u3000')) {
+                trimLead++
+            }
+            val trimmed = rawPara.substring(trimLead).trimEnd()
+            val rawTrimStart = pos + trimLead
+
+            if (trimmed.isNotEmpty()) {
+                val displayPara = if (config.firstLineIndent) INDENT + trimmed else trimmed
+                val indentLen = if (config.firstLineIndent) INDENT.length else 0
+
+                val layout = StaticLayout.Builder
+                    .obtain(displayPara, 0, displayPara.length, paint, width)
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setLineSpacing(0f, config.lineSpacingMultiplier)
+                    .setIncludePad(false)
+                    .build()
+
+                val lineCount = layout.lineCount
+                for (i in 0 until lineCount) {
+                    val lineStartInDisplay = layout.getLineStart(i)
+                    val lineEndInDisplay = layout.getLineEnd(i)
+                    val lineText = displayPara.substring(lineStartInDisplay, lineEndInDisplay)
+                    val lineTopInLayout = layout.getLineTop(i).toFloat()
+                    val lineBottomInLayout = layout.getLineBottom(i).toFloat()
+                    val lineHeight = (lineBottomInLayout - lineTopInLayout).coerceAtLeast(singleLineHeight)
+                    val baselineOffset = layout.getLineBaseline(i).toFloat() - lineTopInLayout
+
+                    // 如果当前页放不下这一行，则先结算当前页
+                    if (currentLines.isNotEmpty() && cursorY + singleLineHeight > maxHeight) {
+                        flushPage()
+                    }
+
+                    // 映射回原文偏移
+                    val origStart = (rawTrimStart + (lineStartInDisplay - indentLen).coerceAtLeast(0))
+                        .coerceIn(0, len)
+                    val origEnd = (rawTrimStart + (lineEndInDisplay - indentLen).coerceAtLeast(0))
+                        .coerceIn(origStart, len)
+
+                    if (currentPageStart < 0) currentPageStart = origStart
+                    currentPageEnd = origEnd
+
+                    currentLines.add(
+                        PageLine(
+                            text = lineText,
+                            baselineY = cursorY + baselineOffset,
+                            topY = cursorY,
+                            bottomY = cursorY + singleLineHeight,
+                            startChar = origStart,
+                            endChar = origEnd
+                        )
+                    )
+
+                    // 最后一行不需要多加行距尾白，避免段落末尾空隙过大
+                    cursorY += if (i < lineCount - 1) lineHeight else (singleLineHeight + lineStepExtra * 0.35f)
+                }
+
+                // 段落间距
+                if (currentLines.isNotEmpty()) {
+                    cursorY += config.paragraphSpacingPx
+                }
+            }
+
+            pos = if (nlIndex == -1) len else nlIndex + 1
+        }
+
+        flushPage()
+
+        if (pages.isEmpty()) {
+            return listOf(
+                PageData(
+                    pageIndex = 0,
+                    totalPages = 1,
+                    startChar = 0,
+                    endChar = rawText.length,
+                    lines = emptyList()
+                )
+            )
+        }
+
+        val total = pages.size
+        return pages.mapIndexed { index, builder ->
+            PageData(
+                pageIndex = index,
+                totalPages = total,
+                startChar = builder.startChar,
+                endChar = builder.endChar,
+                lines = builder.lines
+            )
+        }
+    }
+
+    private class MutablePageBuilder(
+        val startChar: Int,
+        val endChar: Int,
+        val lines: List<PageLine>
+    )
+}

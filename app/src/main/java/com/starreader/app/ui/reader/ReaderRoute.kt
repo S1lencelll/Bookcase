@@ -337,10 +337,17 @@ fun ReaderRoute(
         }
     }
 
+    val nextChapterPreview by viewModel.nextChapterPreview.collectAsStateWithLifecycle()
+    val prevChapterPreview by viewModel.prevChapterPreview.collectAsStateWithLifecycle()
+
     ReaderContent(
         state = state,
         bookTitle = book?.title ?: "",
+        bookAuthor = book?.author ?: "",
+        bookCoverPath = book?.coverPath,
         overallPercent = book?.progressPercent ?: 0f,
+        nextChapterPreview = nextChapterPreview,
+        prevChapterPreview = prevChapterPreview,
         chapters = chapters,
         bookmarks = bookmarks,
         chapterHighlights = chapterHighlights,
@@ -659,7 +666,11 @@ private fun ImmersiveAndWindowEffect(
 private fun ReaderContent(
     state: ReaderUiState,
     bookTitle: String,
+    bookAuthor: String,
+    bookCoverPath: String?,
     overallPercent: Float,
+    nextChapterPreview: Pair<String, String>?,
+    prevChapterPreview: Pair<String, String>?,
     chapters: List<com.starreader.app.data.local.ChapterEntity>,
     bookmarks: List<com.starreader.app.data.local.BookmarkEntity>,
     chapterHighlights: List<HighlightNoteEntity>,
@@ -714,11 +725,15 @@ private fun ReaderContent(
     var showGallery by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showBookmarks by remember { mutableStateOf(false) }
+    var showBookInfo by remember { mutableStateOf(false) }
     var highlightDraft by remember { mutableStateOf<Pair<String, Int>?>(null) }
 
     var liveOffset by remember(state.loadToken) {
         mutableIntStateOf(state.initialCharOffset)
     }
+    var currentPageIndex by remember(state.loadToken) { mutableIntStateOf(0) }
+    var totalPagesInChapter by remember(state.loadToken) { mutableIntStateOf(1) }
+    var externalPageJump by remember(state.loadToken) { mutableStateOf<Pair<Int, Int>?>(null) }
 
     val clockText by produceState(initialValue = currentTime()) {
         while (true) {
@@ -730,6 +745,9 @@ private fun ReaderContent(
 
     val customFontFamily = remember(settings.fontPreset, settings.customFontPath) {
         resolveReaderFontFamily(settings.fontPreset, settings.customFontPath)
+    }
+    val readerTypeface = remember(settings.fontPreset, settings.customFontPath) {
+        resolveReaderTypeface(settings.fontPreset, settings.customFontPath)
     }
 
     BoxWithConstraints(
@@ -812,6 +830,84 @@ private fun ReaderContent(
         val paragraphs = remember(formattedContent) { splitParagraphs(formattedContent) }
         val measurer = rememberTextMeasurer()
 
+        // 1. 全屏离屏位图分页（CURL / COVER / NONE）：采用 PageLayoutEngine (StaticLayout) 后台精准分页
+        val layoutConfig = remember(
+            fullPageContentW,
+            fullPageContentH,
+            settings.fontSize,
+            settings.lineSpacing,
+            settings.paragraphSpacingDp,
+            settings.firstLineIndent,
+            readerTypeface,
+            density
+        ) {
+            PageLayoutConfig(
+                contentWidthPx = fullPageContentW,
+                contentHeightPx = fullPageContentH,
+                textSizePx = with(density) { settings.fontSize.sp.toPx() },
+                lineSpacingMultiplier = settings.lineSpacing.multiplier,
+                paragraphSpacingPx = with(density) { settings.paragraphSpacingDp.dp.toPx() },
+                firstLineIndent = settings.firstLineIndent,
+                typeface = readerTypeface
+            )
+        }
+
+        val renderStyle = remember(
+            theme.backgroundArgb,
+            theme.textArgb,
+            settings.fontSize,
+            readerTypeface,
+            hPadPx,
+            contentTopPx,
+            headerY,
+            footerY,
+            density
+        ) {
+            PageRenderStyle(
+                themeBgColor = theme.backgroundArgb.toInt(),
+                themeTextColor = theme.textArgb.toInt(),
+                textSizePx = with(density) { settings.fontSize.sp.toPx() },
+                typeface = readerTypeface,
+                paddingLeftPx = hPadPx,
+                paddingRightPx = hPadPx,
+                contentTopPx = contentTopPx,
+                headerCenterY = headerY + with(density) { 10.dp.toPx() },
+                footerCenterY = footerY + with(density) { 10.dp.toPx() },
+                headerTextSizePx = with(density) { 11.sp.toPx() },
+                footerTextSizePx = with(density) { 11.sp.toPx() },
+                density = density.density
+            )
+        }
+
+        var bitmapPages by remember(state.loadToken) { mutableStateOf<List<PageData>>(emptyList()) }
+        var nextChapterFirstPage by remember(state.loadToken) { mutableStateOf<PageData?>(null) }
+        var prevChapterLastPage by remember(state.loadToken) { mutableStateOf<PageData?>(null) }
+
+        LaunchedEffect(state.loadToken, contentForMode, layoutConfig, isFullScreenCanvasMode) {
+            if (isFullScreenCanvasMode && fullPageContentW > 1 && fullPageContentH > 1) {
+                bitmapPages = PageLayoutEngine.paginate(contentForMode, layoutConfig)
+                totalPagesInChapter = bitmapPages.size.coerceAtLeast(1)
+            } else {
+                bitmapPages = emptyList()
+            }
+        }
+
+        // 后台预分页下一章首页与上一章末页，用于跨章无缝翻页衔接
+        LaunchedEffect(nextChapterPreview, layoutConfig, isFullScreenCanvasMode) {
+            nextChapterFirstPage = if (isFullScreenCanvasMode && nextChapterPreview != null && fullPageContentW > 1 && fullPageContentH > 1) {
+                val cleanNext = nextChapterPreview.second.replace(ILLUSTRATION_STRIP_REGEX, "〔插图〕")
+                PageLayoutEngine.paginate(cleanNext, layoutConfig).firstOrNull()
+            } else null
+        }
+
+        LaunchedEffect(prevChapterPreview, layoutConfig, isFullScreenCanvasMode) {
+            prevChapterLastPage = if (isFullScreenCanvasMode && prevChapterPreview != null && fullPageContentW > 1 && fullPageContentH > 1) {
+                val cleanPrev = prevChapterPreview.second.replace(ILLUSTRATION_STRIP_REGEX, "〔插图〕")
+                PageLayoutEngine.paginate(cleanPrev, layoutConfig).lastOrNull()
+            } else null
+        }
+
+        // 2. 左右平移模式 (PAGE) 保留原有分页器
         var pages by remember(state.loadToken) { mutableStateOf<List<ChapterPaginator.Page>>(emptyList()) }
         var paginating by remember { mutableStateOf(false) }
 
@@ -826,12 +922,13 @@ private fun ReaderContent(
             contentWidthPx,
             contentHeightPx
         ) {
-            if (settings.pageMode != PageMode.SCROLL && contentWidthPx > 0 && contentHeightPx > 0) {
+            if (settings.pageMode == PageMode.PAGE && contentWidthPx > 0 && contentHeightPx > 0) {
                 if (pages.isEmpty()) paginating = true
                 pages = withContext(Dispatchers.Default) {
                     ChapterPaginator(measurer, textStyle, contentWidthPx, contentHeightPx)
                         .paginate(formattedContent)
                 }
+                totalPagesInChapter = pages.size.coerceAtLeast(1)
                 paginating = false
             } else {
                 pages = emptyList()
@@ -842,7 +939,7 @@ private fun ReaderContent(
         val progressText = String.format(Locale.US, "%.1f%%", (overallPercent * 100f).coerceIn(0f, 100f))
 
         if (isFullScreenCanvasMode) {
-            // 仿真翻页 / 覆盖翻页 / 无动画：整屏 100% 占满，页眉章节名+正文+页脚状态栏作为完整书页一起翻动！
+            // 120Hz 三页离屏位图仿真卷页 / 覆盖翻页 / 无动画直切（零重组/零色偏）
             when {
                 state.loading -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -850,31 +947,32 @@ private fun ReaderContent(
                     }
                 }
 
-                pages.isEmpty() -> {
+                bitmapPages.isEmpty() -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("正在排版…", color = foreground.copy(alpha = 0.5f))
                     }
                 }
 
                 else -> {
-                    InteractivePagedReader(
+                    BitmapPagedReader(
                         mode = settings.pageMode,
-                        pages = pages,
-                        content = formattedContent,
+                        pages = bitmapPages,
                         chapterTitle = currentChapterTitle,
-                        footerLeftText = "$clockText · $batteryPercent%",
-                        overallPercentText = progressText,
-                        textStyle = textStyle,
-                        backgroundColor = background,
-                        foregroundColor = foreground,
+                        renderStyle = renderStyle,
                         isDark = theme.isDark,
-                        frameInsets = frameInsets,
                         initialCharOffset = liveOffset,
                         loadToken = state.loadToken,
-                        highlightCharRange = highlightSentence?.let { it.startChar..it.endChar },
+                        externalJumpRequest = externalPageJump,
+                        ttsHighlightRange = highlightSentence?.let { it.startChar..it.endChar },
                         chapterHighlights = chapterHighlights,
+                        nextChapterFirstPage = nextChapterFirstPage,
+                        nextChapterTitle = nextChapterPreview?.first,
+                        prevChapterLastPage = prevChapterLastPage,
+                        prevChapterTitle = prevChapterPreview?.first,
                         turnCommands = turnCommands,
-                        onOffsetChanged = { offset ->
+                        onPageStateChanged = { pageIdx, total, offset ->
+                            currentPageIndex = pageIdx
+                            totalPagesInChapter = total.coerceAtLeast(1)
                             liveOffset = offset
                             onOffsetChanged(offset)
                         },
@@ -983,68 +1081,51 @@ private fun ReaderContent(
             }
         }
 
-        // 上半部控制栏
-        AnimatedVisibility(
+        // 轻盈呼吸感「悬浮胶囊 HUD」控制栏（透明底、四周正文若隐若现可见）
+        FloatingReaderHud(
             visible = menuVisible,
-            enter = fadeIn() + slideInVertically { -it },
-            exit = fadeOut() + slideOutVertically { -it },
-            modifier = Modifier.align(Alignment.TopCenter)
-        ) {
-            TopControlBar(
-                bookTitle = bookTitle,
-                panelColor = panelColor,
-                contentColor = foreground,
-                accentColor = panelAccent,
-                isBookmarked = bookmarks.any { it.chapterIndex == state.chapterIndex },
-                onBack = onBack,
-                onSearch = {
-                    menuVisible = false
-                    onOpenSearch()
-                },
-                onHighlight = {
-                    menuVisible = false
-                    val excerpt = takeExcerpt(state.displayContent, liveOffset).ifBlank { state.displayContent.take(120) }
-                    highlightDraft = excerpt to liveOffset
-                },
-                onToggleBookmark = {
-                    val isCurrentChapterBookmarked =
-                        bookmarks.any { it.chapterIndex == state.chapterIndex }
-                    onToggleBookmark(takeExcerpt(state.content, liveOffset))
-                    onToast(if (isCurrentChapterBookmarked) "书签已更新" else "已添加书签")
-                }
-            )
-        }
-
-        // 底部控制栏
-        AnimatedVisibility(
-            visible = menuVisible,
-            enter = fadeIn() + slideInVertically { it },
-            exit = fadeOut() + slideOutVertically { it },
-            modifier = Modifier.align(Alignment.BottomCenter)
-        ) {
-            BottomControlBar(
-                chapters = chapters,
-                currentChapterIndex = state.chapterIndex,
-                panelColor = panelColor,
-                contentColor = foreground,
-                accentColor = panelAccent,
-                onPrevious = { onPreviousChapter(false) },
-                onNext = onNextChapter,
-                onChapterSelected = { onChapterSelected(it, 0) },
-                onOpenToc = { showToc = true },
-                onOpenSettings = { showSettings = true },
-                onToggleNight = { onThemeChange(if (theme.isDark) 0 else 3) },
-                onOpenBookmarks = { showBookmarks = true },
-                onTtsClick = { onStartTts(liveOffset) },
-                onAskAi = onAskAi
-            )
-        }
+            isDark = theme.isDark,
+            bookTitle = bookTitle,
+            bookCoverPath = bookCoverPath,
+            chapterTitle = currentChapterTitle,
+            currentChapterIndex = state.chapterIndex,
+            totalChapters = chapters.size,
+            currentPageIndex = currentPageIndex,
+            totalPages = if (isFullScreenCanvasMode) totalPagesInChapter else 1,
+            isBookmarked = bookmarks.any { it.chapterIndex == state.chapterIndex },
+            onBack = onBack,
+            onOpenBookInfo = { showBookInfo = true },
+            onToggleBookmark = {
+                val isCurrentChapterBookmarked = bookmarks.any { it.chapterIndex == state.chapterIndex }
+                onToggleBookmark(takeExcerpt(state.content, liveOffset))
+                onToast(if (isCurrentChapterBookmarked) "书签已更新" else "已添加书签")
+            },
+            onPreviousChapter = { onPreviousChapter(false) },
+            onNextChapter = onNextChapter,
+            onJumpToPage = { targetPage ->
+                externalPageJump = ((externalPageJump?.first ?: 0) + 1) to targetPage
+            },
+            onJumpToChapter = { targetChapter ->
+                onChapterSelected(targetChapter, 0)
+            },
+            onOpenToc = {
+                menuVisible = false
+                showToc = true
+            },
+            onOpenSettings = {
+                menuVisible = false
+                showSettings = true
+            }
+        )
     }
 
     if (showToc) {
-        TocSheet(
+        DualColorTocSheet(
             chapters = chapters,
             currentChapterIndex = state.chapterIndex,
+            currentPageIndex = currentPageIndex,
+            totalPagesInChapter = totalPagesInChapter,
+            isDark = theme.isDark,
             onDismiss = { showToc = false },
             onSelect = {
                 showToc = false
@@ -1094,7 +1175,62 @@ private fun ReaderContent(
             onVolumeKeyTurnChange = onVolumeKeyTurnChange,
             onFontPresetChange = onFontPresetChange,
             onPickCustomFont = onPickCustomFont,
-            onResetCustomFont = onResetCustomFont
+            onResetCustomFont = onResetCustomFont,
+            onStartTts = { onStartTts(liveOffset) },
+            onAskAi = onAskAi,
+            onOpenSearch = onOpenSearch,
+            onOpenBookmarks = { showBookmarks = true },
+            onHighlight = {
+                val excerpt = takeExcerpt(state.displayContent, liveOffset).ifBlank { state.displayContent.take(120) }
+                highlightDraft = excerpt to liveOffset
+            }
+        )
+    }
+
+    if (showBookInfo) {
+        AlertDialog(
+            onDismissRequest = { showBookInfo = false },
+            title = { Text(bookTitle.ifBlank { "书籍详情" }, fontSize = 17.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (bookAuthor.isNotBlank()) {
+                        Text("作者：$bookAuthor", fontSize = 13.sp, color = foreground.copy(alpha = 0.72f))
+                    }
+                    Text(
+                        "当前章节：第 ${state.chapterIndex + 1} / ${chapters.size.coerceAtLeast(1)} 章 · ${state.chapterTitle}",
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        "本章页码：${currentPageIndex + 1} / ${totalPagesInChapter.coerceAtLeast(1)} · 全书进度 ${String.format(Locale.US, "%.1f%%", (overallPercent * 100f).coerceIn(0f, 100f))}",
+                        fontSize = 12.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TextButton(onClick = { showBookInfo = false; menuVisible = false; onOpenSearch() }) {
+                            Text("搜索")
+                        }
+                        TextButton(onClick = {
+                            showBookInfo = false
+                            menuVisible = false
+                            val excerpt = takeExcerpt(state.displayContent, liveOffset).ifBlank { state.displayContent.take(120) }
+                            highlightDraft = excerpt to liveOffset
+                        }) {
+                            Text("划线")
+                        }
+                        TextButton(onClick = { showBookInfo = false; menuVisible = false; showBookmarks = true }) {
+                            Text("书签")
+                        }
+                        TextButton(onClick = { showBookInfo = false; menuVisible = false; onAskAi() }) {
+                            Text("AI伴读")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBookInfo = false }) { Text("关闭") }
+            }
         )
     }
 
@@ -1577,6 +1713,59 @@ private fun takeExcerpt(content: String, offset: Int): String {
 
 private fun currentTime(): String =
     SimpleDateFormat("HH:mm", Locale.US).format(Date())
+
+/** 解析 Android 原生 Typeface，供 StaticLayout 静态分页与离屏位图 Canvas 渲染使用 */
+private fun resolveReaderTypeface(preset: ReaderFontPreset, customFontPath: String): Typeface {
+    if (customFontPath.isNotBlank()) {
+        val loaded = runCatching {
+            val file = File(customFontPath)
+            if (file.exists()) Typeface.createFromFile(file) else null
+        }.getOrNull()
+        if (loaded != null) return loaded
+    }
+    return when (preset) {
+        ReaderFontPreset.DEFAULT -> Typeface.DEFAULT
+        ReaderFontPreset.SERIF -> loadFirstSystemTypeface(
+            listOf(
+                "/system/fonts/NotoSerifCJK-Regular.ttc",
+                "/system/fonts/NotoSerifSC-Regular.otf",
+                "/system/fonts/Songti.ttf"
+            )
+        ) ?: Typeface.SERIF
+
+        ReaderFontPreset.SANS -> Typeface.SANS_SERIF
+        ReaderFontPreset.LIGHT -> runCatching {
+            Typeface.create("sans-serif-light", Typeface.NORMAL)
+        }.getOrDefault(Typeface.SANS_SERIF)
+
+        ReaderFontPreset.MEDIUM -> runCatching {
+            Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }.getOrDefault(Typeface.SANS_SERIF)
+
+        ReaderFontPreset.KAI -> loadFirstSystemTypeface(
+            listOf(
+                "/system/fonts/STKaiti.ttf",
+                "/system/fonts/DroidSansFallback.ttf",
+                "/system/fonts/FZKTK.TTF",
+                "/system/fonts/MiLanProVF.ttf",
+                "/system/fonts/HarmonyOS_Sans_SC_Regular.ttf"
+            )
+        ) ?: Typeface.SERIF
+
+        ReaderFontPreset.MONO -> Typeface.MONOSPACE
+    }
+}
+
+private fun loadFirstSystemTypeface(paths: List<String>): Typeface? {
+    for (path in paths) {
+        val f = File(path)
+        if (f.exists() && f.canRead()) {
+            val tf = runCatching { Typeface.createFromFile(f) }.getOrNull()
+            if (tf != null) return tf
+        }
+    }
+    return null
+}
 
 /** 解析阅读字体：优先自定义本地字体，其次 7 款内置精选字体（自动探测系统宋体/楷体） */
 private fun resolveReaderFontFamily(preset: ReaderFontPreset, customFontPath: String): FontFamily {

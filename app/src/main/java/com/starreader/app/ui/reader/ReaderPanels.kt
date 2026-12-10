@@ -27,10 +27,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Rule
 import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Brightness4
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.FormatQuote
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
@@ -509,7 +514,12 @@ fun SettingsSheet(
     onVolumeKeyTurnChange: (Boolean) -> Unit,
     onFontPresetChange: (ReaderFontPreset) -> Unit,
     onPickCustomFont: () -> Unit,
-    onResetCustomFont: () -> Unit
+    onResetCustomFont: () -> Unit,
+    onStartTts: (() -> Unit)? = null,
+    onAskAi: (() -> Unit)? = null,
+    onOpenSearch: (() -> Unit)? = null,
+    onOpenBookmarks: (() -> Unit)? = null,
+    onHighlight: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var brightnessSlider by remember(settings.brightness) {
@@ -519,7 +529,9 @@ fun SettingsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp
     ) {
         Column(
             modifier = Modifier
@@ -537,6 +549,57 @@ fun SettingsSheet(
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
+            }
+
+            // 快捷功能胶囊栏：Edge-TTS 听书 / AI 伴读 / 搜索 / 划线 / 书签
+            if (onStartTts != null || onAskAi != null || onOpenSearch != null) {
+                SettingsGroupCard {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (onStartTts != null) {
+                            FilterChip(
+                                selected = false,
+                                onClick = { onDismiss(); onStartTts() },
+                                leadingIcon = { Icon(Icons.Filled.Headphones, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                label = { Text("Edge-TTS 听书", fontSize = 12.sp) }
+                            )
+                        }
+                        if (onAskAi != null) {
+                            FilterChip(
+                                selected = false,
+                                onClick = { onDismiss(); onAskAi() },
+                                leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                label = { Text("AI 伴读", fontSize = 12.sp) }
+                            )
+                        }
+                        if (onOpenSearch != null) {
+                            FilterChip(
+                                selected = false,
+                                onClick = { onDismiss(); onOpenSearch() },
+                                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                label = { Text("全文搜索", fontSize = 12.sp) }
+                            )
+                        }
+                        if (onHighlight != null) {
+                            FilterChip(
+                                selected = false,
+                                onClick = { onDismiss(); onHighlight() },
+                                leadingIcon = { Icon(Icons.Filled.FormatQuote, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                label = { Text("金句划线", fontSize = 12.sp) }
+                            )
+                        }
+                        if (onOpenBookmarks != null) {
+                            FilterChip(
+                                selected = false,
+                                onClick = { onDismiss(); onOpenBookmarks() },
+                                leadingIcon = { Icon(Icons.Filled.BookmarkBorder, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                label = { Text("书签列表", fontSize = 12.sp) }
+                            )
+                        }
+                    }
+                }
             }
 
             // 卡片 1：亮度与背景主题

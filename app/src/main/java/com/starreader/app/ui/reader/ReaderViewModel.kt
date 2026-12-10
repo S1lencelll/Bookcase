@@ -105,6 +105,14 @@ class ReaderViewModel(
     private val _uiState = MutableStateFlow(ReaderUiState())
     val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
 
+    /** 下一章预加载快照（标题 + 正文），用于末页向后翻页时无缝预渲染下一章第 1 页 */
+    private val _nextChapterPreview = MutableStateFlow<Pair<String, String>?>(null)
+    val nextChapterPreview: StateFlow<Pair<String, String>?> = _nextChapterPreview.asStateFlow()
+
+    /** 上一章预加载快照（标题 + 正文），用于首页向前翻页时无缝预渲染上一章末页 */
+    private val _prevChapterPreview = MutableStateFlow<Pair<String, String>?>(null)
+    val prevChapterPreview: StateFlow<Pair<String, String>?> = _prevChapterPreview.asStateFlow()
+
     // 书内全文搜索状态
     private val _searchHits = MutableStateFlow<List<BookSearchHit>>(emptyList())
     val searchHits: StateFlow<List<BookSearchHit>> = _searchHits.asStateFlow()
@@ -199,10 +207,28 @@ class ReaderViewModel(
                 showingPolished = _uiState.value.showingPolished && !polished.isNullOrBlank()
             )
 
-            // 网页小说：后台静默预拉下一章，读起来不用等
-            if (book.value?.isWebNovel == true) {
-                launch {
+            // 后台静默预加载下一章与上一章文本，供离屏位图池实现跨章无缝翻页
+            _nextChapterPreview.value = null
+            _prevChapterPreview.value = null
+            launch(Dispatchers.IO) {
+                if (book.value?.isWebNovel == true) {
                     runCatching { repository.prefetchWebChapters(bookId, safeIndex + 1, 1) }
+                }
+                val nextChapter = runCatching { repository.getChapter(bookId, safeIndex + 1) }.getOrNull()
+                if (nextChapter != null) {
+                    val nextText = runCatching { repository.readChapter(bookId, safeIndex + 1) }.getOrNull()
+                    if (!nextText.isNullOrBlank()) {
+                        _nextChapterPreview.value = nextChapter.title to nextText
+                    }
+                }
+                if (safeIndex > 0) {
+                    val prevChapter = runCatching { repository.getChapter(bookId, safeIndex - 1) }.getOrNull()
+                    if (prevChapter != null) {
+                        val prevText = runCatching { repository.readChapter(bookId, safeIndex - 1) }.getOrNull()
+                        if (!prevText.isNullOrBlank()) {
+                            _prevChapterPreview.value = prevChapter.title to prevText
+                        }
+                    }
                 }
             }
         }

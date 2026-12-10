@@ -25,7 +25,7 @@ enum class PageMode(val label: String) {
 /** 行距三档 */
 enum class LineSpacing(val multiplier: Float, val label: String) {
     COMPACT(1.3f, "紧凑"),
-    NORMAL(1.6f, "适中"),
+    NORMAL(1.65f, "适中"),
     LOOSE(1.95f, "宽松")
 }
 
@@ -67,7 +67,7 @@ data class ReaderSettings(
     val themeIndex: Int = 0,
     val pageMode: PageMode = PageMode.CURL,
     /** 段间距（dp），范围 4..24 */
-    val paragraphSpacingDp: Int = 10,
+    val paragraphSpacingDp: Int = 14,
     /** 左右页边距（dp），范围 12..36 */
     val horizontalPaddingDp: Int = 22,
     /** 首行缩进两个全角空格 */
@@ -121,7 +121,7 @@ class ReaderPreferences(context: Context) {
             lineSpacing = LineSpacing.entries.getOrElse(prefs[KEY_LINE_SPACING] ?: 1) { LineSpacing.NORMAL },
             themeIndex = (prefs[KEY_THEME] ?: 0).coerceIn(0, ReaderThemes.all.lastIndex),
             pageMode = PageMode.entries.getOrElse(prefs[KEY_PAGE_MODE] ?: PageMode.CURL.ordinal) { PageMode.CURL },
-            paragraphSpacingDp = (prefs[KEY_PARAGRAPH_SPACING] ?: 10).coerceIn(MIN_PARA_SPACING, MAX_PARA_SPACING),
+            paragraphSpacingDp = (prefs[KEY_PARAGRAPH_SPACING] ?: 14).coerceIn(MIN_PARA_SPACING, MAX_PARA_SPACING),
             horizontalPaddingDp = (prefs[KEY_HORIZONTAL_PADDING] ?: 22).coerceIn(MIN_H_PADDING, MAX_H_PADDING),
             firstLineIndent = prefs[KEY_FIRST_LINE_INDENT] ?: true,
             brightness = prefs[KEY_BRIGHTNESS] ?: -1f,
