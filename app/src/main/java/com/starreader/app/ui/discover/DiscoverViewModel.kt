@@ -53,6 +53,22 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
     private val _testing = MutableStateFlow(false)
     val testing: StateFlow<Boolean> = _testing.asStateFlow()
 
+    init {
+        viewModelScope.launch {
+            legado.ensureBuiltInSources(force = false)
+        }
+    }
+
+    fun restoreBuiltInSources() {
+        if (_importing.value) return
+        _importing.value = true
+        viewModelScope.launch {
+            val result = legado.ensureBuiltInSources(force = true)
+            _importing.value = false
+            _message.value = "内置书源：${result.message}"
+        }
+    }
+
     // ---- 分组筛选 ----
 
     private val _groupFilter = MutableStateFlow<String?>(null)

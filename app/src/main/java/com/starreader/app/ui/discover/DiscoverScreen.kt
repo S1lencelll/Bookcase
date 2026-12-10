@@ -282,7 +282,8 @@ fun DiscoverRoute(
             onImportUrl = viewModel::importFromUrl,
             onImportUri = viewModel::importFromUri,
             onTestAll = viewModel::testAll,
-            onCleanInvalid = viewModel::cleanInvalid
+            onCleanInvalid = viewModel::cleanInvalid,
+            onRestoreBuiltIn = viewModel::restoreBuiltInSources
         )
     }
 
@@ -482,7 +483,8 @@ private fun SourceManageSheet(
     onImportUrl: (String) -> Unit,
     onImportUri: (android.net.Uri) -> Unit,
     onTestAll: () -> Unit,
-    onCleanInvalid: () -> Unit
+    onCleanInvalid: () -> Unit,
+    onRestoreBuiltIn: () -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val clipboard = LocalClipboardManager.current
@@ -513,6 +515,9 @@ private fun SourceManageSheet(
                 Spacer(Modifier.width(8.dp))
                 Text("${sources.size} 个", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.weight(1f))
+                TextButton(onClick = onRestoreBuiltIn, enabled = !importing) {
+                    Text("内置书源", fontSize = 12.sp, color = AccentRed)
+                }
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Filled.Close, contentDescription = "关闭")
                 }

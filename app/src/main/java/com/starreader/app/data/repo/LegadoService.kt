@@ -30,7 +30,7 @@ data class SourceChapter(
 )
 
 /**
- * Legado 书源业务层：导入、搜索、详情、目录、正文。
+ * Legado 书源业务层：导入、内置书源初始化、搜索、发现分类、详情、目录、正文与测活。
  */
 class LegadoService(
     private val context: Context,
@@ -47,7 +47,16 @@ class LegadoService(
             get() = "新增 $added 个，更新 $updated 个" + if (failed > 0) "，失败 $failed 个" else ""
     }
 
-    // ---------------- 导入 ----------------
+    // ---------------- 导入 & 内置书源 ----------------
+
+    /** 首次进入发现页且无任何书源时，自动注入内置可用书源；也可在书源管理手动一键恢复 */
+    suspend fun ensureBuiltInSources(force: Boolean = false): ImportResult = withContext(Dispatchers.IO) {
+        if (!force) {
+            val existing = runCatching { repository.getEnabledLegadoSources() }.getOrDefault(emptyList())
+            if (existing.isNotEmpty()) return@withContext ImportResult(0, 0, 0)
+        }
+        importFromJson(BuiltInLegadoSources.JSON)
+    }
 
     suspend fun importFromJson(raw: String): ImportResult = withContext(Dispatchers.IO) {
         val entities = parseSourceJson(raw)
@@ -139,72 +148,77 @@ class LegadoService(
     ): List<SourceBook> = withContext(Dispatchers.IO) {
         if (source.searchUrl.isBlank()) return@withContext emptyList()
 
-        val encoded = URLEncoder.encode(keyword, "UTF-8")
-        val rawUrl = source.searchUrl
-            .replace("{{key}}", encoded)
-            .replace("{{page}}", page.toString())
+        // 先拆出 ,{...} 配置以获知 charset（支持 GBK/GB18030 搜索编码）与相对路径拼接
+        val (urlTemplate, options) = splitUrlOptions(source.searchUrl.trim())
+        val encName = options.charset?.takeIf { it.isNotBlank() } ?: "UTF-8"
+        val encodedKey = runCatching { URLEncoder.encode(keyword, encName) }
+            .getOrElse { URLEncoder.encode(keyword, "UTF-8") }
 
-        val (url, options) = splitUrlOptions(rawUrl)
-        val headers = parseHeaders(source.header)
-        val body = options.body?.replace("{{key}}", encoded)?.replace("{{page}}", page.toString())
+        val resolvedUrl = LegadoRuleEngine.resolveUrl(
+            source.bookSourceUrl,
+            urlTemplate
+                .replace("{{key}}", encodedKey)
+                .replace("{{page}}", page.toString())
+        )
+        if (!resolvedUrl.startsWith("http://", true) && !resolvedUrl.startsWith("https://", true)) {
+            return@withContext emptyList()
+        }
 
-        val html = fetcher.fetchRaw(
-            url = url,
+        val headers = parseHeaders(source.header) + options.headers + mapOf("Referer" to source.bookSourceUrl)
+        val body = options.body
+            ?.replace("{{key}}", encodedKey)
+            ?.replace("{{page}}", page.toString())
+
+        val rawResponse = fetcher.fetchRaw(
+            url = resolvedUrl,
             method = options.method,
             body = body,
             headers = headers,
             forceEncoding = options.charset
         ).getOrElse { return@withContext emptyList() }
 
-        val doc = Jsoup.parse(html, url)
         val rule = runCatching { JSONObject(source.ruleSearchJson) }.getOrNull() ?: return@withContext emptyList()
-        val listRule = rule.optString("bookList", "")
-
-        val elements = LegadoRuleEngine.evaluateElements(listRule, doc, url)
-        elements.mapNotNull { element ->
-            val name = LegadoRuleEngine.evaluateStringFrom(rule.optString("name"), element, url).trim()
-            if (name.isBlank()) return@mapNotNull null
-
-            val bookUrl = LegadoRuleEngine.evaluateStringFrom(rule.optString("bookUrl"), element, url)
-                .ifBlank { element.absUrl("href") }
-            if (bookUrl.isBlank()) return@mapNotNull null
-
-            SourceBook(
-                name = name,
-                author = LegadoRuleEngine.evaluateStringFrom(rule.optString("author"), element, url).trim(),
-                bookUrl = bookUrl,
-                coverUrl = LegadoRuleEngine.evaluateStringFrom(rule.optString("coverUrl"), element, url)
-                    .ifBlank { null },
-                intro = LegadoRuleEngine.evaluateStringFrom(rule.optString("intro"), element, url).ifBlank { null },
-                kind = LegadoRuleEngine.evaluateStringFrom(rule.optString("kind"), element, url).ifBlank { null },
-                latestChapter = LegadoRuleEngine.evaluateStringFrom(
-                    rule.optString("lastChapter"),
-                    element,
-                    url
-                ).ifBlank { null },
-                sourceUrl = source.bookSourceUrl,
-                sourceName = source.bookSourceName
-            )
-        }
+        parseBookList(rawResponse, resolvedUrl, rule, source, fallbackKind = null)
     }
 
     // ---------------- 详情 / 目录 / 正文 ----------------
 
     suspend fun loadBookInfo(source: LegadoSourceEntity, bookUrl: String): SourceBook? =
         withContext(Dispatchers.IO) {
-            val html = fetchPage(source, bookUrl) ?: return@withContext null
-            val doc = Jsoup.parse(html, bookUrl)
+            val resolved = LegadoRuleEngine.resolveUrl(source.bookSourceUrl, bookUrl)
+            val html = fetchPage(source, resolved) ?: return@withContext null
             val rule = runCatching { JSONObject(source.ruleBookInfoJson) }.getOrNull()
-                ?: return@withContext SourceBook("", "", bookUrl, null, null, null, null, source.bookSourceUrl, source.bookSourceName)
+                ?: return@withContext SourceBook("", "", resolved, null, null, null, null, source.bookSourceUrl, source.bookSourceName)
 
+            if (LegadoRuleEngine.looksLikeJson(html)) {
+                val root = runCatching { org.json.JSONTokener(html.trim()).nextValue() }.getOrNull()
+                    ?: return@withContext null
+                return@withContext SourceBook(
+                    name = LegadoRuleEngine.evaluateJsonString(rule.optString("name"), root, resolved).trim(),
+                    author = LegadoRuleEngine.evaluateJsonString(rule.optString("author"), root, resolved).trim(),
+                    bookUrl = LegadoRuleEngine.evaluateJsonString(rule.optString("tocUrl"), root, resolved)
+                        .let { if (it.isBlank()) resolved else LegadoRuleEngine.resolveUrl(resolved, it) },
+                    coverUrl = LegadoRuleEngine.evaluateJsonString(rule.optString("coverUrl"), root, resolved)
+                        .let { if (it.isBlank()) null else LegadoRuleEngine.resolveUrl(resolved, it) },
+                    intro = LegadoRuleEngine.evaluateJsonString(rule.optString("intro"), root, resolved).ifBlank { null },
+                    kind = LegadoRuleEngine.evaluateJsonString(rule.optString("kind"), root, resolved).ifBlank { null },
+                    latestChapter = LegadoRuleEngine.evaluateJsonString(rule.optString("lastChapter"), root, resolved).ifBlank { null },
+                    sourceUrl = source.bookSourceUrl,
+                    sourceName = source.bookSourceName
+                )
+            }
+
+            val doc = Jsoup.parse(html, resolved)
+            val tocRaw = LegadoRuleEngine.evaluateString(rule.optString("tocUrl"), doc, resolved)
+            val coverRaw = LegadoRuleEngine.evaluateString(rule.optString("coverUrl"), doc, resolved)
             SourceBook(
-                name = LegadoRuleEngine.evaluateString(rule.optString("name"), doc, bookUrl).trim(),
-                author = LegadoRuleEngine.evaluateString(rule.optString("author"), doc, bookUrl).trim(),
-                bookUrl = LegadoRuleEngine.evaluateString(rule.optString("tocUrl"), doc, bookUrl).ifBlank { bookUrl },
-                coverUrl = LegadoRuleEngine.evaluateString(rule.optString("coverUrl"), doc, bookUrl).ifBlank { null },
-                intro = LegadoRuleEngine.evaluateString(rule.optString("intro"), doc, bookUrl).ifBlank { null },
-                kind = LegadoRuleEngine.evaluateString(rule.optString("kind"), doc, bookUrl).ifBlank { null },
-                latestChapter = null,
+                name = LegadoRuleEngine.evaluateString(rule.optString("name"), doc, resolved).trim(),
+                author = LegadoRuleEngine.evaluateString(rule.optString("author"), doc, resolved).trim(),
+                bookUrl = if (tocRaw.isBlank()) resolved else LegadoRuleEngine.resolveUrl(resolved, tocRaw),
+                coverUrl = if (coverRaw.isBlank()) null else LegadoRuleEngine.resolveUrl(resolved, coverRaw),
+                intro = LegadoRuleEngine.evaluateString(rule.optString("intro"), doc, resolved).ifBlank { null },
+                kind = LegadoRuleEngine.evaluateString(rule.optString("kind"), doc, resolved).ifBlank { null },
+                latestChapter = LegadoRuleEngine.evaluateString(rule.optString("lastChapter"), doc, resolved).ifBlank { null },
                 sourceUrl = source.bookSourceUrl,
                 sourceName = source.bookSourceName
             )
@@ -212,25 +226,45 @@ class LegadoService(
 
     suspend fun loadToc(source: LegadoSourceEntity, tocUrl: String): List<SourceChapter> =
         withContext(Dispatchers.IO) {
-            val html = fetchPage(source, tocUrl) ?: return@withContext emptyList()
-            val doc = Jsoup.parse(html, tocUrl)
+            val resolved = LegadoRuleEngine.resolveUrl(source.bookSourceUrl, tocUrl)
+            val html = fetchPage(source, resolved) ?: return@withContext emptyList()
             val rule = runCatching { JSONObject(source.ruleTocJson) }.getOrNull()
-                ?: return@withContext emptyList()
 
-            val elements = LegadoRuleEngine.evaluateElements(rule.optString("chapterList"), doc, tocUrl)
-            elements.mapNotNull { element ->
-                val title = LegadoRuleEngine.evaluateStringFrom(
-                    rule.optString("chapterName"),
-                    element,
-                    tocUrl
-                ).trim()
-                val url = LegadoRuleEngine.evaluateStringFrom(
-                    rule.optString("chapterUrl"),
-                    element,
-                    tocUrl
-                ).ifBlank { element.absUrl("href") }
-                if (title.isBlank() || url.isBlank()) null else SourceChapter(title, url)
+            if (rule != null && LegadoRuleEngine.looksLikeJson(html)) {
+                val list = LegadoRuleEngine.evaluateJsonList(rule.optString("chapterList"), html)
+                return@withContext list.mapNotNull { node ->
+                    val title = LegadoRuleEngine.evaluateJsonString(rule.optString("chapterName"), node, resolved).trim()
+                    val rawUrl = LegadoRuleEngine.evaluateJsonString(rule.optString("chapterUrl"), node, resolved).trim()
+                    val url = LegadoRuleEngine.resolveUrl(resolved, rawUrl)
+                    if (title.isBlank() || url.isBlank()) null else SourceChapter(title, url)
+                }
             }
+
+            val doc = Jsoup.parse(html, resolved)
+            val fromRule = if (rule != null) {
+                val elements = LegadoRuleEngine.evaluateElements(rule.optString("chapterList"), doc, resolved)
+                elements.mapNotNull { element ->
+                    val title = LegadoRuleEngine.evaluateStringFrom(
+                        rule.optString("chapterName"),
+                        element,
+                        resolved
+                    ).trim()
+                    val rawUrl = LegadoRuleEngine.evaluateStringFrom(
+                        rule.optString("chapterUrl"),
+                        element,
+                        resolved
+                    ).ifBlank { element.absUrl("href").ifBlank { element.attr("href") } }
+                    val url = LegadoRuleEngine.resolveUrl(resolved, rawUrl)
+                    if (title.isBlank() || url.isBlank()) null else SourceChapter(title, url)
+                }
+            } else {
+                emptyList()
+            }
+
+            if (fromRule.isNotEmpty()) return@withContext fromRule
+
+            // 规则未命中时自动回退到智能目录启发式解析
+            WebNovelParser.parseToc(html, resolved, null).entries.map { SourceChapter(it.title, it.url) }
         }
 
     suspend fun loadContent(
@@ -240,31 +274,42 @@ class LegadoService(
     ): String = withContext(Dispatchers.IO) {
         val rule = runCatching { JSONObject(source.ruleContentJson) }.getOrNull()
         val builder = StringBuilder()
-        var currentUrl = chapterUrl
+        var currentUrl = LegadoRuleEngine.resolveUrl(source.bookSourceUrl, chapterUrl)
         var page = 0
 
         while (page < maxPages && currentUrl.isNotBlank()) {
             page++
             val html = fetchPage(source, currentUrl) ?: break
-            val doc = Jsoup.parse(html, currentUrl)
 
-            val text = LegadoRuleEngine.evaluateString(rule?.optString("content"), doc, currentUrl)
+            val text = if (rule != null && LegadoRuleEngine.looksLikeJson(html)) {
+                val root = runCatching { org.json.JSONTokener(html.trim()).nextValue() }.getOrNull()
+                if (root != null) LegadoRuleEngine.evaluateJsonString(rule.optString("content"), root, currentUrl) else ""
+            } else {
+                val doc = Jsoup.parse(html, currentUrl)
+                val byRule = LegadoRuleEngine.evaluateString(rule?.optString("content"), doc, currentUrl)
+                byRule.ifBlank { WebNovelParser.parseContent(html, currentUrl, null) }
+            }
+
             if (text.isNotBlank()) {
                 if (builder.isNotEmpty()) builder.append("\n\n")
                 builder.append(text.trim())
             }
 
-            val next = LegadoRuleEngine.evaluateString(rule?.optString("nextContentUrl"), doc, currentUrl)
+            if (LegadoRuleEngine.looksLikeJson(html)) break
+            val doc = Jsoup.parse(html, currentUrl)
+            val nextRaw = LegadoRuleEngine.evaluateString(rule?.optString("nextContentUrl"), doc, currentUrl)
+            val next = if (nextRaw.isBlank()) "" else LegadoRuleEngine.resolveUrl(currentUrl, nextRaw)
             if (next.isBlank() || next == currentUrl) break
             currentUrl = next
         }
         builder.toString()
     }
 
-    /** 测活：对首页发一次请求，返回耗时（毫秒） */
+    /** 测活：优先测书源主页可达性（避免对 POST 搜索接口发空 GET 导致大面积假失败），返回耗时（毫秒） */
     suspend fun testSource(source: LegadoSourceEntity): Result<Long> = withContext(Dispatchers.IO) {
-        val target = source.searchUrl.substringBefore(',').substringBefore("{{").ifBlank {
-            source.bookSourceUrl
+        val target = LegadoRuleEngine.resolveUrl(source.bookSourceUrl, source.bookSourceUrl)
+        if (!target.startsWith("http://", true) && !target.startsWith("https://", true)) {
+            return@withContext Result.failure(IllegalArgumentException("书源地址无效"))
         }
         val start = System.currentTimeMillis()
         runCatching {
@@ -276,30 +321,27 @@ class LegadoService(
 
     // ---------------- 发现 / 分类书单 ----------------
 
-    /** exploreUrl 里声明的分类入口 */
     data class ExploreEntry(val title: String, val url: String)
 
     fun parseExploreEntries(raw: String): List<ExploreEntry> {
         val text = raw.trim()
         if (text.isEmpty()) return emptyList()
 
-        // 形式 1：JSON 数组 [{"title":"玄幻","url":"..."}]
         if (text.startsWith("[")) {
             return runCatching {
                 val array = JSONArray(text)
                 (0 until array.length()).mapNotNull { index ->
                     val item = array.optJSONObject(index) ?: return@mapNotNull null
-                    val url = item.optString("url", "")
+                    val url = item.optString("url", "").trim()
                     if (url.isBlank()) null
-                    else ExploreEntry(item.optString("title", "分类"), url)
+                    else ExploreEntry(item.optString("title", "分类").trim().ifBlank { "分类" }, url)
                 }
             }.getOrDefault(emptyList())
         }
 
-        // 形式 2：多行「标题::url」或纯 url 列表
         return text.lineSequence()
             .map { it.trim() }
-            .filter { it.isNotBlank() }
+            .filter { it.isNotBlank() && !it.startsWith("@js:") && !it.startsWith("<js>") }
             .map { line ->
                 if (line.contains("::")) {
                     ExploreEntry(line.substringBefore("::").trim(), line.substringAfter("::").trim())
@@ -319,47 +361,94 @@ class LegadoService(
         if (entries.isEmpty()) return@withContext emptyList()
         val entry = entries.getOrElse(entryIndex) { entries.first() }
 
-        val url = entry.url
-            .replace("{{page}}", "1")
-            .replace("{{key}}", "")
+        val (urlTemplate, options) = splitUrlOptions(entry.url)
+        val cleanUrl = LegadoRuleEngine.resolveUrl(
+            source.bookSourceUrl,
+            urlTemplate
+                .replace("{{page}}", "1")
+                .replace("{{key}}", "")
+        )
+        if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) {
+            return@withContext emptyList()
+        }
 
-        val (cleanUrl, options) = splitUrlOptions(url)
-        val headers = parseHeaders(source.header)
+        val headers = parseHeaders(source.header) + options.headers + mapOf("Referer" to source.bookSourceUrl)
+        val body = options.body?.replace("{{page}}", "1")?.replace("{{key}}", "")
         val html = fetcher.fetchRaw(
             url = cleanUrl,
             method = options.method,
-            body = options.body,
+            body = body,
             headers = headers,
             forceEncoding = options.charset
         ).getOrElse { return@withContext emptyList() }
 
-        val doc = Jsoup.parse(html, cleanUrl)
-        val rule = runCatching { JSONObject(source.ruleSearchJson) }.getOrNull()
-            ?: return@withContext emptyList()
+        // 优先使用书源 rawJson 里的 ruleExplore，缺失时再回退 ruleSearch
+        val exploreRule = runCatching { JSONObject(source.rawJson).optJSONObject("ruleExplore") }.getOrNull()
+        val searchRule = runCatching { JSONObject(source.ruleSearchJson) }.getOrNull()
+        val rule = if (exploreRule != null && exploreRule.optString("bookList").isNotBlank()) {
+            exploreRule
+        } else {
+            searchRule ?: return@withContext emptyList()
+        }
 
-        // 分类页通常复用搜书规则里的 bookList / name / author / bookUrl
-        val elements = LegadoRuleEngine.evaluateElements(rule.optString("bookList"), doc, cleanUrl)
-        elements.mapNotNull { element ->
-            val name = LegadoRuleEngine.evaluateStringFrom(rule.optString("name"), element, cleanUrl).trim()
+        parseBookList(html, cleanUrl, rule, source, fallbackKind = entry.title)
+    }
+
+    // ---------------- 通用列表解析（兼容 HTML + JSON） ----------------
+
+    private fun parseBookList(
+        rawResponse: String,
+        pageUrl: String,
+        rule: JSONObject,
+        source: LegadoSourceEntity,
+        fallbackKind: String?
+    ): List<SourceBook> {
+        val listRule = rule.optString("bookList", "")
+        if (listRule.isBlank()) return emptyList()
+
+        if (LegadoRuleEngine.looksLikeJson(rawResponse)) {
+            val nodes = LegadoRuleEngine.evaluateJsonList(listRule, rawResponse)
+            return nodes.mapNotNull { node ->
+                val name = LegadoRuleEngine.evaluateJsonString(rule.optString("name"), node, pageUrl).trim()
+                if (name.isBlank()) return@mapNotNull null
+                val rawBookUrl = LegadoRuleEngine.evaluateJsonString(rule.optString("bookUrl"), node, pageUrl).trim()
+                val bookUrl = LegadoRuleEngine.resolveUrl(pageUrl, rawBookUrl)
+                if (bookUrl.isBlank()) return@mapNotNull null
+                val rawCover = LegadoRuleEngine.evaluateJsonString(rule.optString("coverUrl"), node, pageUrl).trim()
+                SourceBook(
+                    name = name,
+                    author = LegadoRuleEngine.evaluateJsonString(rule.optString("author"), node, pageUrl).trim(),
+                    bookUrl = bookUrl,
+                    coverUrl = if (rawCover.isBlank()) null else LegadoRuleEngine.resolveUrl(pageUrl, rawCover),
+                    intro = LegadoRuleEngine.evaluateJsonString(rule.optString("intro"), node, pageUrl).ifBlank { null },
+                    kind = LegadoRuleEngine.evaluateJsonString(rule.optString("kind"), node, pageUrl).ifBlank { fallbackKind },
+                    latestChapter = LegadoRuleEngine.evaluateJsonString(rule.optString("lastChapter"), node, pageUrl).ifBlank { null },
+                    sourceUrl = source.bookSourceUrl,
+                    sourceName = source.bookSourceName
+                )
+            }
+        }
+
+        val doc = Jsoup.parse(rawResponse, pageUrl)
+        val elements = LegadoRuleEngine.evaluateElements(listRule, doc, pageUrl)
+        return elements.mapNotNull { element ->
+            val name = LegadoRuleEngine.evaluateStringFrom(rule.optString("name"), element, pageUrl).trim()
             if (name.isBlank()) return@mapNotNull null
-            val bookUrl = LegadoRuleEngine.evaluateStringFrom(rule.optString("bookUrl"), element, cleanUrl)
-                .ifBlank { element.absUrl("href") }
+
+            val rawBookUrl = LegadoRuleEngine.evaluateStringFrom(rule.optString("bookUrl"), element, pageUrl)
+                .ifBlank { element.absUrl("href").ifBlank { element.attr("href") } }
+            val bookUrl = LegadoRuleEngine.resolveUrl(pageUrl, rawBookUrl)
             if (bookUrl.isBlank()) return@mapNotNull null
 
+            val rawCover = LegadoRuleEngine.evaluateStringFrom(rule.optString("coverUrl"), element, pageUrl)
             SourceBook(
                 name = name,
-                author = LegadoRuleEngine.evaluateStringFrom(rule.optString("author"), element, cleanUrl).trim(),
+                author = LegadoRuleEngine.evaluateStringFrom(rule.optString("author"), element, pageUrl).trim(),
                 bookUrl = bookUrl,
-                coverUrl = LegadoRuleEngine.evaluateStringFrom(rule.optString("coverUrl"), element, cleanUrl)
-                    .ifBlank { null },
-                intro = LegadoRuleEngine.evaluateStringFrom(rule.optString("intro"), element, cleanUrl)
-                    .ifBlank { null },
-                kind = entry.title,
-                latestChapter = LegadoRuleEngine.evaluateStringFrom(
-                    rule.optString("lastChapter"),
-                    element,
-                    cleanUrl
-                ).ifBlank { null },
+                coverUrl = if (rawCover.isBlank()) null else LegadoRuleEngine.resolveUrl(pageUrl, rawCover),
+                intro = LegadoRuleEngine.evaluateStringFrom(rule.optString("intro"), element, pageUrl).ifBlank { null },
+                kind = LegadoRuleEngine.evaluateStringFrom(rule.optString("kind"), element, pageUrl).ifBlank { fallbackKind },
+                latestChapter = LegadoRuleEngine.evaluateStringFrom(rule.optString("lastChapter"), element, pageUrl).ifBlank { null },
                 sourceUrl = source.bookSourceUrl,
                 sourceName = source.bookSourceName
             )
@@ -371,22 +460,30 @@ class LegadoService(
     private data class UrlOptions(
         val method: String = "GET",
         val body: String? = null,
-        val charset: String? = null
+        val charset: String? = null,
+        val headers: Map<String, String> = emptyMap()
     )
 
-    /** Legado 的 `url,{"method":"POST","body":"..."}` 写法 */
+    /** Legado 的 `url,{"method":"POST","body":"...","charset":"gbk","headers":{...}}` 写法 */
     private fun splitUrlOptions(raw: String): Pair<String, UrlOptions> {
         val index = raw.indexOf(",{")
         if (index < 0) return raw to UrlOptions()
 
-        val url = raw.substring(0, index)
-        val jsonText = raw.substring(index + 1)
+        val url = raw.substring(0, index).trim()
+        val jsonText = raw.substring(index + 1).trim()
         val json = runCatching { JSONObject(jsonText) }.getOrNull() ?: return raw to UrlOptions()
 
+        val optHeaders = json.optJSONObject("headers")?.let { obj ->
+            buildMap {
+                obj.keys().forEach { k -> put(k, obj.optString(k, "")) }
+            }
+        }.orEmpty()
+
         return url to UrlOptions(
-            method = json.optString("method", "GET"),
+            method = json.optString("method", "GET").ifBlank { "GET" },
             body = json.optString("body", "").ifBlank { null },
-            charset = json.optString("charset", "").ifBlank { null }
+            charset = json.optString("charset", "").ifBlank { null },
+            headers = optHeaders
         )
     }
 
@@ -403,7 +500,8 @@ class LegadoService(
     }
 
     private suspend fun fetchPage(source: LegadoSourceEntity, url: String): String? {
-        val headers = parseHeaders(source.header)
+        val headers = parseHeaders(source.header) + mapOf("Referer" to source.bookSourceUrl)
         return fetcher.fetchRaw(url, headers = headers).getOrNull()
+            ?: fetcher.fetch(url, referer = source.bookSourceUrl).getOrNull()
     }
 }
