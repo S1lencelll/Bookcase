@@ -158,7 +158,7 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
     val app = LocalContext.current.applicationContext as StarReaderApp
     val viewModel: BookshelfViewModel = viewModel(
         factory = viewModelFactory {
-            initializer { BookshelfViewModel(app.container.repository) }
+            initializer { BookshelfViewModel(app.container.repository, app.container.legadoService) }
         }
     )
     val ruleViewModel: RuleViewModel = viewModel(
@@ -195,8 +195,10 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
     ) { uris -> viewModel.importBooks(uris) }
 
     var coverEditBook by remember { mutableStateOf<BookEntity?>(null) }
+    var coverOptionsTarget by remember { mutableStateOf<BookEntity?>(null) }
+    val coverSearchState by viewModel.coverSearch.collectAsStateWithLifecycle()
     val coverPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         val target = coverEditBook
         coverEditBook = null
@@ -718,12 +720,99 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
             onSetGroup = { viewModel.setGroup(actionTarget, it) },
             onTogglePin = { viewModel.togglePin(actionTarget) },
             onPickCover = {
-                coverEditBook = actionTarget
+                coverOptionsTarget = actionTarget
                 viewModel.showActions(null)
-                coverPickerLauncher.launch("image/*")
             },
             onResetCover = { viewModel.clearCover(actionTarget) },
             onDelete = { viewModel.delete(actionTarget) }
+        )
+    }
+
+    // 三合一「更换封面」选择弹窗：自动补拉 / 手机相册 / 恢复默认星光封面
+    val coverMenuBook = coverOptionsTarget
+    if (coverMenuBook != null) {
+        AlertDialog(
+            onDismissRequest = { coverOptionsTarget = null },
+            title = { Text("更换封面 · ${coverMenuBook.title}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        onClick = {
+                            coverOptionsTarget = null
+                            viewModel.autoFetchCover(coverMenuBook)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                            Text("自动补拉封面", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "重拉原书源详情页封面，或聚合搜索全书源供你挑选",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            coverEditBook = coverMenuBook
+                            coverOptionsTarget = null
+                            coverPickerLauncher.launch(
+                                androidx.activity.result.PickVisualMediaRequest(
+                                    ActivityResultContracts.PickVisualMedia.ImageOnly
+                                )
+                            )
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                            Text("从手机相册选择", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "挑选本地图片并缓存为书籍专属封面",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            coverOptionsTarget = null
+                            viewModel.clearCover(coverMenuBook)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                            Text("恢复默认星光封面", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "清除自定义封面，回归星阅精装典藏封面",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { coverOptionsTarget = null }) { Text("取消") }
+            }
+        )
+    }
+
+    // 自动补拉封面：加载中 / 候选封面九宫格挑选弹窗
+    if (coverSearchState.book != null) {
+        CoverCandidateDialog(
+            state = coverSearchState,
+            onDismiss = viewModel::dismissCoverSearch,
+            onSelect = viewModel::applyCoverCandidate
         )
     }
 }
@@ -1211,13 +1300,18 @@ private fun BookCover(
     compact: Boolean = false
 ) {
     val coverPath = book.displayCoverPath
-    val coverBitmap = remember(coverPath) {
-        if (coverPath.isNullOrBlank()) null
+    val isRemoteCover = remember(coverPath) {
+        !coverPath.isNullOrBlank() &&
+            (coverPath.startsWith("http://", ignoreCase = true) || coverPath.startsWith("https://", ignoreCase = true))
+    }
+    val coverBitmap = remember(coverPath, isRemoteCover) {
+        if (coverPath.isNullOrBlank() || isRemoteCover) null
         else runCatching {
             val f = File(coverPath)
             if (f.exists()) BitmapFactory.decodeFile(coverPath)?.asImageBitmap() else null
         }.getOrNull()
     }
+    val hasVisualCover = coverBitmap != null || isRemoteCover
     val isEpub = book.fileName.endsWith(".epub", ignoreCase = true)
     val formatTag = when {
         book.isWebNovel -> "WEB"
@@ -1247,13 +1341,37 @@ private fun BookCover(
                 )
             )
     ) {
-        if (coverBitmap != null) {
-            Image(
-                bitmap = coverBitmap,
-                contentDescription = book.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
+        if (hasVisualCover) {
+            if (coverBitmap != null) {
+                Image(
+                    bitmap = coverBitmap,
+                    contentDescription = book.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (isRemoteCover && !coverPath.isNullOrBlank()) {
+                val imgCtx = LocalContext.current
+                val referer = book.originSourceUrl ?: book.tocUrl
+                val req = remember(coverPath, referer) {
+                    coil.request.ImageRequest.Builder(imgCtx)
+                        .data(coverPath)
+                        .addHeader(
+                            "User-Agent",
+                            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                        )
+                        .apply {
+                            if (!referer.isNullOrBlank()) addHeader("Referer", referer)
+                        }
+                        .crossfade(true)
+                        .build()
+                }
+                coil.compose.AsyncImage(
+                    model = req,
+                    contentDescription = book.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
             // 实体书脊微光折痕，让真实图片也有精装书质感
             Box(
                 modifier = Modifier
@@ -1546,7 +1664,7 @@ private fun BookCover(
                 .matchParentSize()
                 .border(
                     width = 0.6.dp,
-                    color = if (coverBitmap == null && palette.isLight) {
+                    color = if (!hasVisualCover && palette.isLight) {
                         Color.Black.copy(alpha = 0.10f)
                     } else {
                         Color.White.copy(alpha = 0.16f)
@@ -2079,10 +2197,7 @@ private fun BookActionSheet(
                     { editingGroup = true }
                 )
                 ActionRow(Icons.Filled.Edit, "重命名", { renaming = true })
-                ActionRow(Icons.Filled.Image, "更换封面（从相册选图）", onPickCover)
-                if (!book.displayCoverPath.isNullOrBlank()) {
-                    ActionRow(Icons.Filled.Restore, "恢复默认精装封面", onResetCover)
-                }
+                ActionRow(Icons.Filled.Image, "更换封面", onPickCover)
                 if (confirmDelete) {
                     Row(
                         modifier = Modifier
@@ -2138,6 +2253,118 @@ private fun ActionRow(
             color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
         )
     }
+}
+
+@Composable
+private fun CoverCandidateDialog(
+    state: CoverSearchState,
+    onDismiss: () -> Unit,
+    onSelect: (CoverCandidate) -> Unit
+) {
+    val ctx = LocalContext.current
+    AlertDialog(
+        onDismissRequest = { if (!state.saving) onDismiss() },
+        title = {
+            Text(
+                text = if (state.loading) "正在搜寻封面…" else "选择一张封面（点击即缓存）",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        },
+        text = {
+            when {
+                state.loading || state.saving -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 20.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = AccentRed
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = if (state.saving) "正在下载并本地缓存封面…" else "正在全书源搜索匹配封面…",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                else -> {
+                    val rows = state.candidates.chunked(3)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        rows.forEach { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                rowItems.forEach { item ->
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { onSelect(item) },
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(0.72f)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        ) {
+                                            val req = remember(item.coverUrl, item.sourceUrl) {
+                                                coil.request.ImageRequest.Builder(ctx)
+                                                    .data(item.coverUrl)
+                                                    .addHeader(
+                                                        "User-Agent",
+                                                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                                                    )
+                                                    .addHeader("Referer", item.sourceUrl)
+                                                    .crossfade(true)
+                                                    .build()
+                                            }
+                                            coil.compose.AsyncImage(
+                                                model = req,
+                                                contentDescription = item.bookTitle,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = item.sourceName,
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                repeat(3 - rowItems.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !state.saving) { Text("取消") }
+        }
+    )
 }
 
 private fun formatSize(bytes: Long): String = when {

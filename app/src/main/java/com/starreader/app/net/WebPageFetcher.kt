@@ -55,8 +55,15 @@ class WebPageFetcher(private val context: Context? = null) {
 
     private val webViewFetcher: WebViewFetcher? = context?.let { WebViewFetcher(it) }
 
+    /** 带元信息的原始响应（供书源引擎识别跳转登录页或 401 未登录状态） */
+    data class RawFetchResponse(
+        val body: String,
+        val finalUrl: String,
+        val statusCode: Int
+    )
+
     /**
-     * 通用请求（给 Legado 书源用）：支持 GET / POST、自定义 Header、强制编码。
+     * 通用请求（给 Legado 书源用）：支持 GET / POST、自定义 Header、持久化 Cookie 合并、严格 GB18030 解码。
      */
     suspend fun fetchRaw(
         url: String,
@@ -64,19 +71,49 @@ class WebPageFetcher(private val context: Context? = null) {
         body: String? = null,
         headers: Map<String, String> = emptyMap(),
         forceEncoding: String? = null
-    ): Result<String> = withContext(Dispatchers.IO) {
+    ): Result<String> = fetchRawWithMeta(url, method, body, headers, forceEncoding).map { res ->
+        if (res.statusCode !in 200..299) error("HTTP ${res.statusCode}${httpHint(res.statusCode)}")
+        if (res.body.isEmpty()) error("响应为空")
+        res.body
+    }
+
+    /**
+     * 带状态码与最终跳转地址的原始请求（支持 401/登录重定向检测）。
+     */
+    suspend fun fetchRawWithMeta(
+        url: String,
+        method: String = "GET",
+        body: String? = null,
+        headers: Map<String, String> = emptyMap(),
+        forceEncoding: String? = null
+    ): Result<RawFetchResponse> = withContext(Dispatchers.IO) {
         runCatching {
             val builder = Request.Builder()
                 .url(url)
                 .header("User-Agent", MOBILE_UA)
                 .header("Accept-Language", "zh-CN,zh;q=0.9")
+
+            var explicitCookie: String? = null
             headers.forEach { (key, value) ->
-                runCatching { builder.header(key, value) }
-            }
-            if (headers.keys.none { it.equals("Cookie", ignoreCase = true) }) {
-                SourceCookieStore.getCookieHeader(context, url)?.let { savedCookie ->
-                    runCatching { builder.header("Cookie", savedCookie) }
+                if (key.equals("Cookie", ignoreCase = true)) {
+                    explicitCookie = value
+                } else {
+                    runCatching { builder.header(key, value) }
                 }
+            }
+
+            // 合并书源保存的 Cookie、运行时 CookieJar 新下发的 Set-Cookie 与 WebView Cookie
+            val httpUrl = url.toHttpUrlOrNull()
+            val runtimeJarCookie = httpUrl?.let {
+                cookieJar.loadForRequest(it).joinToString("; ") { c -> "${c.name}=${c.value}" }.ifBlank { null }
+            }
+            val storeCookie = SourceCookieStore.getCookieHeader(context, url)
+            val mergedCookie = SourceCookieManager.mergeCookieHeaders(
+                SourceCookieManager.mergeCookieHeaders(explicitCookie, storeCookie),
+                runtimeJarCookie
+            )
+            if (!mergedCookie.isNullOrBlank()) {
+                runCatching { builder.header("Cookie", mergedCookie) }
             }
 
             if (method.equals("POST", ignoreCase = true)) {
@@ -88,20 +125,15 @@ class WebPageFetcher(private val context: Context? = null) {
             }
 
             client.newCall(builder.build()).execute().use { response ->
-                if (!response.isSuccessful) error("HTTP ${response.code}${httpHint(response.code)}")
+                val finalUrl = response.request.url.toString()
+                val statusCode = response.code
                 val bytes = response.body?.bytes() ?: ByteArray(0)
-                if (bytes.isEmpty()) error("响应为空")
-
-                if (!forceEncoding.isNullOrBlank()) {
-                    val charset = runCatching { java.nio.charset.Charset.forName(forceEncoding) }
-                        .getOrDefault(Charsets.UTF_8)
-                    return@use String(bytes, charset)
-                }
                 val headerCharset = response.header("Content-Type")
                     ?.substringAfter("charset=", "")
                     ?.substringBefore(";")
                     ?.trim()
-                decode(bytes, headerCharset)
+                val decoded = if (bytes.isEmpty()) "" else decodeStrict(bytes, forceEncoding, headerCharset)
+                RawFetchResponse(body = decoded, finalUrl = finalUrl, statusCode = statusCode)
             }
         }
     }
@@ -207,16 +239,43 @@ class WebPageFetcher(private val context: Context? = null) {
         if (cookies.isNotEmpty()) cookieJar.saveFromResponse(httpUrl, cookies)
     }
 
-    private fun decode(bytes: ByteArray, headerCharset: String?): String {
-        if (!headerCharset.isNullOrBlank()) {
-            runCatching {
-                val charset = java.nio.charset.Charset.forName(headerCharset)
-                return String(bytes, charset)
-            }
+    /**
+     * 严格编码解码优先级：
+     * 书源显式 charset -> HTTP Content-Type charset -> 前 2KB HTML <meta charset=...> -> EncodingDetector / UTF-8。
+     * 凡识别为 gbk / gb2312 统一使用 GB18030 解码，彻底避免轻小说文库等站点乱码。
+     */
+    private fun decodeStrict(bytes: ByteArray, forceEncoding: String?, headerCharset: String?): String {
+        fun resolveCharset(rawName: String?): java.nio.charset.Charset? {
+            val name = rawName?.trim()?.trim('"', '\'')?.lowercase() ?: return null
+            if (name.isEmpty()) return null
+            return runCatching {
+                when {
+                    name.contains("gbk") || name.contains("gb2312") || name.contains("gb18030") ->
+                        java.nio.charset.Charset.forName("GB18030")
+                    else -> java.nio.charset.Charset.forName(name)
+                }
+            }.getOrNull()
         }
+
+        resolveCharset(forceEncoding)?.let { return String(bytes, it) }
+        resolveCharset(headerCharset)?.let { return String(bytes, it) }
+
+        // 扫描前 2KB 原始字节中的 <meta charset=...> / content="...charset=gbk"
+        val head = String(bytes, 0, minOf(bytes.size, 2048), Charsets.ISO_8859_1)
+        val metaMatch = META_CHARSET_REGEX.find(head)
+        resolveCharset(metaMatch?.groupValues?.getOrNull(1))?.let { return String(bytes, it) }
+
         val detection = EncodingDetector.detect(bytes)
-        return String(bytes, detection.charset)
+        val finalCharset = if (detection.charset.name().contains("GB", ignoreCase = true)) {
+            runCatching { java.nio.charset.Charset.forName("GB18030") }.getOrDefault(detection.charset)
+        } else {
+            detection.charset
+        }
+        return String(bytes, finalCharset)
     }
+
+    private fun decode(bytes: ByteArray, headerCharset: String?): String =
+        decodeStrict(bytes, null, headerCharset)
 
     private fun httpHint(code: Int): String = when (code) {
         403 -> "（站点可能开了 Cloudflare 盾）"
@@ -226,6 +285,10 @@ class WebPageFetcher(private val context: Context? = null) {
     }
 
     companion object {
+        private val META_CHARSET_REGEX = Regex(
+            """charset\s*=\s*['"]?([A-Za-z0-9_\-]+)""",
+            RegexOption.IGNORE_CASE
+        )
         const val MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) " +
                 "Chrome/130.0.0.0 Mobile Safari/537.36"

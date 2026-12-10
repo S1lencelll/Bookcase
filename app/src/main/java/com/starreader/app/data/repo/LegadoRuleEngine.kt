@@ -190,7 +190,7 @@ object LegadoRuleEngine {
             val next = ArrayList<Any>()
             val bracketRegex = Regex("""^([^\[\]]*)(\[(.*)])$""")
             val m = bracketRegex.find(token)
-            val key = m?.groupValues?.get(1)?.trim().orEmpty()
+            val key = m?.groupValues?.get(1)?.trim() ?: token
             val idxExpr = m?.groupValues?.get(3)?.trim()
 
             for (item in current) {
@@ -462,12 +462,7 @@ object LegadoRuleEngine {
                 val raw = element.attr("href").trim()
                 element.absUrl("href").ifBlank { resolveUrl(baseUrl, raw) }
             }
-            "src" -> {
-                val raw = element.attr("data-original").ifBlank {
-                    element.attr("data-src").ifBlank { element.attr("src") }
-                }.trim()
-                resolveUrl(baseUrl, raw)
-            }
+            "src" -> extractImageUrl(element, baseUrl)
             "html" -> htmlToReadableText(element.html())
             "all" -> element.outerHtml()
             "ownText" -> element.ownText().trim()
@@ -487,12 +482,65 @@ object LegadoRuleEngine {
             else -> {
                 val raw = element.attr(cleanAttr).trim()
                 if (cleanAttr.contains("url", true) || cleanAttr.contains("src", true) || cleanAttr.contains("href", true)) {
-                    resolveUrl(baseUrl, raw)
+                    val resolved = normalizeImageUrl(baseUrl, raw)
+                    if (cleanAttr.contains("src", true) && isPlaceholderImageUrl(resolved)) "" else resolved
                 } else {
                     raw
                 }
             }
         }
+    }
+
+    private val PLACEHOLDER_IMG_HINTS = listOf(
+        "loading", "lazy", "default", "blank", "grey.gif", "gray.gif",
+        "nocover", "no_cover", "nopic", "noimg", "spacer", "{?"
+    )
+
+    fun isPlaceholderImageUrl(url: String?): Boolean {
+        val u = url?.trim().orEmpty()
+        if (u.isEmpty()) return true
+        val lower = u.lowercase()
+        if (lower.startsWith("data:image")) return true
+        return PLACEHOLDER_IMG_HINTS.any { lower.contains(it) }
+    }
+
+    fun isValidCoverUrl(url: String?): Boolean {
+        val u = url?.trim().orEmpty()
+        if (u.isEmpty() || isPlaceholderImageUrl(u)) return false
+        return u.startsWith("http://", true) || u.startsWith("https://", true)
+    }
+
+    fun normalizeImageUrl(baseUrl: String, raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val withScheme = if (trimmed.startsWith("//")) "https:$trimmed" else trimmed
+        return resolveUrl(baseUrl, withScheme)
+    }
+
+    /**
+     * 穿透图片懒加载属性：若 `src` 为空、为 `data:image` 或含占位图特征，
+     * 按优先级回退读取 `data-original` / `data-src` / `data-lazy-src` / `_src`，
+     * 并规范化补全协议与相对路径，过滤 `nocover` 占位图返回空串以触发后续兜底。
+     */
+    fun extractImageUrl(element: Element, baseUrl: String): String {
+        val primary = element.attr("src").trim()
+        val candidates = if (primary.isNotBlank() && !isPlaceholderImageUrl(primary)) {
+            listOf(primary)
+        } else {
+            listOf(
+                element.attr("data-original").trim(),
+                element.attr("data-src").trim(),
+                element.attr("data-lazy-src").trim(),
+                element.attr("_src").trim(),
+                primary
+            )
+        }
+        for (raw in candidates) {
+            if (raw.isBlank() || isPlaceholderImageUrl(raw)) continue
+            val resolved = normalizeImageUrl(baseUrl, raw)
+            if (isValidCoverUrl(resolved)) return resolved
+        }
+        return ""
     }
 
     private fun htmlToReadableText(html: String): String {

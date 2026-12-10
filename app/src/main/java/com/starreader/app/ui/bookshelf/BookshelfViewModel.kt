@@ -5,7 +5,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.starreader.app.data.local.BookEntity
 import com.starreader.app.data.local.ReadingStatEntity
+import com.starreader.app.data.repo.BookTitleNormalizer
+import com.starreader.app.data.repo.LegadoRuleEngine
+import com.starreader.app.data.repo.LegadoService
 import com.starreader.app.data.repo.LibraryRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -14,6 +21,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -47,7 +57,25 @@ data class BookshelfUiState(
     val selectedIds: Set<Long> = emptySet()
 )
 
-class BookshelfViewModel(private val repository: LibraryRepository) : ViewModel() {
+/** 自动补拉封面的候选封面项 */
+data class CoverCandidate(
+    val sourceName: String,
+    val sourceUrl: String,
+    val coverUrl: String,
+    val bookTitle: String
+)
+
+data class CoverSearchState(
+    val book: BookEntity? = null,
+    val loading: Boolean = false,
+    val saving: Boolean = false,
+    val candidates: List<CoverCandidate> = emptyList()
+)
+
+class BookshelfViewModel(
+    private val repository: LibraryRepository,
+    private val legadoService: LegadoService? = null
+) : ViewModel() {
 
     private val uiStateInternal = MutableStateFlow(BookshelfUiState())
     val uiState: StateFlow<BookshelfUiState> = uiStateInternal.asStateFlow()
@@ -274,7 +302,123 @@ class BookshelfViewModel(private val repository: LibraryRepository) : ViewModel(
             repository.clearBookCover(book.id)
             uiStateInternal.value = uiStateInternal.value.copy(
                 actionTarget = null,
-                message = "已恢复默认精装封面"
+                message = "已恢复默认星光封面"
+            )
+        }
+    }
+
+    // ---- 自动补拉封面（详情页 og:image 兜底 + 跨书源聚合选封面） ----
+
+    private val _coverSearch = MutableStateFlow(CoverSearchState())
+    val coverSearch: StateFlow<CoverSearchState> = _coverSearch.asStateFlow()
+
+    fun dismissCoverSearch() {
+        _coverSearch.value = CoverSearchState()
+    }
+
+    fun autoFetchCover(book: BookEntity) {
+        val legado = legadoService
+        if (legado == null) {
+            uiStateInternal.value = uiStateInternal.value.copy(
+                actionTarget = null,
+                message = "书源服务未初始化，请改用从相册选择"
+            )
+            return
+        }
+        uiStateInternal.value = uiStateInternal.value.copy(actionTarget = null)
+        _coverSearch.value = CoverSearchState(book = book, loading = true)
+
+        viewModelScope.launch {
+            // 1) 若来自在线书源，优先重拉详情页（含 og:image / 通用封面容器兜底）并直接落盘
+            val originUrl = book.originSourceUrl
+            val detailUrl = book.bookInfoUrl?.takeIf { it.isNotBlank() } ?: book.tocUrl
+            if (!originUrl.isNullOrBlank() && !detailUrl.isNullOrBlank()) {
+                val directOk = withContext(Dispatchers.IO) {
+                    val source = repository.getLegadoSource(originUrl) ?: return@withContext false
+                    val info = runCatching { legado.loadBookInfo(source, detailUrl) }.getOrNull()
+                    val coverUrl = info?.coverUrl?.takeIf { LegadoRuleEngine.isValidCoverUrl(it) }
+                        ?: return@withContext false
+                    repository.updateBookCoverFromUrl(book.id, coverUrl, source.bookSourceUrl, source)
+                }
+                if (directOk) {
+                    _coverSearch.value = CoverSearchState()
+                    uiStateInternal.value = uiStateInternal.value.copy(
+                        message = "已自动补拉并缓存《${book.title}》封面"
+                    )
+                    return@launch
+                }
+            }
+
+            // 2) 详情页无封面或为本地书：用清洗后的书名并发聚合搜索启用书源，列出候选封面供点选
+            val query = BookTitleNormalizer.normalize(book.title).title.ifBlank { book.title }
+            val candidates = withContext(Dispatchers.IO) {
+                val enabled = repository.getEnabledLegadoSources()
+                if (enabled.isEmpty()) return@withContext emptyList()
+                val semaphore = Semaphore(4)
+                val allBooks = coroutineScope {
+                    enabled.map { src ->
+                        async {
+                            semaphore.withPermit {
+                                runCatching { legado.search(src, query) }.getOrDefault(emptyList())
+                            }
+                        }
+                    }.awaitAll().flatten()
+                }
+                val seenUrls = HashSet<String>()
+                allBooks.asSequence()
+                    .filter { !it.coverUrl.isNullOrBlank() && LegadoRuleEngine.isValidCoverUrl(it.coverUrl) }
+                    .sortedByDescending { sb ->
+                        when {
+                            sb.name.equals(query, ignoreCase = true) -> 2
+                            sb.name.contains(query, ignoreCase = true) || query.contains(sb.name, ignoreCase = true) -> 1
+                            else -> 0
+                        }
+                    }
+                    .filter { seenUrls.add(it.coverUrl!!) }
+                    .take(12)
+                    .map { sb ->
+                        CoverCandidate(
+                            sourceName = sb.sourceName,
+                            sourceUrl = sb.sourceUrl,
+                            coverUrl = sb.coverUrl!!,
+                            bookTitle = sb.name
+                        )
+                    }
+                    .toList()
+            }
+
+            if (candidates.isEmpty()) {
+                _coverSearch.value = CoverSearchState()
+                uiStateInternal.value = uiStateInternal.value.copy(
+                    message = "暂未在书源中搜到《$query》的封面，试试从手机相册选择吧"
+                )
+            } else {
+                _coverSearch.value = CoverSearchState(
+                    book = book,
+                    loading = false,
+                    candidates = candidates
+                )
+            }
+        }
+    }
+
+    fun applyCoverCandidate(candidate: CoverCandidate) {
+        val book = _coverSearch.value.book ?: return
+        if (_coverSearch.value.saving) return
+        _coverSearch.value = _coverSearch.value.copy(saving = true)
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                val source = repository.getLegadoSource(candidate.sourceUrl)
+                repository.updateBookCoverFromUrl(
+                    bookId = book.id,
+                    coverUrl = candidate.coverUrl,
+                    referer = candidate.sourceUrl,
+                    source = source
+                )
+            }
+            _coverSearch.value = CoverSearchState()
+            uiStateInternal.value = uiStateInternal.value.copy(
+                message = if (ok) "已更换并本地缓存封面" else "封面下载失败，请换一张或从相册选择"
             )
         }
     }

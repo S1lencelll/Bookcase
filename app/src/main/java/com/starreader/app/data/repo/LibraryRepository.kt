@@ -266,10 +266,16 @@ class LibraryRepository(
         if (!legadoUrl.isNullOrBlank()) {
             val source = runCatching { legadoSourceDao.find(legadoUrl) }.getOrNull()
             if (source != null) {
-                val headers = runCatching {
+                val baseHeaders = runCatching {
                     val json = org.json.JSONObject(source.header)
                     buildMap { json.keys().forEach { key -> put(key, json.optString(key, "")) } }
                 }.getOrDefault(emptyMap()) + mapOf("Referer" to source.bookSourceUrl)
+                val headers = com.starreader.app.net.SourceCookieManager.buildAuthHeaders(
+                    context = context,
+                    source = source,
+                    targetUrl = url,
+                    extraHeaders = baseHeaders
+                )
 
                 val rule = runCatching { org.json.JSONObject(source.ruleContentJson) }.getOrNull()
                 val contentRuleStr = rule?.optString("content")
@@ -562,26 +568,48 @@ class LibraryRepository(
     /** 从相册/文件设置自定义封面，复制到内部 covers/ 目录并清理旧封面 */
     suspend fun updateBookCover(context: android.content.Context, bookId: Long, uri: Uri): Boolean = withContext(Dispatchers.IO) {
         val book = bookDao.findById(bookId) ?: return@withContext false
-        val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
-        val target = File(coversDir, "custom_${bookId}_${System.currentTimeMillis()}.jpg")
-        val ok = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
-            } != null && target.length() > 0L
-        }.getOrDefault(false)
-        if (!ok) {
-            target.delete()
-            return@withContext false
+        val savedPath = BookCoverManager.saveCoverFromUri(context, bookId, uri) ?: return@withContext false
+        book.coverPath?.let { old ->
+            if (old != savedPath && !old.startsWith("http", ignoreCase = true)) {
+                runCatching { File(old).delete() }
+            }
         }
-        book.coverPath?.let { old -> if (old != target.absolutePath) File(old).delete() }
-        bookDao.setCover(bookId, target.absolutePath)
+        bookDao.setCover(bookId, savedPath)
+        true
+    }
+
+    /** 从网络图片 URL 下载并本地缓存为封面（落盘至 filesDir/covers/cover_{bookId}.jpg） */
+    suspend fun updateBookCoverFromUrl(
+        bookId: Long,
+        coverUrl: String,
+        referer: String? = null,
+        source: LegadoSourceEntity? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        val book = bookDao.findById(bookId) ?: return@withContext false
+        val localPath = BookCoverManager.downloadAndCacheCover(
+            context = context,
+            bookId = bookId,
+            coverUrl = coverUrl,
+            referer = referer ?: book.originSourceUrl ?: book.tocUrl,
+            cookie = source?.savedCookie,
+            userAgent = source?.savedUserAgent
+        ) ?: return@withContext false
+        book.coverPath?.let { old ->
+            if (old != localPath && !old.startsWith("http", ignoreCase = true)) {
+                runCatching { File(old).delete() }
+            }
+        }
+        bookDao.setCover(bookId, localPath)
         true
     }
 
     /** 恢复为默认精装封面 */
     suspend fun clearBookCover(bookId: Long) = withContext(Dispatchers.IO) {
         val book = bookDao.findById(bookId) ?: return@withContext
-        book.coverPath?.let { File(it).delete() }
+        book.coverPath?.let { old ->
+            if (!old.startsWith("http", ignoreCase = true)) runCatching { File(old).delete() }
+        }
+        BookCoverManager.deleteCachedCover(context, bookId)
         bookDao.setCover(bookId, null)
     }
 
@@ -1261,12 +1289,14 @@ class LibraryRepository(
         if (chapters.isEmpty()) throw IOException("目录为空，可能是书源规则失效")
 
         val title = book.name.ifBlank { "未命名" }
+        val initialCover = book.coverUrl?.takeIf { LegadoRuleEngine.isValidCoverUrl(it) }
         val bookId = bookDao.insert(
             BookEntity(
                 title = title,
                 author = book.author,
                 fileName = source.bookSourceName,
                 filePath = "",
+                coverPath = initialCover,
                 fileSize = 0L,
                 charCount = 0L,
                 chapterCount = chapters.size,
@@ -1293,6 +1323,21 @@ class LibraryRepository(
                 )
             }
         )
+
+        // 异步落盘缓存封面到 filesDir/covers/cover_{bookId}.jpg，保证书架离线秒开
+        if (!initialCover.isNullOrBlank()) {
+            val cachedPath = BookCoverManager.downloadAndCacheCover(
+                context = context,
+                bookId = bookId,
+                coverUrl = initialCover,
+                referer = source.bookSourceUrl,
+                cookie = source.savedCookie,
+                userAgent = source.savedUserAgent
+            )
+            if (!cachedPath.isNullOrBlank()) {
+                bookDao.setCover(bookId, cachedPath)
+            }
+        }
         bookId
     }
 
@@ -1302,6 +1347,31 @@ class LibraryRepository(
 
     suspend fun getEnabledLegadoSources(): List<LegadoSourceEntity> =
         withContext(Dispatchers.IO) { legadoSourceDao.getEnabled() }
+
+    suspend fun getLegadoSource(url: String): LegadoSourceEntity? =
+        withContext(Dispatchers.IO) { legadoSourceDao.find(url) }
+
+    suspend fun saveSourceLoginState(
+        sourceUrl: String,
+        currentUrl: String?,
+        userAgent: String?
+    ): Boolean = withContext(Dispatchers.IO) {
+        com.starreader.app.net.SourceCookieManager.saveLoginState(
+            context = context,
+            dao = legadoSourceDao,
+            bookSourceUrl = sourceUrl,
+            currentUrl = currentUrl,
+            userAgent = userAgent
+        )
+    }
+
+    suspend fun clearSourceLoginState(sourceUrl: String) = withContext(Dispatchers.IO) {
+        com.starreader.app.net.SourceCookieManager.clearLoginState(
+            context = context,
+            dao = legadoSourceDao,
+            bookSourceUrl = sourceUrl
+        )
+    }
 
     suspend fun upsertLegadoSources(sources: List<LegadoSourceEntity>): Int =
         withContext(Dispatchers.IO) {

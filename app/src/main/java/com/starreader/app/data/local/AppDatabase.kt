@@ -26,7 +26,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AchievementEntity::class,
         AiReportEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -307,6 +307,16 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v7 → v8：书源表新增登录页 URL、持久化 Cookie、登录 UA 与更新时间 */
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `legado_sources` ADD COLUMN `loginUrl` TEXT")
+                db.execSQL("ALTER TABLE `legado_sources` ADD COLUMN `savedCookie` TEXT")
+                db.execSQL("ALTER TABLE `legado_sources` ADD COLUMN `savedUserAgent` TEXT")
+                db.execSQL("ALTER TABLE `legado_sources` ADD COLUMN `cookieUpdatedAt` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun get(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -320,9 +330,9 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_3_4,
                         MIGRATION_4_5,
                         MIGRATION_5_6,
-                        MIGRATION_6_7
+                        MIGRATION_6_7,
+                        MIGRATION_7_8
                     )
-                    .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }
             }

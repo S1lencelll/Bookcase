@@ -43,6 +43,14 @@ data class LegadoSourceEntity(
     val isValid: Boolean = true,
     /** 原始 JSON，导出/分享时原样输出 */
     val rawJson: String = "",
+    /** 书源登录页 URL（从 Legado JSON 的 loginUrl 解析，可为空） */
+    val loginUrl: String? = null,
+    /** 内置 WebView 登录后保存的持久化 Cookie */
+    val savedCookie: String? = null,
+    /** 登录时使用的 WebView User-Agent（与 Cookie 配对保持会话一致） */
+    val savedUserAgent: String? = null,
+    /** 最近一次保存登录 Cookie 的时间戳（0 表示未登录） */
+    val cookieUpdatedAt: Long = 0L,
     val updatedAt: Long = System.currentTimeMillis()
 )
 
@@ -78,6 +86,12 @@ interface LegadoSourceDao {
 
     @Query("UPDATE legado_sources SET respondTimeMs = :ms, isValid = :valid WHERE bookSourceUrl = :url")
     suspend fun updateHealth(url: String, ms: Long, valid: Boolean)
+
+    @Query(
+        "UPDATE legado_sources SET savedCookie = :cookie, savedUserAgent = :userAgent, cookieUpdatedAt = :updatedAt " +
+            "WHERE bookSourceUrl = :url"
+    )
+    suspend fun updateAuth(url: String, cookie: String?, userAgent: String?, updatedAt: Long)
 
     @Query("DELETE FROM legado_sources WHERE bookSourceUrl = :url")
     suspend fun delete(url: String)

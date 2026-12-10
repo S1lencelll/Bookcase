@@ -26,8 +26,8 @@ android {
         applicationId = "com.starreader.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.1.8"
+        versionCode = 21
+        versionName = "2.1.9"
         vectorDrawables { useSupportLibrary = true }
     }
 

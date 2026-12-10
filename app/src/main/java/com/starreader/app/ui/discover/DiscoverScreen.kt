@@ -106,6 +106,8 @@ fun DiscoverRoute(
     var keyword by remember { mutableStateOf("") }
     var showSourceManager by remember { mutableStateOf(false) }
     var selectedBook by remember { mutableStateOf<SourceBook?>(null) }
+    var loginTarget by remember { mutableStateOf<LegadoSourceEntity?>(null) }
+    var cookieRefreshTick by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(message) {
         message?.let {
@@ -224,17 +226,24 @@ fun DiscoverRoute(
                             ResultRow(book = book, onClick = { selectedBook = book })
                         }
                         item {
-                            val label = when {
-                                explore.failed -> "加载失败，点击重试"
-                                explore.loading -> "正在加载更多星光好书..."
-                                explore.books.isEmpty() -> "这个分类暂时没有解析到书单"
-                                !explore.hasMore -> "已加载全部"
-                                else -> ""
+                            if (explore.needLoginReason != null && explore.source != null) {
+                                NeedLoginGuideCard(
+                                    reason = explore.needLoginReason!!,
+                                    onGoLogin = { loginTarget = explore.source }
+                                )
+                            } else {
+                                val label = when {
+                                    explore.failed -> "加载失败，点击重试"
+                                    explore.loading -> "正在加载更多星光好书..."
+                                    explore.books.isEmpty() -> "这个分类暂时没有解析到书单"
+                                    !explore.hasMore -> "已加载全部"
+                                    else -> ""
+                                }
+                                if (label.isNotEmpty()) Box(
+                                    Modifier.fillMaxWidth().clickable(enabled = explore.failed) { viewModel.loadMore() }.padding(12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) { Text(label, fontSize = 12.sp) }
                             }
-                            if (label.isNotEmpty()) Box(
-                                Modifier.fillMaxWidth().clickable(enabled = explore.failed) { viewModel.loadMore() }.padding(12.dp),
-                                contentAlignment = Alignment.Center
-                            ) { Text(label, fontSize = 12.sp) }
                         }
                     }
                 }
@@ -254,9 +263,6 @@ fun DiscoverRoute(
             }
         }
     }
-
-    var loginTarget by remember { mutableStateOf<LegadoSourceEntity?>(null) }
-    var cookieRefreshTick by remember { mutableIntStateOf(0) }
 
     if (showSourceManager) {
         SourceManageSheet(
@@ -297,9 +303,18 @@ fun DiscoverRoute(
         SourceLoginDialog(
             source = target,
             onDismiss = { loginTarget = null },
-            onSaved = { msg ->
+            onSaveLogin = { currentUrl, userAgent ->
+                viewModel.saveSourceLogin(target, currentUrl, userAgent)
+            },
+            onClearLogin = {
+                viewModel.clearSourceLogin(target)
+            },
+            onSaved = { msg, shouldRefresh ->
                 loginTarget = null
                 cookieRefreshTick++
+                if (shouldRefresh && explore.source?.bookSourceUrl == target.bookSourceUrl) {
+                    viewModel.reloadCurrentExplore()
+                }
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             }
         )
@@ -317,6 +332,57 @@ fun DiscoverRoute(
                 selectedBook = null
             }
         )
+    }
+}
+
+@Composable
+private fun NeedLoginGuideCard(
+    reason: String,
+    onGoLogin: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(18.dp),
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 24.dp, horizontal = 8.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = "🔒 该书源需要登录后才能获取书单/搜索",
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = reason,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(16.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(StarGradient)
+                    .clickable(onClick = onGoLogin)
+                    .padding(horizontal = 24.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "前往网页登录",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
     }
 }
 
@@ -365,8 +431,22 @@ private fun ResultRow(book: SourceBook, onClick: () -> Unit) {
                 Text("✦\n" + book.name.take(4), Modifier.align(Alignment.Center),
                     color = MaterialTheme.colorScheme.primary, fontSize = 10.sp, maxLines = 2)
                 if (!book.coverUrl.isNullOrBlank()) {
+                    val imgCtx = LocalContext.current
+                    val request = remember(book.coverUrl, book.sourceUrl) {
+                        coil.request.ImageRequest.Builder(imgCtx)
+                            .data(book.coverUrl)
+                            .addHeader(
+                                "User-Agent",
+                                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                            )
+                            .apply {
+                                if (book.sourceUrl.isNotBlank()) addHeader("Referer", book.sourceUrl)
+                            }
+                            .crossfade(true)
+                            .build()
+                    }
                     AsyncImage(
-                        model = book.coverUrl,
+                        model = request,
                         contentDescription = book.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -643,8 +723,8 @@ private fun SourceManageSheet(
                             )
                         }
                         val ctx = LocalContext.current
-                        val loggedIn = remember(source.bookSourceUrl, cookieRefreshTick) {
-                            com.starreader.app.net.SourceCookieStore.hasSavedCookies(ctx, source.bookSourceUrl)
+                        val loggedIn = remember(source.bookSourceUrl, source.savedCookie, cookieRefreshTick) {
+                            com.starreader.app.net.SourceCookieManager.isLoggedIn(ctx, source)
                         }
                         Surface(
                             onClick = { onLogin(source) },
