@@ -1,6 +1,5 @@
 package com.starreader.app.ui.reader
 
-import android.widget.OverScroller
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -17,7 +16,8 @@ import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
-import android.view.animation.DecelerateInterpolator
+import android.view.animation.PathInterpolator
+import android.widget.OverScroller
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -36,18 +36,18 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.min
 
 /**
- * 120Hz 原生硬件加速离屏位图翻页视图：
- * 支持「仿真卷页 (CURL)」「平滑覆盖 (COVER)」「无动画直切 (NONE)」。
+ * 120Hz 原生硬件加速离屏位图仿真翻页视图（零粘滞 1:1 跟手 + 完整飞出轨迹 + 亮白纸背立体投影 + 零 GC 绘制）。
  *
- * 性能与零色偏保证：
- * 1. 全程在原生 `View.onDraw(canvas)` 中使用复用 [PageBitmapPool] 渲染，手势拖拽与补间动画期间
- *    零 Compose 重组、零文本测量、零 Bitmap 分配；
- * 2. 仿真卷页背面严格采用 `themeBgColor`（最多 1.5% 明度微调）实心铺底，严禁叠加深色半透明蒙版；
- *    仅将正面位图经折痕对称镜像 `Matrix` 后以 `alpha = 62` 透印；
- * 3. 折痕立体感仅通过宽度 `20dp` 的窄线性渐变阴影（`0x22000000 -> 0x00000000`）贴合折线绘制；
- * 4. 抬手结合 [VelocityTracker] 速度与位移阈值，由 [OverScroller] 驱动满帧丝滑翻页或回弹。
+ * 核心特性：
+ * 1. 首帧零延迟：`touchSlop = scaledTouchSlop * 0.6f`，起手扣除死区偏移；
+ * 2. 1:1 折痕跟手映射：`virtualTouchX = width - 2f * dx * 1.15f`，纵向倾角限幅在底/顶边 `5%..13%` 形成全高轻盈圆柱纸筒；
+ * 3. 无缝连续快翻：动画期间 `ACTION_DOWN` 立即 `scroller.abortAnimation()` 并当场同步提交位图指针轮换，零吞触摸；
+ * 4. 完整扫出全屏：向后翻终点 `targetVirtualX = -width * 1.05f`、向前翻终点 `+width * 1.05f`，全程保持 `0.08 * h` 自然斜向弧度防退化竖条；
+ * 5. 亮白纸背 + 30dp 外侧强投影 (`0x38000000 -> 0x00000000`) + 11dp 内侧细暗边 (`0x1A000000 -> 0x00000000`) + 弧顶柔光，
+ *    所有 `LinearGradient` 均以单位空间成员预创建并通过 `Matrix.setLocalMatrix()` 变换，`onDraw()` 内部零对象分配。
  */
 class SmoothPageCurlView(context: Context) : View(context) {
 
@@ -63,34 +63,33 @@ class SmoothPageCurlView(context: Context) : View(context) {
     private var bitmapPool: PageBitmapPool? = null
     private var pageMode: PageMode = PageMode.CURL
     private var themeBgColor: Int = 0xFFFAF9F6.toInt()
-    private var backPaperColor: Int = 0xFFFAF9F6.toInt()
     private var isDarkTheme: Boolean = false
 
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop * 0.6f
     private val density = resources.displayMetrics.density
-    private val creaseShadowWidthPx = 20f * density
-    private val coverShadowWidthPx = 22f * density
+    private val outerShadowWidthPx = 30f * density   // 24dp ~ 36dp 立体投影
+    private val innerShadowWidthPx = 11f * density   // 8dp ~ 14dp 折痕内侧柔和暗边
+    private val crestHighlightWidthPx = 14f * density
+    private val coverShadowWidthPx = 28f * density
 
-    private val scroller = OverScroller(context, DecelerateInterpolator(1.8f))
-    private val flingThreshold = ViewConfiguration.get(context).scaledMinimumFlingVelocity.coerceAtLeast((350 * density).toInt())
+    private val paperInterpolator = PathInterpolator(0.16f, 0.92f, 0.32f, 1f)
+    private val scroller = OverScroller(context, paperInterpolator)
     private var velocityTracker: VelocityTracker? = null
 
-    // 手势与动画状态
     private enum class DragState { IDLE, DRAGGING, ANIMATING }
     private var dragState = DragState.IDLE
 
-    /** +1 表示翻向下一页，-1 表示翻向上一页，0 表示未确定 */
+    /** +1 = 向后翻下一页，-1 = 向前翻上一页，0 = 未确定 */
     private var turnDirection = 0
     private var pendingCommit = false
 
     private var downX = 0f
     private var downY = 0f
     private var downTimeMs = 0L
-    private var lastX = 0f
-    private var lastY = 0f
     private var isHorizontalDrag = false
+    private var anchorTop = false
 
-    // 当前拖拽/动画触点 a 与卷角锚点 f
+    // 虚拟控制点与贝塞尔几何点（全部预分配复用，onDraw 零 GC）
     private val ptA = PointF()
     private val ptF = PointF()
     private val ptG = PointF()
@@ -103,96 +102,128 @@ class SmoothPageCurlView(context: Context) : View(context) {
     private val ptD = PointF()
     private val ptI = PointF()
 
-    // 复用绘制对象，避免 onDraw 中产生 GC 抖动
     private val pathCurl = Path()
     private val pathNext = Path()
     private val mirrorMatrix = Matrix()
+    private val shaderMatrix = Matrix()
+
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val backSolidPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val backMirrorPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-        alpha = 62 // 严格处于 55..70 纸张透印区间
+        alpha = 58 // 50..65 清晰柔和透印
     }
-    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val outerShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val innerShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val crestHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
-    private val gradientMatrix = Matrix()
-    private fun gradient(color: Int) = LinearGradient(0f, 0f, 1f, 0f, color, 0, Shader.TileMode.CLAMP)
-    private val coverGradient = gradient(0x26000000)
-    private val outerGradient = gradient(0x22000000)
-    private val innerGradient = gradient(0x1D000000)
+    // 单位长度 [0..1] 预创建渐变着色器，通过 setLocalMatrix 复用，彻底消除 onDraw 内对象分配
+    private val outerShadowShader = LinearGradient(
+        0f, 0f, 1f, 0f,
+        intArrayOf(0x38000000, 0x16000000, 0x00000000),
+        floatArrayOf(0f, 0.42f, 1f),
+        Shader.TileMode.CLAMP
+    )
+    private val innerShadowShader = LinearGradient(
+        0f, 0f, 1f, 0f,
+        intArrayOf(0x1A000000, 0x08000000, 0x00000000),
+        floatArrayOf(0f, 0.5f, 1f),
+        Shader.TileMode.CLAMP
+    )
+    private val lightCrestShader = LinearGradient(
+        0f, 0f, 1f, 0f,
+        intArrayOf(0x20FFFFFF, 0x0AFFFFFF, 0x00FFFFFF),
+        floatArrayOf(0f, 0.5f, 1f),
+        Shader.TileMode.CLAMP
+    )
+    private val darkCrestShader = LinearGradient(
+        0f, 0f, 1f, 0f,
+        intArrayOf(0x10FFFFFF, 0x00FFFFFF),
+        floatArrayOf(0f, 1f),
+        Shader.TileMode.CLAMP
+    )
 
     init {
         setWillNotDraw(false)
         setLayerType(LAYER_TYPE_HARDWARE, null)
+        outerShadowPaint.shader = outerShadowShader
+        innerShadowPaint.shader = innerShadowShader
+        crestHighlightPaint.shader = lightCrestShader
     }
 
     fun bindPool(pool: PageBitmapPool) {
         bitmapPool = pool
-        postInvalidateOnAnimation()
+        invalidate()
     }
 
     fun updateConfig(mode: PageMode, bgColor: Int, isDark: Boolean) {
-        val changed = pageMode != mode || themeBgColor != bgColor || isDarkTheme != isDark
-        if (!changed && backSolidPaint.color == backPaperColor) return
+        val opaqueBg = bgColor or (0xFF shl 24)
+        val changed = pageMode != mode || themeBgColor != opaqueBg || isDarkTheme != isDark
         pageMode = mode
-        themeBgColor = bgColor or (0xFF shl 24)
+        themeBgColor = opaqueBg
         isDarkTheme = isDark
-        // 硬性约束 2：背面底色严格等于 themeBgColor，仅微调 <= 1.5% 明度区分纸背层次
-        backPaperColor = nudgeLightness(themeBgColor, if (isDark) +0.015f else -0.015f)
-        backSolidPaint.color = backPaperColor
-        postInvalidateOnAnimation()
+        // 亮白纸背：严格使用当前主题纯亮底色，严禁压暗发灰
+        backSolidPaint.color = opaqueBg
+        crestHighlightPaint.shader = if (isDark) darkCrestShader else lightCrestShader
+        if (changed) invalidate()
     }
 
     fun notifyBitmapsUpdated() {
         if (dragState == DragState.IDLE) {
-            postInvalidateOnAnimation()
+            invalidate()
         }
     }
 
-    /** 程序化触发翻下一页（音量键 / 点击右侧） */
+    /** 程序化翻下一页（音量键 / 右侧轻点） */
     fun triggerTurnNext() {
         val pool = bitmapPool ?: return
-        if (!isEnabled || !pool.hasNext || width <= 0 || height <= 0) return
+        if (!pool.hasNext || width <= 0 || height <= 0) return
         if (pageMode == PageMode.NONE) {
             listener?.onTurnNext()
             return
         }
-        if (dragState == DragState.ANIMATING) return
+        abortAndCommitIfAnimating()
+        val w = width.toFloat()
+        val h = height.toFloat()
         turnDirection = +1
         pendingCommit = true
-        ptF.set(width.toFloat(), height.toFloat())
-        val startX = width * 0.88f
-        val startY = height * 0.78f
+        anchorTop = false
+        ptF.set(w, h)
+        val startX = w * 0.86f
+        val startY = h - h * 0.085f
         ptA.set(startX, startY)
-        runSettleAnimator(
+        startScroller(
             startX = startX,
             startY = startY,
-            targetX = -width * 0.92f,
-            targetY = height - 2f,
-            durationMs = 280L
+            targetX = -w * 1.05f,
+            targetY = h - h * 0.08f,
+            durationMs = 220
         )
     }
 
-    /** 程序化触发翻上一页（音量键 / 点击左侧） */
+    /** 程序化翻上一页（音量键 / 左侧轻点） */
     fun triggerTurnPrev() {
         val pool = bitmapPool ?: return
-        if (!isEnabled || !pool.hasPrev || width <= 0 || height <= 0) return
+        if (!pool.hasPrev || width <= 0 || height <= 0) return
         if (pageMode == PageMode.NONE) {
             listener?.onTurnPrev()
             return
         }
-        if (dragState == DragState.ANIMATING) return
+        abortAndCommitIfAnimating()
+        val w = width.toFloat()
+        val h = height.toFloat()
         turnDirection = -1
         pendingCommit = true
-        ptF.set(width.toFloat(), height.toFloat())
-        val startX = width * 0.12f
-        val startY = height * 0.78f
+        anchorTop = false
+        ptF.set(w, h)
+        val startX = -w * 0.65f
+        val startY = h - h * 0.085f
         ptA.set(startX, startY)
-        runSettleAnimator(
+        startScroller(
             startX = startX,
             startY = startY,
-            targetX = width.toFloat() - 1f,
-            targetY = height - 2f,
-            durationMs = 260L
+            targetX = w * 1.05f,
+            targetY = h - h * 0.08f,
+            durationMs = 215
         )
     }
 
@@ -200,23 +231,8 @@ class SmoothPageCurlView(context: Context) : View(context) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w > 0 && h > 0) {
             listener?.onViewportReady(w, h)
+            invalidate()
         }
-    }
-
-    override fun onDetachedFromWindow() {
-        super.onDetachedFromWindow()
-        scroller.forceFinished(true)
-        dragState = DragState.IDLE
-        pendingCommit = false
-        velocityTracker?.recycle()
-        velocityTracker = null
-    }
-
-    private fun runSettleAnimator(startX: Float, startY: Float, targetX: Float, targetY: Float, durationMs: Long) {
-        dragState = DragState.ANIMATING
-        scroller.startScroll(startX.toInt(), startY.toInt(), (targetX - startX).toInt(),
-            (targetY - startY).toInt(), durationMs.toInt())
-        postInvalidateOnAnimation()
     }
 
     override fun computeScroll() {
@@ -224,33 +240,64 @@ class SmoothPageCurlView(context: Context) : View(context) {
         if (scroller.computeScrollOffset()) {
             ptA.set(scroller.currX.toFloat(), scroller.currY.toFloat())
             postInvalidateOnAnimation()
-            return
+        } else {
+            val commit = pendingCommit
+            val dir = turnDirection
+            dragState = DragState.IDLE
+            turnDirection = 0
+            pendingCommit = false
+            if (commit) {
+                if (dir > 0) listener?.onTurnNext()
+                else if (dir < 0) listener?.onTurnPrev()
+            }
+            invalidate()
         }
-        val direction = turnDirection
-        val commit = pendingCommit
-        dragState = DragState.IDLE
-        turnDirection = 0
-        pendingCommit = false
-        if (commit && isEnabled) {
-            if (direction > 0 && bitmapPool?.hasNext == true) listener?.onTurnNext()
-            if (direction < 0 && bitmapPool?.hasPrev == true) listener?.onTurnPrev()
+    }
+
+    /**
+     * 无缝连续快翻核心：动画进行中收到新的 ACTION_DOWN 时，
+     * 立即中止动画并当场同步提交页码与位图指针轮换（< 1ms），绝不吞触摸。
+     */
+    private fun abortAndCommitIfAnimating() {
+        if (dragState == DragState.ANIMATING) {
+            scroller.abortAnimation()
+            val commit = pendingCommit
+            val dir = turnDirection
+            dragState = DragState.IDLE
+            turnDirection = 0
+            pendingCommit = false
+            if (commit) {
+                if (dir > 0) listener?.onTurnNext()
+                else if (dir < 0) listener?.onTurnPrev()
+            }
+            invalidate()
         }
+    }
+
+    private fun startScroller(startX: Float, startY: Float, targetX: Float, targetY: Float, durationMs: Int) {
+        scroller.abortAnimation()
+        dragState = DragState.ANIMATING
+        scroller.startScroll(
+            startX.toInt(),
+            startY.toInt(),
+            (targetX - startX).toInt(),
+            (targetY - startY).toInt(),
+            durationMs
+        )
         postInvalidateOnAnimation()
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!isEnabled || width <= 0 || height <= 0) return false
+        if (width <= 0 || height <= 0) return false
         val pool = bitmapPool ?: return false
 
-        if (dragState == DragState.ANIMATING) return true
-        if (event.actionMasked != MotionEvent.ACTION_DOWN && velocityTracker == null) return true
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                // 严禁在动画期间忽略或拦截新按压：立即终止并同步完成上一页轮换
+                abortAndCommitIfAnimating()
                 downX = event.x
                 downY = event.y
                 downTimeMs = event.eventTime
-                lastX = downX
-                lastY = downY
                 isHorizontalDrag = false
                 turnDirection = 0
                 pendingCommit = false
@@ -261,32 +308,29 @@ class SmoothPageCurlView(context: Context) : View(context) {
 
             MotionEvent.ACTION_MOVE -> {
                 velocityTracker?.addMovement(event)
-                val dx = event.x - downX
-                val dy = event.y - downY
+                val rawDx = downX - event.x   // 左滑翻下一页时 rawDx > 0
+                val rawDy = event.y - downY
 
                 if (!isHorizontalDrag) {
-                    // 更灵敏的横向/斜向拇指起手识别（单手轻划也能立刻响应）
-                    if (abs(dx) > touchSlop && abs(dx) > abs(dy) * 0.55f) {
-                        val candidateDir = if (dx < 0f) +1 else -1
+                    if (abs(rawDx) > touchSlop && abs(rawDx) > abs(rawDy) * 0.55f) {
+                        val candidateDir = if (rawDx > 0f) +1 else -1
                         if (candidateDir > 0 && !pool.hasNext) return true
                         if (candidateDir < 0 && !pool.hasPrev) return true
 
                         isHorizontalDrag = true
                         turnDirection = candidateDir
                         dragState = DragState.DRAGGING
-                        val anchorY = if (downY < height * 0.36f) 0f else height.toFloat()
-                        ptF.set(width.toFloat(), anchorY)
+                        anchorTop = downY < height * 0.30f
+                        ptF.set(width.toFloat(), if (anchorTop) 0f else height.toFloat())
                         parent?.requestDisallowInterceptTouchEvent(true)
                     } else {
                         return true
                     }
                 }
 
-                lastX = event.x
-                lastY = event.y
                 if (pageMode != PageMode.NONE) {
-                    updateTouchPoint(event.x, event.y)
-                    postInvalidateOnAnimation()
+                    updateVirtualTouchPoint(event.x, event.y)
+                    invalidate()
                 }
                 return true
             }
@@ -298,17 +342,17 @@ class SmoothPageCurlView(context: Context) : View(context) {
                 velocityTracker?.recycle()
                 velocityTracker = null
 
-                val dx = event.x - downX
+                val dx = downX - event.x      // 左滑为正
                 val dy = event.y - downY
                 val totalDist = hypot(dx, dy)
                 val durationMs = event.eventTime - downTimeMs
 
-                val isTapGesture = !isHorizontalDrag && totalDist <= touchSlop && durationMs < 500L
-                if (isTapGesture) {
+                val isTap = !isHorizontalDrag || (totalDist < 14f * density && durationMs < 240L)
+                if (isTap) {
                     dragState = DragState.IDLE
                     turnDirection = 0
                     pendingCommit = false
-                    postInvalidateOnAnimation()
+                    invalidate()
                     if (event.actionMasked == MotionEvent.ACTION_UP) {
                         val edgeZone = width * 0.32f
                         when {
@@ -320,19 +364,11 @@ class SmoothPageCurlView(context: Context) : View(context) {
                     return true
                 }
 
-                if (!isHorizontalDrag) return true
-                val distThreshold = width * 0.22f
-                val reverseCancelThreshold = 260f * density
-
-                val shouldCommit = event.actionMasked == MotionEvent.ACTION_UP && when {
-                    turnDirection > 0 -> {
-                        if (vx > reverseCancelThreshold) false
-                        else (-dx >= distThreshold) || (vx <= -flingThreshold)
-                    }
-                    turnDirection < 0 -> {
-                        if (vx < -reverseCancelThreshold) false
-                        else (dx >= distThreshold) || (vx >= flingThreshold)
-                    }
+                // 轻量化触发门槛：有效位移 > 8% 屏宽 或 瞬时速度 > 350 px/s
+                val distThreshold = width * 0.08f
+                val shouldCommit = when {
+                    turnDirection > 0 -> (dx > distThreshold || vx < -350f) && vx < 600f
+                    turnDirection < 0 -> (-dx > distThreshold || vx > 350f) && vx > -600f
                     else -> false
                 }
 
@@ -343,53 +379,69 @@ class SmoothPageCurlView(context: Context) : View(context) {
                     if (shouldCommit) {
                         if (dir > 0) listener?.onTurnNext() else listener?.onTurnPrev()
                     }
-                    postInvalidateOnAnimation()
+                    invalidate()
                     return true
                 }
 
-                startSettleAnimation(shouldCommit, abs(vx))
+                launchSettleScroller(shouldCommit)
                 return true
             }
         }
         return super.onTouchEvent(event)
     }
 
-    private fun updateTouchPoint(rawX: Float, rawY: Float) {
+    /**
+     * 起手相对位移 1:1 折痕跟手映射 + 纵向倾角限幅（全高轻盈圆柱纸筒）：
+     * - 向后翻页：`virtualTouchX = width - 2f * effectiveDx * 1.15f`
+     * - 向前翻页：从左边界平滑铺开覆盖当前页
+     * - 纵向坐标稳定约束在距离底/顶边 `0.05h .. 0.13h` 之间
+     */
+    private fun updateVirtualTouchPoint(touchX: Float, touchY: Float) {
         val w = width.toFloat()
         val h = height.toFloat()
-        val safeX = rawX.coerceIn(1f, w - 1f)
-        val safeY = if (downY in (h * 0.36f)..(h * 0.64f)) {
-            rawY.coerceIn(h * 0.64f, h - 2f)
+
+        val rawDx = downX - touchX
+        val virtualX = if (turnDirection > 0) {
+            val effectiveDx = (rawDx - touchSlop).coerceAtLeast(0f)
+            (w - 2f * effectiveDx * 1.15f).coerceIn(-w * 1.05f, w - 1f)
         } else {
-            val rawClamped = rawY.coerceIn(2f, h - 2f)
-            if (abs(rawClamped - ptF.y) < 2f) {
-                if (ptF.y == 0f) 2f else h - 2f
-            } else rawClamped
+            val effectiveRightDx = (-rawDx - touchSlop).coerceAtLeast(0f)
+            (-w * 0.92f + 2f * effectiveRightDx * 1.15f).coerceIn(-w * 1.05f, w * 1.05f)
         }
-        ptA.set(safeX, safeY)
+
+        val edgeOffset = (abs(touchY - downY) * 0.2f + h * 0.06f).coerceIn(h * 0.05f, h * 0.13f)
+        val virtualY = if (anchorTop) edgeOffset else (h - edgeOffset)
+
+        ptA.set(virtualX, virtualY)
     }
 
-    private fun startSettleAnimation(commit: Boolean, speedPxPerSec: Float) {
+    /**
+     * 完整扫出全屏惯性动画：
+     * - 向后翻页终点 `-width * 1.05f`（彻底越过负一屏宽，绝不在屏中硬切）
+     * - 向前翻页终点 `+width * 1.05f`
+     * - 保持 `0.08 * h` 自然斜向弧度，避免 `a.y == f.y` 退化为竖直硬条
+     * - 补完时长 `180ms ~ 230ms`，取消回弹 `150ms`
+     */
+    private fun launchSettleScroller(commit: Boolean) {
         val w = width.toFloat()
         val h = height.toFloat()
         pendingCommit = commit
 
-        val targetX: Float
-        val targetY: Float = if (ptF.y == 0f) 2f else h - 2f
-
-        if (turnDirection > 0) {
-            targetX = if (commit) -w * 0.92f else w - 1f
+        val targetX = if (turnDirection > 0) {
+            if (commit) -w * 1.05f else w - 1f
         } else {
-            targetX = if (commit) w - 1f else -w * 0.25f
+            if (commit) w * 1.05f else -w * 1.05f
+        }
+        val targetY = if (anchorTop) h * 0.08f else (h - h * 0.08f)
+
+        val duration = if (commit) {
+            val remainingRatio = (abs(targetX - ptA.x) / max(w * 2.05f, 1f)).coerceIn(0f, 1f)
+            (180f + remainingRatio * 50f).toInt().coerceIn(180, 230)
+        } else {
+            150
         }
 
-        val dx = targetX - ptA.x
-        val dy = targetY - ptA.y
-        val dist = hypot(dx, dy)
-        val duration = (220f + 140f * (dist / w).coerceIn(0f, 1f) /
-            (1f + speedPxPerSec / (2500f * density))).toLong()
-
-        runSettleAnimator(ptA.x, ptA.y, targetX, targetY, duration)
+        startScroller(ptA.x, ptA.y, targetX, targetY, duration)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -424,67 +476,55 @@ class SmoothPageCurlView(context: Context) : View(context) {
     }
 
     /**
-     * 平滑覆盖翻页：顶页水平滑出，底页静止露出，仅在顶页右边缘贴合 22dp 窄阴影。
+     * 平滑覆盖翻页（零 GC）：折痕位置 `creaseX = (ptA.x + w) * 0.5f`，与卷页保持统一 1:1 映射。
      */
     private fun drawCoverTransition(canvas: Canvas, topBitmap: Bitmap, bottomBitmap: Bitmap) {
         val w = width.toFloat()
         val h = height.toFloat()
-        val offsetX = (ptA.x - w).coerceIn(-w, 0f)
+        val topRight = ((ptA.x + w) * 0.5f).coerceIn(0f, w)
+        val offsetX = topRight - w
 
-        // 底层露出页
         canvas.drawBitmap(bottomBitmap, 0f, 0f, bitmapPaint)
 
-        // 顶层覆盖页
-        val topRight = w + offsetX
-        if (topRight > 0f) {
+        if (topRight > 0.5f) {
             canvas.save()
             canvas.translate(offsetX, 0f)
             canvas.drawBitmap(topBitmap, 0f, 0f, bitmapPaint)
             canvas.restore()
 
-            // 窄阴影（不污染纸面其余区域）
-            val shadowEnd = (topRight + coverShadowWidthPx).coerceAtMost(w)
-            gradientMatrix.setScale(coverShadowWidthPx, 1f)
-            gradientMatrix.postTranslate(topRight, 0f)
-            coverGradient.setLocalMatrix(gradientMatrix)
-            shadowPaint.shader = coverGradient
-            canvas.drawRect(topRight, 0f, shadowEnd, h, shadowPaint)
-            shadowPaint.shader = null
+            val shadowW = min(coverShadowWidthPx, w - topRight)
+            if (shadowW > 0.5f) {
+                shaderMatrix.reset()
+                shaderMatrix.setScale(shadowW, 1f)
+                shaderMatrix.postTranslate(topRight, 0f)
+                outerShadowShader.setLocalMatrix(shaderMatrix)
+                canvas.drawRect(topRight, 0f, topRight + shadowW, h, outerShadowPaint)
+            }
         }
     }
 
     /**
-     * 经典贝塞尔仿真卷页（零色偏三区裁剪绘制）：
-     * - 正面可见区：`topBitmap`
-     * - 底层露出区：`bottomBitmap` + 折痕外侧 20dp 窄线性渐变阴影
-     * - 卷起背面区：纯 `backPaperColor` + 镜像透印 `topBitmap` (alpha=62) + 折痕内侧 20dp 窄阴影
+     * 完整扫出全屏贝塞尔仿真卷页（零 GC、亮白纸背、30dp 强外侧投影）：
+     * 注意：不再做 `c.x < 0` 强制拉回，允许 `ptA.x` 平滑越过 `0f` 扫至 `-w * 1.05f`，
+     * 使折痕自然扫过左半屏直至整张旧页完全飞出屏幕左边界。
      */
     private fun drawBezierCurlTransition(canvas: Canvas, topBitmap: Bitmap, bottomBitmap: Bitmap) {
         val w = width.toFloat()
         val h = height.toFloat()
 
-        // 计算并约束贝塞尔控制点，防止左侧书脊撕裂
-        val ax = ptA.x.coerceAtMost(w - 1f)
-        var ay = ptA.y.coerceIn(1f, h - 1f)
-        if (abs(ay - ptF.y) < 1f) {
-            ay = if (ptF.y == 0f) 1f else h - 1f
+        // 当虚拟触点已经完全越过左边界或右边界时，直接整屏绘制目标页
+        if (ptA.x <= -w * 1.02f) {
+            canvas.drawBitmap(bottomBitmap, 0f, 0f, bitmapPaint)
+            return
         }
-        ptA.set(ax, ay)
-
-        computeCurlPoints(w)
-        // 如果 c.x < 0，按经典书脊约束沿 fa 缩放触点，保证纸张左缘不脱开书脊
-        if (ptC.x < 0f && ptF.x > 0f) {
-            val w0 = w - ptC.x
-            val w1 = abs(ptF.x - ptA.x)
-            val w2 = w * w1 / max(w0, 1f)
-            ptA.x = abs(ptF.x - w2)
-            val h1 = abs(ptF.y - ptA.y)
-            val h2 = w2 * h1 / max(w1, 1f)
-            ptA.y = abs(ptF.y - h2).coerceIn(1f, h - 1f)
-            computeCurlPoints(w)
+        if (ptA.x >= w - 0.5f) {
+            canvas.drawBitmap(topBitmap, 0f, 0f, bitmapPaint)
+            return
         }
 
-        // 1. 构建卷起总区域 Path (pathCurl = 背面区 ∪ 底层露出区)
+        computeCurlPoints()
+
+        // 1. 卷起总区域 Path (pathCurl = 背面区 ∪ 底层露出区)
         pathCurl.reset()
         pathCurl.moveTo(ptJ.x, ptJ.y)
         pathCurl.quadTo(ptH.x, ptH.y, ptK.x, ptK.y)
@@ -494,7 +534,7 @@ class SmoothPageCurlView(context: Context) : View(context) {
         pathCurl.lineTo(ptF.x, ptF.y)
         pathCurl.close()
 
-        // 2. 构建底层露出区域 Path (pathNext，由折线 d -> i 切分)
+        // 2. 底层露出区域 Path (pathNext，由折线 d -> i 切分)
         pathNext.reset()
         pathNext.moveTo(ptI.x, ptI.y)
         pathNext.lineTo(ptD.x, ptD.y)
@@ -509,30 +549,31 @@ class SmoothPageCurlView(context: Context) : View(context) {
         canvas.drawBitmap(topBitmap, 0f, 0f, bitmapPaint)
         canvas.restore()
 
-        // -------- 区域 B：底层露出区（绘 bottomBitmap + 折痕外侧窄阴影）--------
+        // -------- 区域 B：底层露出区（绘 bottomBitmap + 30dp 外侧强立体投影）--------
         canvas.save()
         canvas.clipPath(pathCurl)
         canvas.clipPath(pathNext)
         canvas.drawBitmap(bottomBitmap, 0f, 0f, bitmapPaint)
-        drawCreaseGradientShadow(
+        drawOrientedGradient(
             canvas = canvas,
+            shader = outerShadowShader,
+            paint = outerShadowPaint,
             lineStart = ptD,
             lineEnd = ptI,
             towardsPoint = ptF,
-            widthPx = creaseShadowWidthPx,
-            startColor = 0x22000000
+            widthPx = outerShadowWidthPx
         )
         canvas.restore()
 
-        // -------- 区域 C：卷起背面区（纯底色 + 镜像透印 + 折痕内侧窄阴影）--------
+        // -------- 区域 C：亮白纸背卷起区（纯主题亮底 + 镜像透印 + 弧顶高光 + 11dp 内侧细暗边）--------
         canvas.save()
         canvas.clipPath(pathCurl)
         clipOutPathCompat(canvas, pathNext)
 
-        // C1. 纯主题同色系背面铺底（绝不叠加深色蒙版）
+        // C1. 纯主题亮底色实心铺底（严禁灰暗蒙版）
         canvas.drawPath(pathCurl, backSolidPaint)
 
-        // C2. 将正面位图沿折痕对称轴 (ptE -> ptH) 镜像反射，以 alpha = 62 模拟真实纸张透印
+        // C2. 沿折痕对称轴 (ptE -> ptH) 镜像反射 topBitmap，alpha = 58 透印
         val axisDx = ptH.x - ptE.x
         val axisDy = ptH.y - ptE.y
         if (hypot(axisDx, axisDy) > 1f) {
@@ -546,19 +587,31 @@ class SmoothPageCurlView(context: Context) : View(context) {
             canvas.drawBitmap(topBitmap, mirrorMatrix, backMirrorPaint)
         }
 
-        // C3. 仅在折痕内侧贴合 20dp 窄线性渐变阴影，营造纸张卷曲立体感
-        drawCreaseGradientShadow(
+        // C3. 紧贴卷筒弧顶的极淡高光过渡
+        drawOrientedGradient(
             canvas = canvas,
+            shader = if (isDarkTheme) darkCrestShader else lightCrestShader,
+            paint = crestHighlightPaint,
             lineStart = ptD,
             lineEnd = ptI,
             towardsPoint = ptA,
-            widthPx = creaseShadowWidthPx * 0.9f,
-            startColor = 0x1D000000
+            widthPx = crestHighlightWidthPx
+        )
+
+        // C4. 折痕内侧极细柔和暗边（11dp，最大 0x1A000000）
+        drawOrientedGradient(
+            canvas = canvas,
+            shader = innerShadowShader,
+            paint = innerShadowPaint,
+            lineStart = ptD,
+            lineEnd = ptI,
+            towardsPoint = ptA,
+            widthPx = innerShadowWidthPx
         )
         canvas.restore()
     }
 
-    private fun computeCurlPoints(w: Float) {
+    private fun computeCurlPoints() {
         ptG.x = (ptA.x + ptF.x) * 0.5f
         ptG.y = (ptA.y + ptF.y) * 0.5f
 
@@ -603,22 +656,22 @@ class SmoothPageCurlView(context: Context) : View(context) {
     }
 
     /**
-     * 沿折线 `lineStart -> lineEnd` 朝 `towardsPoint` 方向绘制宽度为 `widthPx` 的窄线性渐变阴影。
+     * 通过复用的 `shaderMatrix` 定位预创建的单位 `LinearGradient`，沿折线法向绘制窄渐变，零对象分配。
      */
-    private fun drawCreaseGradientShadow(
+    private fun drawOrientedGradient(
         canvas: Canvas,
+        shader: LinearGradient,
+        paint: Paint,
         lineStart: PointF,
         lineEnd: PointF,
         towardsPoint: PointF,
-        widthPx: Float,
-        startColor: Int
+        widthPx: Float
     ) {
         val dx = lineEnd.x - lineStart.x
         val dy = lineEnd.y - lineStart.y
         val len = hypot(dx, dy)
         if (len < 1f) return
 
-        // 法向量
         var nx = -dy / len
         var ny = dx / len
         val midX = (lineStart.x + lineEnd.x) * 0.5f
@@ -628,14 +681,13 @@ class SmoothPageCurlView(context: Context) : View(context) {
             ny = -ny
         }
 
-        val gradient = if (startColor == 0x22000000) outerGradient else innerGradient
-        gradientMatrix.setScale(widthPx, widthPx)
-        gradientMatrix.postRotate(Math.toDegrees(atan2(ny, nx).toDouble()).toFloat())
-        gradientMatrix.postTranslate(midX, midY)
-        gradient.setLocalMatrix(gradientMatrix)
-        shadowPaint.shader = gradient
-        canvas.drawPaint(shadowPaint)
-        shadowPaint.shader = null
+        val angleDeg = Math.toDegrees(atan2(ny.toDouble(), nx.toDouble())).toFloat()
+        shaderMatrix.reset()
+        shaderMatrix.setScale(widthPx, 1f)
+        shaderMatrix.postRotate(angleDeg)
+        shaderMatrix.postTranslate(midX, midY)
+        shader.setLocalMatrix(shaderMatrix)
+        canvas.drawPaint(paint)
     }
 
     @Suppress("DEPRECATION")
@@ -646,31 +698,24 @@ class SmoothPageCurlView(context: Context) : View(context) {
             canvas.clipPath(path, Region.Op.DIFFERENCE)
         }
     }
-
-    /** 在严格保持色相与饱和度的前提下，仅微调不超过 ±2% 的明度用于纸张背面层次 */
-    private fun nudgeLightness(argb: Int, delta: Float): Int {
-        val hsv = FloatArray(3)
-        Color.colorToHSV(argb, hsv)
-        hsv[2] = (hsv[2] + delta).coerceIn(0f, 1f)
-        return Color.HSVToColor(0xFF, hsv)
-    }
 }
 
 /**
  * Jetpack Compose 宿主：将 [PageBitmapPool] 与 [SmoothPageCurlView] 桥接至阅读页，
- * 保证手指拖拽与补间翻页期间全程停留在原生 View 硬件加速渲染层，零 Compose 重组。
+ * 保证手指拖拽与补间翻页期间全程停留在原生 View 硬件加速渲染层，零 Compose 重组，
+ * 且首次分页完成即刻渲染首屏位图（确保首页页码如 `1 / 7` 立刻完整显示）。
  */
 @Composable
 fun BitmapPagedReader(
-    enabled: Boolean,
     mode: PageMode,
     pages: List<PageData>,
     chapterTitle: String,
     renderStyle: PageRenderStyle,
     isDark: Boolean,
+    enabled: Boolean = true,
     initialCharOffset: Int,
     loadToken: Int,
-    externalJumpRequest: Pair<Int, Int>?, // (requestId, targetPageIndex)
+    externalJumpRequest: Pair<Int, Int>?,
     ttsHighlightRange: IntRange?,
     chapterHighlights: List<HighlightNoteEntity>,
     glyphVersion: Int = 0,
@@ -702,9 +747,51 @@ fun BitmapPagedReader(
     val viewHolder = remember { arrayOfNulls<SmoothPageCurlView>(1) }
 
     val latestPages by rememberUpdatedState(pages)
+    val latestChapterTitle by rememberUpdatedState(chapterTitle)
+    val latestRenderStyle by rememberUpdatedState(renderStyle)
+    val latestTtsRange by rememberUpdatedState(ttsHighlightRange)
+    val latestHighlights by rememberUpdatedState(chapterHighlights)
+    val latestCanTurnPrevChapter by rememberUpdatedState(canTurnPrevChapter)
+    val latestCanTurnNextChapter by rememberUpdatedState(canTurnNextChapter)
+    val latestNextFirst by rememberUpdatedState(nextChapterFirstPage)
+    val latestNextTitle by rememberUpdatedState(nextChapterTitle)
+    val latestPrevLast by rememberUpdatedState(prevChapterLastPage)
+    val latestPrevTitle by rememberUpdatedState(prevChapterTitle)
+    val latestGlyphVersion by rememberUpdatedState(glyphVersion)
     val latestOnNextChapter by rememberUpdatedState(onNextChapter)
     val latestOnPrevChapter by rememberUpdatedState(onPreviousChapter)
     val latestOnMenuToggle by rememberUpdatedState(onMenuToggle)
+
+    fun syncPool(targetPage: Int, w: Int, h: Int) {
+        val list = latestPages
+        if (list.isEmpty() || w <= 0 || h <= 0) return
+        val safeIdx = targetPage.coerceIn(0, list.lastIndex)
+        val style = latestRenderStyle
+        val title = latestChapterTitle
+        val tts = latestTtsRange
+        val notes = latestHighlights
+        val mv = latestGlyphVersion
+
+        val currentImg = PageImage(list[safeIdx], title, style, tts, notes, mv)
+        val prevImg = when {
+            safeIdx > 0 -> PageImage(list[safeIdx - 1], title, style, tts, notes, mv)
+            latestPrevLast != null -> PageImage(latestPrevLast, latestPrevTitle ?: title, style, null, emptyList(), mv)
+            latestCanTurnPrevChapter -> PageImage(null, "上一章", style, null, emptyList(), mv)
+            else -> null
+        }
+        val nextImg = when {
+            safeIdx < list.lastIndex -> PageImage(list[safeIdx + 1], title, style, tts, notes, mv)
+            latestNextFirst != null -> PageImage(latestNextFirst, latestNextTitle ?: title, style, null, emptyList(), mv)
+            latestCanTurnNextChapter -> PageImage(null, "下一章", style, null, emptyList(), mv)
+            else -> null
+        }
+        val previewImg = latestNextFirst?.let {
+            PageImage(it, latestNextTitle ?: title, style, null, emptyList(), mv)
+        }
+        bitmapPool.display(w, h, currentImg, prevImg, nextImg, previewImg) {
+            viewHolder[0]?.notifyBitmapsUpdated()
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -713,7 +800,6 @@ fun BitmapPagedReader(
         }
     }
 
-    // 同步页码与字符偏移给外层 HUD 与进度落库
     LaunchedEffect(currentPage, pages) {
         val page = pages.getOrNull(currentPage)
         if (page != null) {
@@ -721,28 +807,29 @@ fun BitmapPagedReader(
         }
     }
 
-    // 听书高亮自动翻页跟随
     LaunchedEffect(ttsHighlightRange, pages) {
         val range = ttsHighlightRange ?: return@LaunchedEffect
         val target = pages.indexOfLast { it.startChar <= range.first }.coerceAtLeast(0)
         if (target != currentPage) {
             currentPage = target
+            syncPool(target, viewportWidth, viewportHeight)
         }
     }
 
-    // HUD 进度滑块跳转指定页
     LaunchedEffect(externalJumpRequest) {
         val target = externalJumpRequest?.second ?: return@LaunchedEffect
         val safeTarget = target.coerceIn(0, pages.lastIndex)
         if (safeTarget != currentPage) {
             currentPage = safeTarget
+            syncPool(safeTarget, viewportWidth, viewportHeight)
         }
     }
 
-    // 任意排版/主题/高亮/跨章预加载更新时刷新三页位图缓存
+    // 首次分页完成或任意排版/主题/插画/跨章预加载就绪时，立即重绘首屏位图确保页码（如 1 / 7）完整显现
     LaunchedEffect(
         viewportWidth,
         viewportHeight,
+        curlViewRef,
         loadToken,
         pages,
         chapterTitle,
@@ -753,23 +840,15 @@ fun BitmapPagedReader(
         canTurnPrevChapter,
         canTurnNextChapter,
         nextChapterFirstPage,
-        prevChapterLastPage, nextChapterTitle, prevChapterTitle, currentPage, enabled
+        prevChapterLastPage
     ) {
-        if (!enabled) return@LaunchedEffect
-        fun local(index: Int) = pages.getOrNull(index)?.let {
-            PageImage(it, chapterTitle, renderStyle, ttsHighlightRange, chapterHighlights)
+        val w = if (viewportWidth > 0) viewportWidth else (viewHolder[0]?.width ?: 0)
+        val h = if (viewportHeight > 0) viewportHeight else (viewHolder[0]?.height ?: 0)
+        if (w > 0 && h > 0) {
+            syncPool(currentPage, w, h)
         }
-        val before = if (canTurnPrevChapter) PageImage(prevChapterLastPage,
-            if (prevChapterLastPage == null) "上一章" else prevChapterTitle.orEmpty(), renderStyle) else null
-        val after = if (canTurnNextChapter) PageImage(nextChapterFirstPage,
-            if (nextChapterFirstPage == null) "下一章" else nextChapterTitle.orEmpty(), renderStyle) else null
-        bitmapPool.display(viewportWidth, viewportHeight, local(currentPage) ?: return@LaunchedEffect,
-            local(currentPage - 1) ?: before, local(currentPage + 1) ?: after,
-            if (currentPage in (pages.lastIndex - 2) until pages.lastIndex) after else null
-        ) { viewHolder[0]?.notifyBitmapsUpdated() }
     }
 
-    // 音量键翻页
     LaunchedEffect(turnCommands, curlViewRef) {
         turnCommands.collect { cmd ->
             when (cmd) {
@@ -779,60 +858,58 @@ fun BitmapPagedReader(
         }
     }
 
-    androidx.compose.runtime.key(loadToken, pages) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                SmoothPageCurlView(ctx).apply {
-                    viewHolder[0] = this
-                    bindPool(bitmapPool)
-                    updateConfig(mode, renderStyle.themeBgColor, isDark)
-                    listener = object : SmoothPageCurlView.Listener {
-                        override fun onViewportReady(widthPx: Int, heightPx: Int) {
-                            viewportWidth = widthPx
-                            viewportHeight = heightPx
-                        }
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { ctx ->
+            SmoothPageCurlView(ctx).apply {
+                viewHolder[0] = this
+                isEnabled = enabled
+                bindPool(bitmapPool)
+                updateConfig(mode, renderStyle.themeBgColor, isDark)
+                listener = object : SmoothPageCurlView.Listener {
+                    override fun onViewportReady(widthPx: Int, heightPx: Int) {
+                        viewportWidth = widthPx
+                        viewportHeight = heightPx
+                        syncPool(currentPage, widthPx, heightPx)
+                    }
 
-                        override fun onCenterTap() {
-                            latestOnMenuToggle()
-                        }
+                    override fun onCenterTap() {
+                        latestOnMenuToggle()
+                    }
 
-                        override fun onTurnNext() {
-                            val list = latestPages
-                            if (currentPage < list.lastIndex) {
-                                val nextIdx = currentPage + 1
-                                currentPage = nextIdx
-                                bitmapPool.rotate(true)
-                                notifyBitmapsUpdated()
-                            } else {
-                                bitmapPool.rotate(true)
-                                notifyBitmapsUpdated()
-                                latestOnNextChapter()
-                            }
-                        }
-
-                        override fun onTurnPrev() {
-                            val list = latestPages
-                            if (currentPage > 0) {
-                                val prevIdx = currentPage - 1
-                                currentPage = prevIdx
-                                bitmapPool.rotate(false)
-                                notifyBitmapsUpdated()
-                            } else {
-                                bitmapPool.rotate(false)
-                                notifyBitmapsUpdated()
-                                latestOnPrevChapter()
-                            }
+                    override fun onTurnNext() {
+                        val list = latestPages
+                        if (currentPage < list.lastIndex) {
+                            val nextIdx = currentPage + 1
+                            currentPage = nextIdx
+                            bitmapPool.rotate(forward = true)
+                            notifyBitmapsUpdated()
+                            syncPool(nextIdx, viewportWidth.takeIf { it > 0 } ?: width, viewportHeight.takeIf { it > 0 } ?: height)
+                        } else {
+                            latestOnNextChapter()
                         }
                     }
-                    curlViewRef++
+
+                    override fun onTurnPrev() {
+                        val list = latestPages
+                        if (currentPage > 0) {
+                            val prevIdx = currentPage - 1
+                            currentPage = prevIdx
+                            bitmapPool.rotate(forward = false)
+                            notifyBitmapsUpdated()
+                            syncPool(prevIdx, viewportWidth.takeIf { it > 0 } ?: width, viewportHeight.takeIf { it > 0 } ?: height)
+                        } else {
+                            latestOnPrevChapter()
+                        }
+                    }
                 }
-            },
-            update = { view ->
-                viewHolder[0] = view
-                view.isEnabled = enabled
-                view.updateConfig(mode, renderStyle.themeBgColor, isDark)
+                curlViewRef++
             }
-        )
-    }
+        },
+        update = { view ->
+            viewHolder[0] = view
+            view.isEnabled = enabled
+            view.updateConfig(mode, renderStyle.themeBgColor, isDark)
+        }
+    )
 }

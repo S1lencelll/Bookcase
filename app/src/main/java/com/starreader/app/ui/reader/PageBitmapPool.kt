@@ -45,7 +45,8 @@ internal data class PageImage(
     val title: String,
     val style: PageRenderStyle,
     val tts: IntRange? = null,
-    val notes: List<HighlightNoteEntity> = emptyList()
+    val notes: List<HighlightNoteEntity> = emptyList(),
+    val mediaVersion: Int = 0
 )
 
 /** Three visible slots and an optional cross-chapter preview. Slot ownership changes on Main. */

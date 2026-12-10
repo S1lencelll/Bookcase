@@ -135,8 +135,8 @@ fun FloatingReaderHud(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val capsuleBg = if (isDark) Color(0xE8211C36) else Color(0xF0FFFFFF)
-    val capsuleBorder = if (isDark) Color(0x38C6B4FF) else Color(0x288B6BFF)
+    val capsuleBg = if (isDark) Color(0xFF211C36).copy(alpha = 0.94f) else Color.White.copy(alpha = 0.94f)
+    val capsuleBorder = if (isDark) Color(0x3DC6B4FF) else Color(0x288B6BFF)
     val textPrimary = if (isDark) Color(0xFFEDEAF8) else Color(0xFF282536)
     val textSecondary = if (isDark) Color(0xFFA7A0BE) else Color(0xFF6B657E)
 
