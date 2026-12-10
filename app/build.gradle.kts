@@ -26,9 +26,13 @@ android {
         applicationId = "com.starreader.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "2.1.9"
+        versionCode = 24
+        versionName = "2.1.12"
         vectorDrawables { useSupportLibrary = true }
+        ndk {
+            // 仅保留主流 arm64-v8a，显著控制 Sherpa-ONNX 原生库体积（若需兼容老旧 32 位设备可追加 "armeabi-v7a"）
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     signingConfigs {
@@ -132,4 +136,11 @@ dependencies {
 
     // 听书 MediaSession + 锁屏媒体通知
     implementation("androidx.media:media:1.7.0")
+
+    // Sherpa-ONNX 端侧神经网络离线 TTS（官方 Android AAR 置于 app/libs/sherpa-onnx-*.aar）
+    // 备选网络接入：maven("https://jitpack.io") + implementation("com.github.k2-fsa:sherpa-onnx:v2.0.4")
+    implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar"))))
+
+    // 离线语音模型包（.tar.bz2 / .zip）流式解压支持
+    implementation("org.apache.commons:commons-compress:1.27.1")
 }

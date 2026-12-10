@@ -42,6 +42,8 @@ class AppContainer(application: Application) {
         com.starreader.app.data.repo.LegadoService(application, webFetcher, repository)
     val crawlerEngine: com.starreader.app.data.repo.CrawlerEngine =
         com.starreader.app.data.repo.CrawlerEngine(repository = repository)
+    val sherpaModelManager: com.starreader.app.tts.SherpaModelManager =
+        com.starreader.app.tts.SherpaModelManager(application)
 }
 
 class StarReaderApp : Application() {

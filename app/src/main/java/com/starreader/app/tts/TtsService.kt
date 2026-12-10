@@ -13,12 +13,9 @@ import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.media.MediaPlayer
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
@@ -32,6 +29,7 @@ import com.starreader.app.data.prefs.ReaderPreferences
 import com.starreader.app.data.prefs.TtsEngineKind
 import com.starreader.app.data.prefs.TtsSettings
 import com.starreader.app.data.repo.LibraryRepository
+import com.starreader.app.ui.reader.InlineGlyphStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -43,11 +41,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
-import java.io.File
-import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.roundToInt
 
 /** 本机系统 TTS 已安装的离线/在线语音包音色 */
 data class LocalVoiceItem(
@@ -56,7 +49,7 @@ data class LocalVoiceItem(
     val isNetwork: Boolean
 )
 
-/** 听书对外暴露的状态，阅读页据此做高亮与跟随滚动 */
+/** 听书对外暴露的状态，阅读页据此做高亮、跟随滚动与三引擎 UI 反馈 */
 data class TtsState(
     val active: Boolean = false,
     val playing: Boolean = false,
@@ -67,17 +60,22 @@ data class TtsState(
     val currentIndex: Int = 0,
     val sentenceCount: Int = 0,
     val currentSentence: Sentence? = null,
+    val currentRole: TtsRoleType = TtsRoleType.NARRATION,
     val engine: TtsEngineKind = TtsEngineKind.EDGE,
     val offlineFallback: Boolean = false,
     val voice: String = "",
     val speed: Float = 1f,
     val pitchHz: Int = 0,
     val localVoices: List<LocalVoiceItem> = emptyList(),
+    val sherpaNumSpeakers: Int = 1,
     val message: String? = null
 )
 
 /**
- * 听书前台服务：Edge-TTS 在线合成 + 本地缓存预取 + 系统 TTS 离线兜底。
+ * 统一三引擎「声情并茂」听书前台服务：
+ * - 共享 [ExpressiveTtsScriptBuilder]（旁白/对话双音色分轨 + 标点情绪韵律 + 真实呼吸停顿）；
+ * - 统一调度 [EdgeExpressiveTtsEngine] / [LocalExpressiveTtsEngine] / [SherpaOnnxExpressiveTtsEngine]；
+ * - 完整保留 MediaSession、锁屏媒体通知、音频焦点、耳机拔出暂停、定时关闭与听书时长统计。
  */
 class TtsService : Service() {
 
@@ -130,44 +128,34 @@ class TtsService : Service() {
 
     private lateinit var repository: LibraryRepository
     private lateinit var preferences: ReaderPreferences
-    private lateinit var cache: TtsCache
-    private val engine = EdgeTtsEngine()
+    private lateinit var edgeEngine: EdgeExpressiveTtsEngine
+    private lateinit var localEngine: LocalExpressiveTtsEngine
+    private lateinit var sherpaEngine: SherpaOnnxExpressiveTtsEngine
 
-    private var player: MediaPlayer? = null
-    private var systemTts: TextToSpeech? = null
-    private var systemTtsReady = false
+    private var activeEngine: TtsPlaybackEngine? = null
+    private var currentSettings: TtsSettings = TtsSettings()
+    private var settingsInitialized = false
 
     private var bookId = 0L
     private var bookTitle = ""
     private var chapterIndex = 0
     private var chapterTitle = ""
+    private var chapterRawContent = ""
     private var chapterCharCount = 0
-    private var sentences: List<Sentence> = emptyList()
+    private var segments: List<TtsSegment> = emptyList()
     private var currentIndex = 0
 
     private var playing = false
     private var paused = false
-    private var engineKind = TtsEngineKind.EDGE
     private var forceOffline = false
-    private var consecutiveEdgeFailures = 0
     private var stopAfterChapter = false
 
-    private var voice = "zh-CN-XiaoxiaoNeural"
-    private var speed = 1f
-    private var pitchHz = 0
-    private var settingsInitialized = false
-
-    private var playJob: Job? = null
     private var timerJob: Job? = null
-    private val inFlight = ConcurrentHashMap.newKeySet<String>()
-
     private var audioManager: AudioManager? = null
     private var focusRequest: AudioFocusRequest? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var mediaSession: MediaSessionCompat? = null
     private var noisyReceiverRegistered = false
-
-    /** 听书时长统计：记录当前播放段起始时间 */
     private var listenSegmentStartMs: Long = 0L
 
     private val becomingNoisyReceiver = object : BroadcastReceiver() {
@@ -191,48 +179,60 @@ class TtsService : Service() {
         val app = application as StarReaderApp
         repository = app.container.repository
         preferences = app.container.preferences
-        cache = TtsCache(this)
+        edgeEngine = EdgeExpressiveTtsEngine(this)
+        localEngine = LocalExpressiveTtsEngine(this)
+        sherpaEngine = SherpaOnnxExpressiveTtsEngine(app.container.sherpaModelManager)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
         createNotificationChannel()
         initMediaSession()
-        initSystemTts()
 
+        // 后台预初始化本地系统语音以扫描已安装中文音色
         scope.launch {
-            preferences.ttsSettings.collect { settings: TtsSettings ->
-                val changed = settingsInitialized && (
-                    voice != settings.voice ||
-                        speed != settings.speed ||
-                        pitchHz != settings.pitchHz ||
-                        engineKind != settings.engine
+            if (localEngine.initialize(currentSettings.toPlaybackConfig()).isSuccess) {
+                _state.update { it.copy(localVoices = localEngine.getInstalledVoices()) }
+            }
+        }
+
+        // 监听 Sherpa 模型说话人数量
+        scope.launch {
+            sherpaEngine.loadedNumSpeakers.collect { num ->
+                _state.update { it.copy(sherpaNumSpeakers = num) }
+            }
+        }
+
+        // 监听三引擎配置变化，播放中实时生效
+        scope.launch {
+            preferences.ttsSettings.collect { newSettings ->
+                val old = currentSettings
+                val changed = settingsInitialized && old != newSettings
+                val scriptChanged = changed && (
+                    old.dualRoleEnabled != newSettings.dualRoleEnabled ||
+                        old.expressiveProsodyEnabled != newSettings.expressiveProsodyEnabled
                     )
-                voice = settings.voice
-                speed = settings.speed
-                pitchHz = settings.pitchHz
-                engineKind = settings.engine
+                currentSettings = newSettings
                 settingsInitialized = true
 
-                // 切换 Edge 音色或切回 Edge 引擎时解除离线锁定，重新尝试 Edge 高清语音
-                if (changed && !voice.startsWith("sys:")) {
+                if (changed && newSettings.engine == TtsEngineKind.EDGE) {
                     forceOffline = false
-                    consecutiveEdgeFailures = 0
-                    inFlight.clear()
                 }
 
                 _state.update {
                     it.copy(
-                        voice = voice,
-                        speed = speed,
-                        pitchHz = pitchHz,
-                        engine = engineKind,
+                        voice = newSettings.voice,
+                        speed = newSettings.speed,
+                        pitchHz = newSettings.pitchHz,
+                        engine = newSettings.engine,
                         offlineFallback = forceOffline
                     )
                 }
 
-                // 正在播放时改了音色/语速/音调/引擎 → 立刻按新参数重播当前句！
-                if (changed && playing && sentences.isNotEmpty()) {
-                    stopCurrentAudio()
-                    playCurrent()
+                if (changed && playing && chapterRawContent.isNotEmpty()) {
+                    val curChar = segments.getOrNull(currentIndex)?.startChar ?: 0
+                    if (scriptChanged) {
+                        rebuildSegments(curChar)
+                    }
+                    startEngineFrom(currentIndex)
                 }
             }
         }
@@ -240,7 +240,6 @@ class TtsService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
-        // 先把自己提升为前台，避免 Android 8+ 直接抛异常
         startForegroundSafely(buildNotification())
 
         when (action) {
@@ -252,17 +251,19 @@ class TtsService : Service() {
             }
 
             ACTION_TOGGLE -> if (playing) pausePlayback() else resumePlayback()
+
             ACTION_NEXT -> {
-                val next = (currentIndex + 1).coerceAtMost(sentences.size - 1)
-                currentIndex = if (next >= 0) next else 0
-                stopCurrentAudio()
-                playCurrent()
+                if (segments.isNotEmpty()) {
+                    val next = (currentIndex + 1).coerceAtMost(segments.lastIndex)
+                    startEngineFrom(next)
+                }
             }
 
             ACTION_PREV -> {
-                currentIndex = (currentIndex - 1).coerceAtLeast(0)
-                stopCurrentAudio()
-                playCurrent()
+                if (segments.isNotEmpty()) {
+                    val prev = (currentIndex - 1).coerceAtLeast(0)
+                    startEngineFrom(prev)
+                }
             }
 
             ACTION_STOP -> stopEverything()
@@ -278,10 +279,10 @@ class TtsService : Service() {
         flushListeningDuration()
         unregisterNoisyReceiver()
         timerJob?.cancel()
-        releasePlayer()
-        systemTts?.stop()
-        systemTts?.shutdown()
-        systemTts = null
+        stopAllEngines()
+        edgeEngine.release()
+        localEngine.release()
+        sherpaEngine.release()
         mediaSession?.isActive = false
         mediaSession?.release()
         mediaSession = null
@@ -296,9 +297,7 @@ class TtsService : Service() {
 
     private suspend fun beginReading(id: Long, chapter: Int, fromChar: Int) {
         bookId = id
-        // 每次重新开启听书时重置离线回退标记，优先恢复 Edge 高清音色
         forceOffline = false
-        consecutiveEdgeFailures = 0
         val book = repository.getBook(id) ?: run {
             _state.update { it.copy(message = "找不到这本书") }
             return
@@ -313,188 +312,86 @@ class TtsService : Service() {
 
     private suspend fun loadChapter(index: Int, fromChar: Int) {
         val chapter = repository.getChapter(bookId, index)
-        val content = repository.readChapter(bookId, index)
-        if (content.isEmpty()) {
-            stopEverything("本章内容为空")
+        val raw = repository.readChapter(bookId, index)
+        val clean = InlineGlyphStore.stripTokens(raw)
+        if (clean.isBlank()) {
+            stopEverything("本章没有可朗读的文本")
             return
         }
         chapterIndex = index
         chapterTitle = chapter?.title ?: "第 ${index + 1} 章"
-        chapterCharCount = content.length
-        sentences = TextSegmenter.split(content)
-        currentIndex = sentences.indexOfFirst { it.endChar > fromChar }.coerceAtLeast(0)
+        chapterRawContent = clean
+        chapterCharCount = clean.length
+        rebuildSegments(fromChar)
+        if (segments.isEmpty()) {
+            stopEverything("本章没有可朗读的文本")
+            return
+        }
         paused = false
+        startEngineFrom(currentIndex)
+    }
+
+    private fun rebuildSegments(fromChar: Int) {
+        segments = ExpressiveTtsScriptBuilder.buildForChapter(
+            chapterText = chapterRawContent,
+            dualRoleEnabled = currentSettings.dualRoleEnabled,
+            expressiveProsodyEnabled = currentSettings.expressiveProsodyEnabled
+        )
+        currentIndex = segments.indexOfFirst { it.endChar > fromChar }.coerceAtLeast(0)
+    }
+
+    private fun resolveTargetEngine(): TtsPlaybackEngine {
+        return when {
+            currentSettings.engine == TtsEngineKind.SHERPA -> sherpaEngine
+            currentSettings.engine == TtsEngineKind.SYSTEM || forceOffline -> localEngine
+            else -> edgeEngine
+        }
+    }
+
+    private fun startEngineFrom(startIdx: Int) {
+        if (segments.isEmpty()) {
+            gotoNextChapter()
+            return
+        }
+        val safeIdx = startIdx.coerceIn(0, segments.lastIndex)
+        currentIndex = safeIdx
+        paused = false
+
+        stopAllEngines()
+        val targetEngine = resolveTargetEngine()
+        activeEngine = targetEngine
         publish(playing = true)
-        playCurrent()
-    }
 
-    private fun playCurrent() {
-        val sentence = sentences.getOrNull(currentIndex)
-        if (sentence == null) {
-            if (sentences.isEmpty()) {
-                stopEverything("本章没有可朗读的文本")
-            } else {
-                gotoNextChapter()
-            }
-            return
-        }
-        publish(playing = true)
-        syncProgress(sentence)
-
-        if (engineKind == TtsEngineKind.EDGE && !forceOffline) {
-            playEdge(sentence)
-        } else {
-            playOffline(sentence)
-        }
-    }
-
-    private fun playEdge(sentence: Sentence) {
-        val speedPercent = ((speed - 1f) * 100f).roundToInt()
-        val key = cache.keyOf(sentence.text, voice, speedPercent, pitchHz)
-        val target = cache.fileOf(key)
-
-        playJob?.cancel()
-        playJob = scope.launch {
-            if (!cache.has(key)) {
-                val ok = withTimeoutOrNull(22_000L) {
-                    engine.synthesize(sentence.text, voice, speedPercent, pitchHz, target)
-                } == true
-                if (!playing) return@launch
-                if (!ok && !cache.has(key)) {
-                    consecutiveEdgeFailures++
-                    val errDetail = engine.lastError?.let { "（$it）" } ?: ""
-                    if (consecutiveEdgeFailures >= 2) {
-                        // 连续 2 次在线合成失败才临时回退系统离线语音
-                        forceOffline = true
-                        _state.update {
-                            it.copy(
-                                offlineFallback = true,
-                                message = "Edge 在线语音不可用$errDetail，已临时切换系统语音"
-                            )
-                        }
-                        playOffline(sentence, retryCount = 0)
-                    } else {
-                        // 首次失败先快速重试一次，避免偶发网络抖动直接锁死成机械音
-                        val retryOk = withTimeoutOrNull(20_000L) {
-                            engine.synthesize(sentence.text, voice, speedPercent, pitchHz, target)
-                        } == true
-                        if (!playing) return@launch
-                        if (retryOk || cache.has(key)) {
-                            consecutiveEdgeFailures = 0
-                            playFile(target)
-                            prefetchUpcoming()
-                        } else {
-                            forceOffline = true
-                            _state.update {
-                                it.copy(
-                                    offlineFallback = true,
-                                    message = "Edge 在线语音连接失败$errDetail，已切换系统语音"
-                                )
-                            }
-                            playOffline(sentence, retryCount = 0)
-                        }
+        val config = currentSettings.toPlaybackConfig()
+        targetEngine.playSegments(
+            segments = segments,
+            startIndex = safeIdx,
+            config = config,
+            onSegmentStarted = { idx, seg ->
+                currentIndex = idx
+                publish(playing = true, role = seg.roleType)
+                syncProgress(seg)
+            },
+            onCompleted = {
+                if (playing) gotoNextChapter()
+            },
+            onError = { errMsg ->
+                if (!playing) return@playSegments
+                if (targetEngine.engineType == TtsEngineType.EDGE_ONLINE && !forceOffline) {
+                    // Edge 在线失败 → 无缝降级到本地系统声情引擎，继续从当前句播报
+                    forceOffline = true
+                    _state.update {
+                        it.copy(
+                            offlineFallback = true,
+                            message = "Edge 在线语音不可用（$errMsg），已自动切换本地系统语音"
+                        )
                     }
-                    return@launch
+                    startEngineFrom(currentIndex)
+                } else {
+                    stopEverything(errMsg)
                 }
             }
-            if (!playing) return@launch
-            consecutiveEdgeFailures = 0
-            playFile(target)
-            prefetchUpcoming()
-        }
-    }
-
-    private fun playFile(file: File) {
-        releasePlayer()
-        val mediaPlayer = MediaPlayer()
-        player = mediaPlayer
-        try {
-            mediaPlayer.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            mediaPlayer.setDataSource(file.absolutePath)
-            mediaPlayer.setOnPreparedListener { mp ->
-                if (playing) mp.start() else paused = true
-            }
-            mediaPlayer.setOnCompletionListener {
-                if (playing) {
-                    currentIndex++
-                    playCurrent()
-                }
-            }
-            mediaPlayer.setOnErrorListener { _, _, _ ->
-                if (playing) {
-                    currentIndex++
-                    playCurrent()
-                }
-                true
-            }
-            mediaPlayer.prepareAsync()
-        } catch (e: Exception) {
-            if (playing) {
-                currentIndex++
-                playCurrent()
-            }
-        }
-    }
-
-    private fun playOffline(sentence: Sentence, retryCount: Int = 0) {
-        if (!systemTtsReady) {
-            if (retryCount >= 5) {
-                stopEverything("本机未安装可用的中文语音引擎，且 Edge 在线语音连接失败，请检查网络或在系统设置中安装语音引擎")
-                return
-            }
-            playJob?.cancel()
-            playJob = scope.launch {
-                delay(400)
-                if (playing) playOffline(sentence, retryCount + 1)
-            }
-            return
-        }
-        val tts = systemTts ?: run {
-            stopEverything("系统语音引擎初始化失败")
-            return
-        }
-        // 若用户选择了本机已安装的指定系统语音包音色（sys:xxx），切换应用
-        if (voice.startsWith("sys:")) {
-            val targetName = voice.removePrefix("sys:")
-            runCatching {
-                tts.voices?.firstOrNull { it.name == targetName }?.let { tts.voice = it }
-            }
-        }
-        tts.setSpeechRate(speed.coerceIn(0.5f, 2f))
-        tts.setPitch((1f + pitchHz / 50f).coerceIn(0.5f, 2f))
-        val params = android.os.Bundle()
-        params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f)
-        val res = tts.speak(sentence.text, TextToSpeech.QUEUE_FLUSH, params, "tts-$currentIndex")
-        if (res == TextToSpeech.ERROR) {
-            stopEverything("系统语音播报失败，请在系统设置中检查文字转语音引擎")
-        }
-    }
-
-    /** 预合成后面两句，消除句间停顿 */
-    private fun prefetchUpcoming() {
-        if (engineKind != TtsEngineKind.EDGE || forceOffline) return
-        val speedPercent = ((speed - 1f) * 100f).roundToInt()
-        for (offset in 1..2) {
-            val sentence = sentences.getOrNull(currentIndex + offset) ?: continue
-            val key = cache.keyOf(sentence.text, voice, speedPercent, pitchHz)
-            if (cache.has(key)) continue
-            if (!inFlight.add(key)) continue
-            scope.launch {
-                try {
-                    withTimeoutOrNull(25_000L) {
-                        engine.synthesize(sentence.text, voice, speedPercent, pitchHz, cache.fileOf(key))
-                    }
-                    cache.trimIfNeeded()
-                } finally {
-                    inFlight.remove(key)
-                }
-            }
-        }
+        )
     }
 
     private fun gotoNextChapter() {
@@ -512,44 +409,37 @@ class TtsService : Service() {
         }
     }
 
-    // ---------------- 控制 ----------------
+    // ---------------- 播放控制 ----------------
 
     private fun pausePlayback() {
         if (!playing) return
         flushListeningDuration()
         playing = false
         paused = true
-        player?.let { if (it.isPlaying) it.pause() }
-        systemTts?.stop()
+        activeEngine?.pause()
         publish(playing = false)
     }
 
     private fun resumePlayback() {
-        if (sentences.isEmpty()) return
+        if (segments.isEmpty()) return
         if (paused) {
-            val resumed = player?.let {
-                runCatching {
-                    it.start()
-                    true
-                }.getOrDefault(false)
-            } ?: false
             playing = true
             paused = false
             listenSegmentStartMs = System.currentTimeMillis()
-            if (!resumed) playCurrent()
+            activeEngine?.resume() ?: startEngineFrom(currentIndex)
             publish(playing = true)
         } else if (!playing) {
             playing = true
             listenSegmentStartMs = System.currentTimeMillis()
-            playCurrent()
+            startEngineFrom(currentIndex)
         }
     }
 
-    private fun stopCurrentAudio() {
-        playJob?.cancel()
-        playJob = null
-        releasePlayer()
-        systemTts?.stop()
+    private fun stopAllEngines() {
+        edgeEngine.stop()
+        localEngine.stop()
+        sherpaEngine.stop()
+        activeEngine = null
     }
 
     private fun stopEverything(message: String? = null) {
@@ -558,12 +448,53 @@ class TtsService : Service() {
         mediaSession?.isActive = false
         playing = false
         paused = false
-        stopCurrentAudio()
+        stopAllEngines()
         abandonFocus()
         releaseWakeLock()
-        _state.update { TtsState(message = message) }
+        _state.update {
+            TtsState(
+                localVoices = it.localVoices,
+                sherpaNumSpeakers = it.sherpaNumSpeakers,
+                message = message
+            )
+        }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private fun setTimer(minutes: Int) {
+        timerJob?.cancel()
+        timerJob = null
+        stopAfterChapter = false
+        when {
+            minutes == -1 -> {
+                stopAfterChapter = true
+                _state.update { it.copy(message = "将在本章读完后停止") }
+            }
+            minutes > 0 -> {
+                timerJob = scope.launch {
+                    delay(minutes * 60_000L)
+                    stopEverything("定时 $minutes 分钟已到")
+                }
+                _state.update { it.copy(message = "$minutes 分钟后停止朗读") }
+            }
+            else -> _state.update { it.copy(message = "已取消定时") }
+        }
+    }
+
+    // ---------------- 进度 & 时长 ----------------
+
+    private fun syncProgress(seg: TtsSegment) {
+        scope.launch {
+            runCatching {
+                repository.saveProgress(
+                    bookId = bookId,
+                    chapterIndex = chapterIndex,
+                    charOffset = seg.startChar,
+                    chapterCharCount = chapterCharCount
+                )
+            }
+        }
     }
 
     private fun flushListeningDuration() {
@@ -577,7 +508,6 @@ class TtsService : Service() {
             val trackedTitle = bookTitle
             scope.launch {
                 runCatching { repository.addReadingSeconds(elapsedSec) }
-                // 双轨明细：按日期/小时拆分写入 reading_logs
                 runCatching {
                     (application as StarReaderApp).container.readingTracker
                         .recordListenSegment(start, now, trackedBookId, trackedTitle)
@@ -586,6 +516,8 @@ class TtsService : Service() {
         }
     }
 
+    // ---------------- MediaSession / 音频焦点 / 通知 ----------------
+
     private fun initMediaSession() {
         val session = MediaSessionCompat(this, "StarReaderTtsSession")
         session.setCallback(object : MediaSessionCompat.Callback() {
@@ -593,16 +525,14 @@ class TtsService : Service() {
             override fun onPause() = pausePlayback()
             override fun onStop() = stopEverything()
             override fun onSkipToNext() {
-                val next = (currentIndex + 1).coerceAtMost(sentences.size - 1)
-                currentIndex = if (next >= 0) next else 0
-                stopCurrentAudio()
-                playCurrent()
+                if (segments.isNotEmpty()) {
+                    startEngineFrom((currentIndex + 1).coerceAtMost(segments.lastIndex))
+                }
             }
-
             override fun onSkipToPrevious() {
-                currentIndex = (currentIndex - 1).coerceAtLeast(0)
-                stopCurrentAudio()
-                playCurrent()
+                if (segments.isNotEmpty()) {
+                    startEngineFrom((currentIndex - 1).coerceAtLeast(0))
+                }
             }
         })
         mediaSession = session
@@ -621,7 +551,7 @@ class TtsService : Service() {
             .setState(
                 if (isPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
                 PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN,
-                speed
+                currentSettings.speed
             )
             .build()
         session.setPlaybackState(playbackState)
@@ -647,44 +577,6 @@ class TtsService : Service() {
         runCatching { unregisterReceiver(becomingNoisyReceiver) }
         noisyReceiverRegistered = false
     }
-
-    private fun setTimer(minutes: Int) {
-        timerJob?.cancel()
-        stopAfterChapter = false
-        when {
-            minutes == -1 -> {
-                stopAfterChapter = true
-                _state.update { it.copy(message = "将在本章读完后停止") }
-            }
-
-            minutes > 0 -> {
-                timerJob = scope.launch {
-                    delay(minutes * 60_000L)
-                    stopEverything("定时 $minutes 分钟已到")
-                }
-                _state.update { it.copy(message = "$minutes 分钟后停止朗读") }
-            }
-
-            else -> _state.update { it.copy(message = "已取消定时") }
-        }
-    }
-
-    // ---------------- 进度同步 ----------------
-
-    private fun syncProgress(sentence: Sentence) {
-        scope.launch {
-            runCatching {
-                repository.saveProgress(
-                    bookId = bookId,
-                    chapterIndex = chapterIndex,
-                    charOffset = sentence.startChar,
-                    chapterCharCount = chapterCharCount
-                )
-            }
-        }
-    }
-
-    // ---------------- 音频焦点 / 电源 ----------------
 
     private fun acquireFocus() {
         val manager = audioManager ?: return
@@ -722,74 +614,13 @@ class TtsService : Service() {
         wakeLock = null
     }
 
-    // ---------------- 系统 TTS ----------------
-
-    private fun initSystemTts() {
-        systemTts = TextToSpeech(this) { status ->
-            systemTtsReady = status == TextToSpeech.SUCCESS
-            if (systemTtsReady) {
-                val tts = systemTts
-                if (tts != null) {
-                    val zhRes = tts.setLanguage(Locale.SIMPLIFIED_CHINESE)
-                    if (zhRes == TextToSpeech.LANG_MISSING_DATA || zhRes == TextToSpeech.LANG_NOT_SUPPORTED) {
-                        val fallbackRes = tts.setLanguage(Locale.CHINESE)
-                        if (fallbackRes == TextToSpeech.LANG_MISSING_DATA || fallbackRes == TextToSpeech.LANG_NOT_SUPPORTED) {
-                            tts.setLanguage(Locale.getDefault())
-                        }
-                    }
-                    // 读取手机里已安装的中文系统语音包音色，供用户在离线/本地模式切换
-                    val installed = runCatching {
-                        val all = tts.voices.orEmpty()
-                        val zhVoices = all.filter { v ->
-                            v.locale?.language.equals("zh", ignoreCase = true)
-                        }.ifEmpty { all.toList() }
-                        zhVoices
-                            .sortedWith(compareBy<android.speech.tts.Voice> { it.isNetworkConnectionRequired }.thenBy { it.name })
-                            .take(12)
-                            .mapIndexed { idx, v ->
-                                val region = when (v.locale?.country?.uppercase()) {
-                                    "TW" -> "台湾"
-                                    "HK" -> "粤语/港"
-                                    else -> "普通话"
-                                }
-                                val shortId = v.name.substringAfterLast('-').substringAfterLast('_').take(8)
-                                LocalVoiceItem(
-                                    name = v.name,
-                                    label = "$region #${idx + 1}" + if (shortId.isNotBlank()) " ($shortId)" else "",
-                                    isNetwork = v.isNetworkConnectionRequired
-                                )
-                            }
-                    }.getOrDefault(emptyList())
-                    _state.update { it.copy(localVoices = installed) }
-                    tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                        override fun onStart(utteranceId: String?) = Unit
-
-                        override fun onDone(utteranceId: String?) {
-                            if (!playing) return
-                            currentIndex++
-                            scope.launch(Dispatchers.Main) { playCurrent() }
-                        }
-
-                        @Deprecated("Deprecated in Java")
-                        override fun onError(utteranceId: String?) {
-                            if (!playing) return
-                            currentIndex++
-                            scope.launch(Dispatchers.Main) { playCurrent() }
-                        }
-                    })
-                }
-            }
-        }
-    }
-
-    // ---------------- 状态发布 / 通知 ----------------
-
-    private fun publish(playing: Boolean) {
+    private fun publish(playing: Boolean, role: TtsRoleType = segments.getOrNull(currentIndex)?.roleType ?: TtsRoleType.NARRATION) {
         this.playing = playing
         if (playing && listenSegmentStartMs == 0L) {
             listenSegmentStartMs = System.currentTimeMillis()
         }
-        val sentence = sentences.getOrNull(currentIndex)
+        val seg = segments.getOrNull(currentIndex)
+        val sentence = seg?.let { Sentence(it.text, it.startChar, it.endChar) }
         _state.update {
             it.copy(
                 active = true,
@@ -799,13 +630,14 @@ class TtsService : Service() {
                 chapterIndex = chapterIndex,
                 chapterTitle = chapterTitle,
                 currentIndex = currentIndex,
-                sentenceCount = sentences.size,
+                sentenceCount = segments.size,
                 currentSentence = sentence,
-                engine = engineKind,
+                currentRole = role,
+                engine = currentSettings.engine,
                 offlineFallback = forceOffline,
-                voice = voice,
-                speed = speed,
-                pitchHz = pitchHz
+                voice = currentSettings.voice,
+                speed = currentSettings.speed,
+                pitchHz = currentSettings.pitchHz
             )
         }
         updateMediaSessionState(playing)
@@ -840,7 +672,7 @@ class TtsService : Service() {
             .setContentTitle(if (bookTitle.isBlank()) "星阅听书" else bookTitle)
             .setContentText(
                 if (chapterTitle.isBlank()) "正在准备朗读…"
-                else "$chapterTitle · ${currentIndex + 1}/${sentences.size.coerceAtLeast(1)}"
+                else "$chapterTitle · ${currentIndex + 1}/${segments.size.coerceAtLeast(1)}"
             )
             .setContentIntent(openApp)
             .setOngoing(true)
@@ -896,18 +728,6 @@ class TtsService : Service() {
                 }
             )
         } catch (_: Exception) {
-            // 前台服务被系统限制时仍然尝试继续播放
         }
-    }
-
-    private fun releasePlayer() {
-        runCatching {
-            player?.let {
-                if (it.isPlaying) it.stop()
-                it.reset()
-                it.release()
-            }
-        }
-        player = null
     }
 }

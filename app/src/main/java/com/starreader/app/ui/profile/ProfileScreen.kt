@@ -611,87 +611,38 @@ private fun TtsDefaultsSheet(
     onEngineChange: (TtsEngineKind) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var speed by remember(settings.speed) { mutableFloatStateOf(settings.speed) }
-    var pitch by remember(settings.pitchHz) { mutableIntStateOf(settings.pitchHz) }
+    var showVoicePackGuide by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface
     ) {
-        Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
+        Column(
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 4.dp)
+        ) {
             Text("听书默认设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(14.dp))
-
-            Text("音色", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(8.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TtsVoices.presets.chunked(2).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        row.forEach { preset ->
-                            FilterChip(
-                                selected = settings.voice == preset.id,
-                                onClick = { onVoiceChange(preset.id) },
-                                label = {
-                                    Column {
-                                        Text(preset.name, fontSize = 12.sp)
-                                        Text(
-                                            preset.description,
-                                            fontSize = 9.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        if (row.size == 1) Spacer(Modifier.weight(1f))
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(4.dp))
             Text(
-                "语速 ${String.format(java.util.Locale.US, "%.2f", speed)}x",
-                fontSize = 12.sp,
+                "统一配置 Edge 在线、本地系统与 Sherpa 离线 AI 三引擎声情听书",
+                fontSize = 11.5.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Slider(
-                value = speed,
-                onValueChange = { speed = it },
-                valueRange = 0.5f..2.0f,
-                onValueChangeFinished = { onSpeedChange(speed) }
-            )
 
-            Text(
-                "音调 ${if (pitch >= 0) "+" else ""}${pitch}Hz",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+            com.starreader.app.ui.reader.ExpressiveTtsConfigPanel(
+                settings = settings,
+                onOpenVoicePackGuide = { showVoicePackGuide = true }
             )
-            Slider(
-                value = pitch.toFloat(),
-                onValueChange = { pitch = it.roundToInt() },
-                valueRange = -10f..15f,
-                steps = 24,
-                onValueChangeFinished = { onPitchChange(pitch) }
-            )
-
-            Text("合成引擎", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StarPill(
-                    selected = settings.engine == TtsEngineKind.EDGE,
-                    label = "Edge 在线高清",
-                    onClick = { onEngineChange(TtsEngineKind.EDGE) }
-                )
-                StarPill(
-                    selected = settings.engine == TtsEngineKind.SYSTEM,
-                    label = "系统本地语音",
-                    onClick = { onEngineChange(TtsEngineKind.SYSTEM) }
-                )
-            }
             Spacer(Modifier.height(26.dp))
         }
+    }
+
+    if (showVoicePackGuide) {
+        com.starreader.app.ui.reader.VoicePackDownloadDialog(
+            onDismiss = { showVoicePackGuide = false }
+        )
     }
 }
 

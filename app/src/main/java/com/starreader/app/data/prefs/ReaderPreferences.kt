@@ -114,18 +114,66 @@ data class ReaderSettings(
 
 internal val Context.readerDataStore: DataStore<Preferences> by preferencesDataStore(name = "reader_settings")
 
-/** 听书引擎类型 */
-enum class TtsEngineKind { EDGE, SYSTEM }
+/** 听书引擎类型（三引擎统一架构：Edge 在线 / 本地系统 / Sherpa 离线 AI） */
+enum class TtsEngineKind(val label: String) {
+    EDGE("Edge-TTS（在线）"),
+    SYSTEM("本地系统语音"),
+    SHERPA("Sherpa 离线 AI");
 
-/** 听书偏好 */
+    fun toEngineType(): com.starreader.app.tts.TtsEngineType = when (this) {
+        EDGE -> com.starreader.app.tts.TtsEngineType.EDGE_ONLINE
+        SYSTEM -> com.starreader.app.tts.TtsEngineType.SYSTEM_LOCAL
+        SHERPA -> com.starreader.app.tts.TtsEngineType.SHERPA_ONNX
+    }
+}
+
+/** 听书偏好（DataStore 持久化，覆盖三引擎全部声情与双轨参数） */
 data class TtsSettings(
-    val voice: String = "zh-CN-XiaoxiaoNeural",
+    /** Edge 旁白音色（兼容旧版单音色字段） */
+    val voice: String = "zh-CN-YunxiNeural",
+    /** Edge 对话音色 */
+    val dialogueVoice: String = "zh-CN-XiaoyiNeural",
     /** 1.0f = 正常语速，范围 0.5f ~ 2.0f */
     val speed: Float = 1.0f,
     /** 音调偏移，单位 Hz，范围 -10 ~ +15 */
     val pitchHz: Int = 0,
-    val engine: TtsEngineKind = TtsEngineKind.EDGE
-)
+    val engine: TtsEngineKind = TtsEngineKind.EDGE,
+    /** 旁白 / 对话双音色分轨开关（默认开启） */
+    val dualRoleEnabled: Boolean = true,
+    /** 标点情绪韵律与呼吸停顿开关（默认开启） */
+    val expressiveProsodyEnabled: Boolean = true,
+    /** 本地系统 TTS 引擎包名（空串表示系统默认引擎） */
+    val localEnginePackage: String = "",
+    /** 本地系统 TTS 旁白音色名 */
+    val localNarrationVoice: String = "",
+    /** 本地系统 TTS 对话音色名 */
+    val localDialogueVoice: String = "",
+    /** 本地单音色时的对话音调区分度（默认 +0.06f） */
+    val localDialoguePitchBoost: Float = 0.06f,
+    /** Sherpa-ONNX 已选离线模型 ID */
+    val sherpaModelId: String = "",
+    /** Sherpa-ONNX 旁白说话人 ID */
+    val sherpaNarrationSid: Int = 0,
+    /** Sherpa-ONNX 对话说话人 ID */
+    val sherpaDialogueSid: Int = 1
+) {
+    fun toPlaybackConfig(): com.starreader.app.tts.ExpressivePlaybackConfig =
+        com.starreader.app.tts.ExpressivePlaybackConfig(
+            baseSpeed = speed,
+            basePitchHz = pitchHz,
+            dualRoleEnabled = dualRoleEnabled,
+            expressiveProsodyEnabled = expressiveProsodyEnabled,
+            edgeNarrationVoice = voice,
+            edgeDialogueVoice = dialogueVoice,
+            localEnginePackage = localEnginePackage,
+            localNarrationVoice = localNarrationVoice,
+            localDialogueVoice = localDialogueVoice,
+            localDialoguePitchBoost = localDialoguePitchBoost,
+            sherpaModelId = sherpaModelId,
+            sherpaNarrationSid = sherpaNarrationSid,
+            sherpaDialogueSid = sherpaDialogueSid
+        )
+}
 
 class ReaderPreferences(context: Context) {
 
@@ -227,16 +275,43 @@ class ReaderPreferences(context: Context) {
     // ---- 听书偏好 ----
 
     val ttsSettings: Flow<TtsSettings> = store.data.map { prefs ->
+        val engineOrdinal = prefs[KEY_TTS_ENGINE] ?: 0
         TtsSettings(
             voice = prefs[KEY_TTS_VOICE] ?: DEFAULT_VOICE,
+            dialogueVoice = prefs[KEY_TTS_DIALOGUE_VOICE] ?: DEFAULT_DIALOGUE_VOICE,
             speed = (prefs[KEY_TTS_SPEED] ?: 100) / 100f,
             pitchHz = prefs[KEY_TTS_PITCH] ?: 0,
-            engine = if ((prefs[KEY_TTS_ENGINE] ?: 0) == 1) TtsEngineKind.SYSTEM else TtsEngineKind.EDGE
+            engine = when (engineOrdinal) {
+                1 -> TtsEngineKind.SYSTEM
+                2 -> TtsEngineKind.SHERPA
+                else -> TtsEngineKind.EDGE
+            },
+            dualRoleEnabled = prefs[KEY_TTS_DUAL_ROLE] ?: true,
+            expressiveProsodyEnabled = prefs[KEY_TTS_EXPRESSIVE_PROSODY] ?: true,
+            localEnginePackage = prefs[KEY_TTS_LOCAL_ENGINE_PKG] ?: "",
+            localNarrationVoice = prefs[KEY_TTS_LOCAL_NARRATION_VOICE] ?: "",
+            localDialogueVoice = prefs[KEY_TTS_LOCAL_DIALOGUE_VOICE] ?: "",
+            localDialoguePitchBoost = (prefs[KEY_TTS_LOCAL_PITCH_BOOST] ?: 0.06f).coerceIn(0f, 0.25f),
+            sherpaModelId = prefs[KEY_TTS_SHERPA_MODEL_ID] ?: "",
+            sherpaNarrationSid = (prefs[KEY_TTS_SHERPA_NARRATION_SID] ?: 0).coerceAtLeast(0),
+            sherpaDialogueSid = (prefs[KEY_TTS_SHERPA_DIALOGUE_SID] ?: 1).coerceAtLeast(0)
         )
     }
 
     suspend fun setTtsVoice(voice: String) {
         store.edit { it[KEY_TTS_VOICE] = voice }
+    }
+
+    suspend fun setTtsDialogueVoice(voice: String) {
+        store.edit { it[KEY_TTS_DIALOGUE_VOICE] = voice }
+    }
+
+    suspend fun applyEdgeScenePreset(narrationVoice: String, dialogueVoice: String) {
+        store.edit {
+            it[KEY_TTS_VOICE] = narrationVoice
+            it[KEY_TTS_DIALOGUE_VOICE] = dialogueVoice
+            it[KEY_TTS_DUAL_ROLE] = true
+        }
     }
 
     suspend fun setTtsSpeed(speed: Float) {
@@ -248,7 +323,49 @@ class ReaderPreferences(context: Context) {
     }
 
     suspend fun setTtsEngine(kind: TtsEngineKind) {
-        store.edit { it[KEY_TTS_ENGINE] = if (kind == TtsEngineKind.SYSTEM) 1 else 0 }
+        store.edit {
+            it[KEY_TTS_ENGINE] = when (kind) {
+                TtsEngineKind.EDGE -> 0
+                TtsEngineKind.SYSTEM -> 1
+                TtsEngineKind.SHERPA -> 2
+            }
+        }
+    }
+
+    suspend fun setTtsDualRoleEnabled(enabled: Boolean) {
+        store.edit { it[KEY_TTS_DUAL_ROLE] = enabled }
+    }
+
+    suspend fun setTtsExpressiveProsodyEnabled(enabled: Boolean) {
+        store.edit { it[KEY_TTS_EXPRESSIVE_PROSODY] = enabled }
+    }
+
+    suspend fun setLocalEnginePackage(pkg: String) {
+        store.edit { it[KEY_TTS_LOCAL_ENGINE_PKG] = pkg }
+    }
+
+    suspend fun setLocalNarrationVoice(voiceName: String) {
+        store.edit { it[KEY_TTS_LOCAL_NARRATION_VOICE] = voiceName }
+    }
+
+    suspend fun setLocalDialogueVoice(voiceName: String) {
+        store.edit { it[KEY_TTS_LOCAL_DIALOGUE_VOICE] = voiceName }
+    }
+
+    suspend fun setLocalDialoguePitchBoost(boost: Float) {
+        store.edit { it[KEY_TTS_LOCAL_PITCH_BOOST] = boost.coerceIn(0f, 0.25f) }
+    }
+
+    suspend fun setSherpaModelId(modelId: String) {
+        store.edit { it[KEY_TTS_SHERPA_MODEL_ID] = modelId }
+    }
+
+    suspend fun setSherpaNarrationSid(sid: Int) {
+        store.edit { it[KEY_TTS_SHERPA_NARRATION_SID] = sid.coerceAtLeast(0) }
+    }
+
+    suspend fun setSherpaDialogueSid(sid: Int) {
+        store.edit { it[KEY_TTS_SHERPA_DIALOGUE_SID] = sid.coerceAtLeast(0) }
     }
 
     companion object {
@@ -258,7 +375,8 @@ class ReaderPreferences(context: Context) {
         const val MAX_PARA_SPACING = 24
         const val MIN_H_PADDING = 12
         const val MAX_H_PADDING = 36
-        const val DEFAULT_VOICE = "zh-CN-XiaoxiaoNeural"
+        const val DEFAULT_VOICE = "zh-CN-YunxiNeural"
+        const val DEFAULT_DIALOGUE_VOICE = "zh-CN-XiaoyiNeural"
         private val KEY_FONT_SIZE = intPreferencesKey("font_size")
         private val KEY_LINE_SPACING = intPreferencesKey("line_spacing")
         private val KEY_THEME = intPreferencesKey("theme_index")
@@ -276,8 +394,18 @@ class ReaderPreferences(context: Context) {
         private val KEY_FONT_PRESET = intPreferencesKey("font_preset")
         private val KEY_CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
         private val KEY_TTS_VOICE = stringPreferencesKey("tts_voice")
+        private val KEY_TTS_DIALOGUE_VOICE = stringPreferencesKey("tts_dialogue_voice")
         private val KEY_TTS_SPEED = intPreferencesKey("tts_speed")
         private val KEY_TTS_PITCH = intPreferencesKey("tts_pitch")
         private val KEY_TTS_ENGINE = intPreferencesKey("tts_engine")
+        private val KEY_TTS_DUAL_ROLE = booleanPreferencesKey("tts_dual_role")
+        private val KEY_TTS_EXPRESSIVE_PROSODY = booleanPreferencesKey("tts_expressive_prosody")
+        private val KEY_TTS_LOCAL_ENGINE_PKG = stringPreferencesKey("tts_local_engine_pkg")
+        private val KEY_TTS_LOCAL_NARRATION_VOICE = stringPreferencesKey("tts_local_narration_voice")
+        private val KEY_TTS_LOCAL_DIALOGUE_VOICE = stringPreferencesKey("tts_local_dialogue_voice")
+        private val KEY_TTS_LOCAL_PITCH_BOOST = floatPreferencesKey("tts_local_pitch_boost")
+        private val KEY_TTS_SHERPA_MODEL_ID = stringPreferencesKey("tts_sherpa_model_id")
+        private val KEY_TTS_SHERPA_NARRATION_SID = intPreferencesKey("tts_sherpa_narration_sid")
+        private val KEY_TTS_SHERPA_DIALOGUE_SID = intPreferencesKey("tts_sherpa_dialogue_sid")
     }
 }

@@ -16,3 +16,8 @@
 
 # Jsoup
 -dontwarn org.jsoup.**
+
+# Sherpa-ONNX JNI 原生桥接类与方法防混淆
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-dontwarn com.k2fsa.sherpa.onnx.**
+-dontwarn org.apache.commons.compress.**
