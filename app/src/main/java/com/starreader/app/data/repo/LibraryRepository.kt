@@ -279,13 +279,15 @@ class LibraryRepository(
                 var currentUrl = LegadoRuleEngine.resolveUrl(source.bookSourceUrl, url)
                 val visited = HashSet<String>()
                 var page = 0
-                while (page < 10 && currentUrl.isNotBlank() && visited.add(currentUrl)) {
+                while (page < 25 && currentUrl.isNotBlank() && visited.add(currentUrl)) {
                     page++
                     val html = webFetcher.fetchRaw(currentUrl, headers = headers).getOrNull() ?: break
                     val doc = org.jsoup.Jsoup.parse(html, currentUrl)
                     com.starreader.app.ui.reader.InlineGlyphStore.replaceInlineGlyphImages(doc, currentUrl)
                     val extracted = LegadoRuleEngine.evaluateString(contentRuleStr, doc, currentUrl)
-                    val decoded = LegadoService.decodeBase64ScriptContent(extracted, doc, contentRuleStr)
+                    val decoded = LegadoService.cleanAntiScrapeDecoys(
+                        LegadoService.decodeBase64ScriptContent(extracted, doc, contentRuleStr)
+                    )
                     if (!LegadoService.isPlaceholderContent(decoded)) {
                         if (builder.isNotEmpty()) builder.append("\n\n")
                         builder.append(decoded.trim())
@@ -319,7 +321,7 @@ class LibraryRepository(
         var currentUrl = url
         val visited = HashSet<String>()
         var page = 0
-        while (page < 10 && currentUrl.isNotBlank() && visited.add(currentUrl)) {
+        while (page < 25 && currentUrl.isNotBlank() && visited.add(currentUrl)) {
             page++
             val html = webFetcher.fetch(
                 currentUrl,
@@ -327,7 +329,9 @@ class LibraryRepository(
                 forceWebView = rule?.useWebView == true
             ).getOrNull() ?: break
             val doc = org.jsoup.Jsoup.parse(html, currentUrl)
-            var pageText = WebNovelParser.parseContent(html, currentUrl, rule)
+            var pageText = LegadoService.cleanAntiScrapeDecoys(
+                WebNovelParser.parseContent(html, currentUrl, rule)
+            )
             if (LegadoService.isPlaceholderContent(pageText)) {
                 pageText = LegadoService.decodeBase64ScriptContent(pageText, doc, null)
             }

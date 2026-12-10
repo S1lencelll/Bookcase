@@ -288,7 +288,7 @@ class LegadoService(
                 if (rule == null) return emptyList()
                 val elements = LegadoRuleEngine.evaluateElements(rule.optString("chapterList"), targetDoc, baseUrl)
                 return elements.mapNotNull { element ->
-                    val title = LegadoRuleEngine.evaluateStringFrom(
+                    val rawTitle = LegadoRuleEngine.evaluateStringFrom(
                         rule.optString("chapterName"),
                         element,
                         baseUrl
@@ -299,7 +299,14 @@ class LegadoService(
                         baseUrl
                     ).ifBlank { element.absUrl("href").ifBlank { element.attr("href") } }
                     val url = LegadoRuleEngine.resolveUrl(baseUrl, rawUrl)
-                    if (title.isBlank() || url.isBlank()) null else SourceChapter(title, url)
+                    if (rawTitle.isBlank() || url.isBlank()) return@mapNotNull null
+                    val vol = extractVolumeTitleFor(element)
+                    val title = if (!vol.isNullOrBlank() && !rawTitle.startsWith("【") && !rawTitle.startsWith(vol)) {
+                        "【$vol】$rawTitle"
+                    } else {
+                        rawTitle
+                    }
+                    SourceChapter(title, url)
                 }
             }
 
@@ -358,7 +365,7 @@ class LegadoService(
     suspend fun loadContent(
         source: LegadoSourceEntity,
         chapterUrl: String,
-        maxPages: Int = 10
+        maxPages: Int = 25
     ): String = withContext(Dispatchers.IO) {
         val rule = runCatching { JSONObject(source.ruleContentJson) }.getOrNull()
         val builder = StringBuilder()
@@ -376,7 +383,7 @@ class LegadoService(
                 val doc = Jsoup.parse(html, currentUrl)
                 val byRule = LegadoRuleEngine.evaluateString(rule?.optString("content"), doc, currentUrl)
                 val rawBody = byRule.ifBlank { WebNovelParser.parseContent(html, currentUrl, null) }
-                decodeBase64ScriptContent(rawBody, doc, rule?.optString("content"))
+                cleanAntiScrapeDecoys(decodeBase64ScriptContent(rawBody, doc, rule?.optString("content")))
             }
 
             if (text.isNotBlank()) {
@@ -617,6 +624,71 @@ class LegadoService(
         private val BASE64_WRITELN_REGEX = Regex("""document\.writeln\([^'"]*['"]([A-Za-z0-9+/=]{12,})['"]\s*\)""")
         private val PLACEHOLDER_REGEX = Regex("""^(?:正在)?(?:努力)?加载中[.。…]*$|^loading[.。…]*$|^请稍[候后][.。…]*$""", RegexOption.IGNORE_CASE)
         private val SUBPAGE_SUFFIX_REGEX = Regex("""([_\-]\d+)(?=\.[^./?]+$|$)""")
+        private val DECOY_NOTICE_REGEX = Regex("""[（(]\s*(?:內容加載失敗|内容加载失败)[^）)]*[）)]""")
+
+        /** 清理轻小说/网文分页末尾常见的反爬假提示（如“（內容加載失敗！請刷新或更換瀏覽器）”） */
+        fun cleanAntiScrapeDecoys(text: String): String {
+            if (text.isBlank()) return text
+            return DECOY_NOTICE_REGEX.replace(text, "").trim()
+        }
+
+        /** 判断是否为网站占位提示或被截断的旧缓存，避免当作完整正文 */
+        fun isPlaceholderContent(text: String?): Boolean {
+            val t = text?.trim().orEmpty()
+            if (t.isEmpty()) return true
+            if (t.contains("正文内容暂未加载") || t.contains("（占位页）")) return true
+            if (DECOY_NOTICE_REGEX.containsMatchIn(t)) return true
+            return t.length <= 24 && PLACEHOLDER_REGEX.matches(t)
+        }
+
+        /**
+         * 从目录页 DOM 中向上/向前查找章节所属的分卷标题（适配哔哩轻小说、SF轻小说、笔趣阁 `<dl><dt>` 等分卷结构）。
+         */
+        fun extractVolumeTitleFor(element: org.jsoup.nodes.Element): String? {
+            // 1) 哔哩轻小说：<div class="volume-info"><h2 class="v-line">卷名</h2></div> 后紧跟 <ul class="chapter-list">
+            val ul = element.parents().firstOrNull { it.tagName().equals("ul", true) }
+            if (ul != null) {
+                var prev = ul.previousElementSibling()
+                var steps = 0
+                while (prev != null && steps < 4) {
+                    val heading = prev.selectFirst("h2.v-line, h2, h3, .volume-title, .vname") ?: prev
+                    val txt = heading.text().trim()
+                    if (txt.isNotBlank() && txt.length <= 48 && !txt.contains("最新章节")) {
+                        return txt
+                    }
+                    prev = prev.previousElementSibling()
+                    steps++
+                }
+            }
+
+            // 2) SF轻小说等：<div class="story-catalog"><h3>第一卷</h3><div class="catalog-list">...
+            val section = element.parents().firstOrNull { p ->
+                val cls = p.className().lowercase()
+                cls.contains("story-catalog") || cls.contains("volume") || cls.contains("vol-")
+            }
+            if (section != null) {
+                val h = section.selectFirst("h2, h3, .catalog-title, .volume-title, .v-line")
+                val txt = h?.text()?.trim().orEmpty()
+                if (txt.isNotBlank() && txt.length <= 48) return txt
+            }
+
+            // 3) 笔趣阁 <dl><dt>第一卷 正文</dt><dd><a>...</a></dd></dl>
+            val dd = element.parents().firstOrNull { it.tagName().equals("dd", true) }
+            if (dd != null) {
+                var prev = dd.previousElementSibling()
+                while (prev != null) {
+                    if (prev.tagName().equals("dt", true)) {
+                        val txt = prev.text().trim()
+                        if (txt.isNotBlank() && txt.length <= 40 && !txt.contains("最新章节") && !txt.contains("全部章节")) {
+                            return txt
+                        }
+                        break
+                    }
+                    prev = prev.previousElementSibling()
+                }
+            }
+            return null
+        }
 
         /**
          * 判断候选下一页链接是否属于「同一章的分页」（如 212031.html -> 212031_1.html -> 212031_2.html），
@@ -687,14 +759,6 @@ class LegadoService(
             val stem = clean.substringBefore('?').substringAfterLast('/').substringBeforeLast('.')
             val m = SUBPAGE_SUFFIX_REGEX.find(stem) ?: return Int.MAX_VALUE
             return m.groupValues[1].trimStart('_', '-').toIntOrNull() ?: Int.MAX_VALUE
-        }
-
-        /** 判断是否为网站占位提示（如“加载中……”或“正文内容暂未加载（占位页）”），避免当作正文落库缓存 */
-        fun isPlaceholderContent(text: String?): Boolean {
-            val t = text?.trim().orEmpty()
-            if (t.isEmpty()) return true
-            if (t.contains("正文内容暂未加载") || t.contains("（占位页）")) return true
-            return t.length <= 24 && PLACEHOLDER_REGEX.matches(t)
         }
 
         /**

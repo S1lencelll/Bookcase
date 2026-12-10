@@ -44,6 +44,8 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Settings
@@ -566,12 +568,22 @@ fun DualColorTocSheet(
         if (reversed) filtered.reversed() else filtered
     }
 
-    val initialListIndex = remember(chapters.size, currentChapterIndex, reversed) {
-        if (reversed) {
-            (chapters.size - 1 - currentChapterIndex).coerceAtLeast(0)
+    // 解析分卷分组（支持 `【卷名】章名` 以及 `第一卷 ...` / `卷一 ...` / `Vol.1 ...`）
+    val tocEntries = remember(visible) { buildTocEntries(visible) }
+    val collapsedVolumes = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+    val displayEntries = remember(tocEntries, collapsedVolumes.toMap(), query) {
+        if (query.isNotBlank()) {
+            tocEntries
         } else {
-            (currentChapterIndex - 2).coerceAtLeast(0)
+            tocEntries.filter { entry ->
+                entry is TocEntry.VolumeHeader || collapsedVolumes[entry.volumeKey] != true
+            }
         }
+    }
+
+    val initialListIndex = remember(displayEntries, currentChapterIndex) {
+        val idx = displayEntries.indexOfFirst { it is TocEntry.ChapterRow && it.chapter.chapterIndex == currentChapterIndex }
+        (idx - 2).coerceAtLeast(0)
     }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialListIndex)
 
@@ -628,7 +640,13 @@ fun DualColorTocSheet(
 
                 // 定位到当前正在读的章节
                 IconButton(onClick = {
-                    val targetIdx = visible.indexOfFirst { it.chapterIndex == currentChapterIndex }
+                    val curVol = tocEntries.firstOrNull {
+                        it is TocEntry.ChapterRow && it.chapter.chapterIndex == currentChapterIndex
+                    }?.volumeKey
+                    if (curVol != null) collapsedVolumes[curVol] = false
+                    val targetIdx = displayEntries.indexOfFirst {
+                        it is TocEntry.ChapterRow && it.chapter.chapterIndex == currentChapterIndex
+                    }
                     if (targetIdx >= 0) {
                         scope.launch { listState.animateScrollToItem((targetIdx - 2).coerceAtLeast(0)) }
                     }
@@ -693,123 +711,161 @@ fun DualColorTocSheet(
                 shape = RoundedCornerShape(14.dp)
             )
 
-            // 章节列表
+            // 章节列表（带清晰的星光分卷标题栏 + 折叠/展开）
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                items(visible, key = { it.bookId * 100_000L + it.chapterIndex }) { chapter ->
-                    val isCurrent = chapter.chapterIndex == currentChapterIndex
-                    val isRead = chapter.chapterIndex < currentChapterIndex
-
-                    if (isCurrent) {
-                        // 当前正在读章节：整行大圆角柔和紫粉胶囊 + 内联双色阅读进度条
-                        val pillShape = RoundedCornerShape(16.dp)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 3.dp)
-                                .clip(pillShape)
-                                .background(currentBgLight)
-                                .drawBehind {
-                                    val fillW = size.width * chapterProgress
-                                    drawRect(
-                                        brush = Brush.horizontalGradient(
-                                            colors = listOf(currentFillStart, currentFillEnd),
-                                            startX = 0f,
-                                            endX = fillW.coerceAtLeast(1f)
-                                        ),
-                                        size = Size(fillW, size.height)
-                                    )
-                                }
-                                .clickable { onSelect(chapter.chapterIndex) }
-                                .padding(horizontal = 12.dp, vertical = 13.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // 亮紫粉实心圆点内嵌白色对勾（✓）
-                            Box(
+                items(displayEntries, key = { it.key }) { entry ->
+                    when (entry) {
+                        is TocEntry.VolumeHeader -> {
+                            val isCollapsed = collapsedVolumes[entry.volumeKey] == true
+                            val headerBg = if (isDark) Color(0xFF231D3A) else Color(0xFFF3EEFF)
+                            Row(
                                 modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                                    .background(StarHudDiagGradient),
-                                contentAlignment = Alignment.Center
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp, bottom = 2.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(headerBg)
+                                    .clickable { collapsedVolumes[entry.volumeKey] = !isCollapsed }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
+                                Text(
+                                    text = "✦ ${entry.title}",
+                                    modifier = Modifier.weight(1f),
+                                    color = StarHudViolet,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${entry.chapterCount} 章",
+                                    color = readTextColor,
+                                    fontSize = 11.sp
+                                )
+                                Spacer(Modifier.width(4.dp))
                                 Icon(
-                                    imageVector = Icons.Filled.Check,
-                                    contentDescription = "正在阅读",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(13.dp)
+                                    imageVector = if (isCollapsed) Icons.Filled.ExpandMore else Icons.Filled.ExpandLess,
+                                    contentDescription = if (isCollapsed) "展开分卷" else "收起分卷",
+                                    tint = StarHudViolet,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = chapter.title,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                color = currentTextColor,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            val pctLabel = if (totalPagesInChapter > 1) {
-                                "${currentPageIndex + 1}/$totalPagesInChapter"
-                            } else {
-                                "在读"
-                            }
-                            Text(
-                                text = pctLabel,
-                                color = StarHudViolet,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
                         }
-                    } else {
-                        // 已读 / 未读章节行
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { onSelect(chapter.chapterIndex) }
-                                .padding(horizontal = 12.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // 左侧状态圆点：已读=低饱和灰实心点；未读=虚线描边空心圆环
-                            Box(
-                                modifier = Modifier.size(20.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (isRead) {
+
+                        is TocEntry.ChapterRow -> {
+                            val chapter = entry.chapter
+                            val isCurrent = chapter.chapterIndex == currentChapterIndex
+                            val isRead = chapter.chapterIndex < currentChapterIndex
+
+                            if (isCurrent) {
+                                val pillShape = RoundedCornerShape(16.dp)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 3.dp)
+                                        .clip(pillShape)
+                                        .background(currentBgLight)
+                                        .drawBehind {
+                                            val fillW = size.width * chapterProgress
+                                            drawRect(
+                                                brush = Brush.horizontalGradient(
+                                                    colors = listOf(currentFillStart, currentFillEnd),
+                                                    startX = 0f,
+                                                    endX = fillW.coerceAtLeast(1f)
+                                                ),
+                                                size = Size(fillW, size.height)
+                                            )
+                                        }
+                                        .clickable { onSelect(chapter.chapterIndex) }
+                                        .padding(horizontal = 12.dp, vertical = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(8.dp)
+                                            .size(20.dp)
                                             .clip(CircleShape)
-                                            .background(readDotColor)
-                                    )
-                                } else {
-                                    Canvas(modifier = Modifier.size(12.dp)) {
-                                        drawCircle(
-                                            color = unreadRingColor,
-                                            radius = size.minDimension * 0.44f,
-                                            style = Stroke(
-                                                width = 1.4.dp.toPx(),
-                                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 4f), 0f)
-                                            )
+                                            .background(StarHudDiagGradient),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Check,
+                                            contentDescription = "正在阅读",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(13.dp)
                                         )
                                     }
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = entry.displayTitle,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color = currentTextColor,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    val pctLabel = if (totalPagesInChapter > 1) {
+                                        "${currentPageIndex + 1}/$totalPagesInChapter"
+                                    } else {
+                                        "在读"
+                                    }
+                                    Text(
+                                        text = pctLabel,
+                                        color = StarHudViolet,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { onSelect(chapter.chapterIndex) }
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier.size(20.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isRead) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(readDotColor)
+                                            )
+                                        } else {
+                                            Canvas(modifier = Modifier.size(12.dp)) {
+                                                drawCircle(
+                                                    color = unreadRingColor,
+                                                    radius = size.minDimension * 0.44f,
+                                                    style = Stroke(
+                                                        width = 1.4.dp.toPx(),
+                                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 4f), 0f)
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = entry.displayTitle,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color = if (isRead) readTextColor else unreadTextColor,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Normal
+                                    )
                                 }
                             }
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = chapter.title,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                color = if (isRead) readTextColor else unreadTextColor,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Normal
-                            )
                         }
                     }
                 }
@@ -895,4 +951,89 @@ fun DualColorTocSheet(
             }
         )
     }
+}
+
+private sealed interface TocEntry {
+    val key: String
+    val volumeKey: String
+
+    data class VolumeHeader(
+        override val volumeKey: String,
+        val title: String,
+        val chapterCount: Int
+    ) : TocEntry {
+        override val key: String = "vol_$volumeKey"
+    }
+
+    data class ChapterRow(
+        override val volumeKey: String,
+        val chapter: ChapterEntity,
+        val displayTitle: String
+    ) : TocEntry {
+        override val key: String = "ch_${chapter.bookId}_${chapter.chapterIndex}"
+    }
+}
+
+private val BRACKET_VOL_REGEX = Regex("""^【([^】]{1,48})】\s*(.*)$""")
+private val NATURAL_VOL_REGEX = Regex("""^(第\s*[零一二三四五六七八九十百千万两〇0-9]+\s*[卷部集]|卷\s*[零一二三四五六七八九十百千万两〇0-9]+|Vol\.?\s*\d+)\s+(.+)$""", RegexOption.IGNORE_CASE)
+
+/**
+ * 将章节列表按分卷分组，自动识别 `【卷名】章名` 以及 `第一卷 章名` / `Vol.1 章名`：
+ * 若全书无分卷，直接平铺展示；若有分卷，则在每卷前插入清晰的星光分卷标题栏。
+ */
+private fun buildTocEntries(chapters: List<ChapterEntity>): List<TocEntry> {
+    if (chapters.isEmpty()) return emptyList()
+
+    val parsed = chapters.map { ch ->
+        val t = ch.title.trim()
+        val m1 = BRACKET_VOL_REGEX.matchEntire(t)
+        if (m1 != null) {
+            Triple(ch, m1.groupValues[1].trim(), m1.groupValues[2].trim().ifBlank { t })
+        } else {
+            val m2 = NATURAL_VOL_REGEX.matchEntire(t)
+            if (m2 != null) {
+                Triple(ch, m2.groupValues[1].trim(), m2.groupValues[2].trim().ifBlank { t })
+            } else {
+                Triple(ch, "", t)
+            }
+        }
+    }
+
+    val hasAnyVolume = parsed.any { it.second.isNotBlank() }
+    if (!hasAnyVolume) {
+        return parsed.map { (ch, _, display) ->
+            TocEntry.ChapterRow(volumeKey = "", chapter = ch, displayTitle = display)
+        }
+    }
+
+    val out = ArrayList<TocEntry>(parsed.size + 16)
+    var currentVol: String? = null
+    var groupIndex = 0
+    var groupStartIdx = 0
+
+    fun flushHeaderCount(headerIdx: Int, count: Int) {
+        val h = out.getOrNull(headerIdx) as? TocEntry.VolumeHeader ?: return
+        out[headerIdx] = h.copy(chapterCount = count)
+    }
+
+    var activeHeaderIdx = -1
+    var activeVolKey = ""
+    var activeCount = 0
+
+    for ((ch, vol, display) in parsed) {
+        val normalizedVol = vol.ifBlank { "正文" }
+        if (normalizedVol != currentVol) {
+            if (activeHeaderIdx >= 0) flushHeaderCount(activeHeaderIdx, activeCount)
+            currentVol = normalizedVol
+            groupIndex++
+            activeVolKey = "${groupIndex}_$normalizedVol"
+            activeHeaderIdx = out.size
+            activeCount = 0
+            out.add(TocEntry.VolumeHeader(volumeKey = activeVolKey, title = normalizedVol, chapterCount = 0))
+        }
+        out.add(TocEntry.ChapterRow(volumeKey = activeVolKey, chapter = ch, displayTitle = display))
+        activeCount++
+    }
+    if (activeHeaderIdx >= 0) flushHeaderCount(activeHeaderIdx, activeCount)
+    return out
 }
