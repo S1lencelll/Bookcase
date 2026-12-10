@@ -1,8 +1,11 @@
 package com.starreader.app.ui.reader
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,7 +68,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -511,6 +521,7 @@ fun SettingsSheet(
     onBrightnessChange: (Float) -> Unit,
     onKeepScreenOnChange: (Boolean) -> Unit,
     onFollowSystemDarkChange: (Boolean) -> Unit,
+    onPaperTextureChange: (Boolean) -> Unit = {},
     onVolumeKeyTurnChange: (Boolean) -> Unit,
     onFontPresetChange: (ReaderFontPreset) -> Unit,
     onPickCustomFont: () -> Unit,
@@ -551,58 +562,59 @@ fun SettingsSheet(
                 )
             }
 
-            // 快捷功能胶囊栏：Edge-TTS 听书 / AI 伴读 / 搜索 / 划线 / 书签
-            if (onStartTts != null || onAskAi != null || onOpenSearch != null) {
+            // 顶部单行 5 列等宽快捷功能图标栏（对齐紧凑，零孤立按钮）
+            val quickTools = buildList<Triple<ImageVector, String, () -> Unit>> {
+                if (onStartTts != null) add(Triple(Icons.Filled.Headphones, "听书", { onDismiss(); onStartTts() }))
+                if (onAskAi != null) add(Triple(Icons.Filled.AutoAwesome, "AI伴读", { onDismiss(); onAskAi() }))
+                if (onOpenSearch != null) add(Triple(Icons.Filled.Search, "全文搜索", { onDismiss(); onOpenSearch() }))
+                if (onHighlight != null) add(Triple(Icons.Filled.FormatQuote, "金句划线", { onDismiss(); onHighlight() }))
+                if (onOpenBookmarks != null) add(Triple(Icons.Filled.BookmarkBorder, "书签列表", { onDismiss(); onOpenBookmarks() }))
+            }
+            if (quickTools.isNotEmpty()) {
                 SettingsGroupCard {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        if (onStartTts != null) {
-                            FilterChip(
-                                selected = false,
-                                onClick = { onDismiss(); onStartTts() },
-                                leadingIcon = { Icon(Icons.Filled.Headphones, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                label = { Text("Edge-TTS 听书", fontSize = 12.sp) }
-                            )
-                        }
-                        if (onAskAi != null) {
-                            FilterChip(
-                                selected = false,
-                                onClick = { onDismiss(); onAskAi() },
-                                leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                label = { Text("AI 伴读", fontSize = 12.sp) }
-                            )
-                        }
-                        if (onOpenSearch != null) {
-                            FilterChip(
-                                selected = false,
-                                onClick = { onDismiss(); onOpenSearch() },
-                                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                label = { Text("全文搜索", fontSize = 12.sp) }
-                            )
-                        }
-                        if (onHighlight != null) {
-                            FilterChip(
-                                selected = false,
-                                onClick = { onDismiss(); onHighlight() },
-                                leadingIcon = { Icon(Icons.Filled.FormatQuote, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                label = { Text("金句划线", fontSize = 12.sp) }
-                            )
-                        }
-                        if (onOpenBookmarks != null) {
-                            FilterChip(
-                                selected = false,
-                                onClick = { onDismiss(); onOpenBookmarks() },
-                                leadingIcon = { Icon(Icons.Filled.BookmarkBorder, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                label = { Text("书签列表", fontSize = 12.sp) }
-                            )
+                        quickTools.forEach { (icon, label, action) ->
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(onClick = action)
+                                    .padding(vertical = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(RoundedCornerShape(13.dp))
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.11f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = label,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Spacer(Modifier.height(5.dp))
+                                Text(
+                                    text = label,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // 卡片 1：亮度与背景主题
+            // 卡片 1：屏幕亮度与 8 款护眼背景主题（2 行 × 4 列对称网格）
             SettingsGroupCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SectionLabel("屏幕亮度")
@@ -614,56 +626,70 @@ fun SettingsSheet(
                         )
                     }
                 }
-                Slider(
+                StarPaddedSlider(
                     value = brightnessSlider,
+                    valueRange = 0.02f..1f,
                     onValueChange = {
                         brightnessSlider = it
                         onBrightnessChange(it)
-                    },
-                    valueRange = 0.02f..1f
+                    }
                 )
                 Spacer(Modifier.height(10.dp))
                 SectionLabel("背景主题")
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    ReaderThemes.all.forEachIndexed { index, theme ->
-                        val selected = settings.themeIndex == index
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.clickable { onThemeChange(index) }
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ReaderThemes.all.chunked(4).forEachIndexed { rowIdx, rowThemes ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .then(
-                                        if (selected) Modifier.border(2.5.dp, StarGradient, CircleShape)
-                                        else Modifier.border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
-                                    )
-                                    .padding(3.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(theme.backgroundArgb)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (selected) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Check,
-                                        contentDescription = null,
-                                        tint = Color(theme.textArgb),
-                                        modifier = Modifier.size(16.dp)
+                            rowThemes.forEachIndexed { colIdx, theme ->
+                                val index = rowIdx * 4 + colIdx
+                                val selected = settings.themeIndex == index
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { onThemeChange(index) }
+                                        .padding(vertical = 2.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .then(
+                                                if (selected) Modifier.border(2.dp, StarGradient, CircleShape)
+                                                else Modifier.border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), CircleShape)
+                                            )
+                                            .padding(2.5.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(theme.backgroundArgb)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (selected) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Check,
+                                                contentDescription = null,
+                                                tint = if (theme.isDark) Color.White else Color(theme.textArgb),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(5.dp))
+                                    Text(
+                                        text = theme.label,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
-                            Spacer(Modifier.height(5.dp))
-                            Text(
-                                text = theme.label,
-                                fontSize = 11.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (selected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            repeat(4 - rowThemes.size) {
+                                Spacer(Modifier.weight(1f))
+                            }
                         }
                     }
                 }
@@ -728,33 +754,66 @@ fun SettingsSheet(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Slider(
+                StarPaddedSlider(
                     value = settings.paragraphSpacingDp.toFloat(),
-                    onValueChange = { onParagraphSpacingChange(it.roundToInt()) },
-                    valueRange = ReaderPreferences.MIN_PARA_SPACING.toFloat()..ReaderPreferences.MAX_PARA_SPACING.toFloat()
+                    valueRange = ReaderPreferences.MIN_PARA_SPACING.toFloat()..ReaderPreferences.MAX_PARA_SPACING.toFloat(),
+                    onValueChange = { onParagraphSpacingChange(it.roundToInt()) }
                 )
                 Text(
                     text = "左右页边距：${settings.horizontalPaddingDp} dp",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Slider(
+                StarPaddedSlider(
                     value = settings.horizontalPaddingDp.toFloat(),
-                    onValueChange = { onHorizontalPaddingChange(it.roundToInt()) },
-                    valueRange = ReaderPreferences.MIN_H_PADDING.toFloat()..ReaderPreferences.MAX_H_PADDING.toFloat()
+                    valueRange = ReaderPreferences.MIN_H_PADDING.toFloat()..ReaderPreferences.MAX_H_PADDING.toFloat(),
+                    onValueChange = { onHorizontalPaddingChange(it.roundToInt()) }
                 )
                 Spacer(Modifier.height(6.dp))
                 SectionLabel("阅读字体")
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ReaderFontPreset.entries.forEach { preset ->
-                        StarPill(
-                            selected = settings.customFontPath.isBlank() && settings.fontPreset == preset,
-                            label = preset.label,
-                            onClick = { onFontPresetChange(preset) }
-                        )
+                // 严格 3 列等宽网格（末行不足 3 项用 Spacer(weight=1f) 补位左对齐）
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ReaderFontPreset.entries.chunked(3).forEach { rowPresets ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowPresets.forEach { preset ->
+                                val selected = settings.customFontPath.isBlank() && settings.fontPreset == preset
+                                val pillShape = RoundedCornerShape(50)
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(pillShape)
+                                        .background(
+                                            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                                        )
+                                        .border(
+                                            width = if (selected) 1.2.dp else 0.6.dp,
+                                            color = if (selected) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.28f),
+                                            shape = pillShape
+                                        )
+                                        .clickable { onFontPresetChange(preset) }
+                                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = preset.label,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                            repeat(3 - rowPresets.size) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -773,6 +832,8 @@ fun SettingsSheet(
 
             // 卡片 4：交互与护眼开关
             SettingsGroupCard {
+                ToggleRow("仿真纸张微纹理", settings.paperTextureEnabled, onPaperTextureChange)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 ToggleRow("首行缩进两字", settings.firstLineIndent, onFirstLineIndentChange)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 ToggleRow("音量键翻页（听书时自动调音量）", settings.volumeKeyTurnPage, onVolumeKeyTurnChange)
@@ -919,4 +980,98 @@ private fun SectionLabel(text: String) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(bottom = 8.dp)
     )
+}
+
+/**
+ * 星光紫粉边界内边距滑块：
+ * - 高度 36dp 提供充裕手指拖拽热区；
+ * - 竖线游标中心严格限制在 `[thumbPadding, width - thumbPadding]` 之间，最值不贴死轨道边缘。
+ */
+@Composable
+private fun StarPaddedSlider(
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    var widthPx by remember { mutableFloatStateOf(1f) }
+    val trackBgColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+    val activeBrush = remember {
+        Brush.horizontalGradient(listOf(Color(0xFF8B6BFF), Color(0xFFFF7AB6)))
+    }
+
+    fun mapXToValue(x: Float, padPx: Float): Float {
+        val usable = (widthPx - padPx * 2f).coerceAtLeast(1f)
+        val f = ((x - padPx) / usable).coerceIn(0f, 1f)
+        return valueRange.start + f * span
+    }
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(36.dp)
+            .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
+            .pointerInput(valueRange) {
+                detectTapGestures { offset ->
+                    val padPx = 12.dp.toPx()
+                    onValueChange(mapXToValue(offset.x, padPx))
+                }
+            }
+            .pointerInput(valueRange) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        val padPx = 12.dp.toPx()
+                        onValueChange(mapXToValue(offset.x, padPx))
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val padPx = 12.dp.toPx()
+                        onValueChange(mapXToValue(change.position.x, padPx))
+                    }
+                )
+            }
+    ) {
+        val padPx = 12.dp.toPx()
+        val cy = size.height * 0.5f
+        val trackHeight = 6.dp.toPx()
+        val usableW = (size.width - padPx * 2f).coerceAtLeast(1f)
+        val thumbX = (padPx + usableW * fraction).coerceIn(padPx, size.width - padPx)
+
+        // 轨道底色
+        drawRoundRect(
+            color = trackBgColor,
+            topLeft = Offset(padPx, cy - trackHeight * 0.5f),
+            size = Size(usableW, trackHeight),
+            cornerRadius = CornerRadius(trackHeight * 0.5f, trackHeight * 0.5f)
+        )
+
+        // 星光紫粉激活轨道
+        val activeW = (thumbX - padPx).coerceAtLeast(0f)
+        if (activeW > 0.5f) {
+            drawRoundRect(
+                brush = activeBrush,
+                topLeft = Offset(padPx, cy - trackHeight * 0.5f),
+                size = Size(activeW, trackHeight),
+                cornerRadius = CornerRadius(trackHeight * 0.5f, trackHeight * 0.5f)
+            )
+        }
+
+        // 柔和竖线游标（带微光背衬，绝不贴死边缘）
+        val cursorW = 4.dp.toPx()
+        val cursorH = 20.dp.toPx()
+        drawRoundRect(
+            color = Color(0x33FF7AB6),
+            topLeft = Offset(thumbX - cursorW * 1.1f, cy - cursorH * 0.58f),
+            size = Size(cursorW * 2.2f, cursorH * 1.16f),
+            cornerRadius = CornerRadius(cursorW, cursorW)
+        )
+        drawRoundRect(
+            brush = activeBrush,
+            topLeft = Offset(thumbX - cursorW * 0.5f, cy - cursorH * 0.5f),
+            size = Size(cursorW, cursorH),
+            cornerRadius = CornerRadius(cursorW * 0.5f, cursorW * 0.5f)
+        )
+    }
 }

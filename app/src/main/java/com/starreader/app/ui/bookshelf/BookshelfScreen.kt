@@ -858,17 +858,31 @@ private fun DashboardCard(
                             modifier = Modifier.padding(bottom = 5.dp)
                         )
                         Spacer(Modifier.width(10.dp))
+                        val dailyGoalMinutes = 30
+                        val goalProgress = (todayMinutes.toFloat() / dailyGoalMinutes.toFloat()).coerceIn(0f, 1f)
                         Surface(
                             color = Color.White.copy(alpha = 0.14f),
                             shape = RoundedCornerShape(50),
                             modifier = Modifier.padding(bottom = 5.dp)
                         ) {
-                            Text(
-                                text = "今日阅读",
-                                fontSize = 10.sp,
-                                color = StarGold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    progress = { goalProgress },
+                                    modifier = Modifier.size(12.dp),
+                                    strokeWidth = 2.dp,
+                                    color = StarGold,
+                                    trackColor = Color.White.copy(alpha = 0.25f)
+                                )
+                                Text(
+                                    text = if (todayMinutes >= dailyGoalMinutes) "今日达标 ✓" else "今日阅读 · 目标${dailyGoalMinutes}分",
+                                    fontSize = 10.sp,
+                                    color = StarGold
+                                )
+                            }
                         }
                     }
                     Spacer(Modifier.height(6.dp))

@@ -9,12 +9,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.graphics.Picture
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.text.TextPaint
 import android.text.TextUtils
@@ -28,6 +30,8 @@ import androidx.compose.ui.graphics.toArgb
 data class PageRenderStyle(
     val themeBgColor: Int,
     val themeTextColor: Int,
+    val secondaryTextColor: Int,
+    val paperTextureEnabled: Boolean = true,
     val textSizePx: Float,
     val typeface: Typeface,
     val paddingLeftPx: Float,
@@ -165,6 +169,11 @@ class PageBitmapPool {
     private val highlightBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val highlightUnderlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val texturePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        alpha = 10 // 极低透明度 8..12，呈现细腻纸张颗粒又不干扰文字清晰度
+        shader = sharedPaperGrainShader
+    }
     private val drawRect = RectF()
 
     private fun drawImage(canvas: Canvas, image: PageImage) {
@@ -195,13 +204,18 @@ class PageBitmapPool {
         val opaqueBg = style.themeBgColor or (0xFF shl 24)
         canvas.drawColor(opaqueBg)
 
+        // 可选仿真纸张微纹理（仅在后台绘页时平铺叠加一次，翻页过程零额外开销）
+        if (style.paperTextureEnabled) {
+            canvas.drawRect(0f, 0f, canvas.width.toFloat(), canvas.height.toFloat(), texturePaint)
+        }
+
         val contentWidth = (canvas.width - style.paddingLeftPx - style.paddingRightPx).coerceAtLeast(1f)
 
-        // 1. 顶部极淡灰居中章节名
+        // 1. 顶部居中章节名（使用主题校准后的 secondaryTextColor）
         headerPaint.apply {
             textSize = style.headerTextSizePx
             typeface = Typeface.DEFAULT
-            color = withAlpha(style.themeTextColor, 0.38f)
+            color = style.secondaryTextColor
             textAlign = Paint.Align.CENTER
         }
         if (chapterTitle.isNotBlank()) {
@@ -312,11 +326,11 @@ class PageBitmapPool {
             }
         }
 
-        // 3. 底部居中 `当前页 / 总页数`
+        // 3. 底部居中 `当前页 / 总页数`（使用主题校准后的 secondaryTextColor）
         footerPaint.apply {
             textSize = style.footerTextSizePx
             typeface = Typeface.DEFAULT
-            color = withAlpha(style.themeTextColor, 0.42f)
+            color = style.secondaryTextColor
             textAlign = Paint.Align.CENTER
         }
         val pageLabel = "${page.pageIndex + 1} / ${page.totalPages.coerceAtLeast(1)}"
@@ -335,5 +349,22 @@ class PageBitmapPool {
         curr = null
         next = null
         slots = emptyList()
+    }
+
+    companion object {
+        /** 预生成的 128x128 细腻无接缝纸张纤维微纹理（全局复用，零额外 GC） */
+        private val sharedPaperGrainShader: BitmapShader by lazy {
+            val size = 128
+            val pixels = IntArray(size * size)
+            var seed = 0x5EED42A1
+            for (i in pixels.indices) {
+                seed = seed * 1664525 + 1013904223
+                val v = (seed ushr 24) and 0xFF
+                val shade = 96 + (v * 128 / 255)
+                pixels[i] = Color.argb(255, shade, shade, (shade - 6).coerceAtLeast(0))
+            }
+            val tile = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+            BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+        }
     }
 }

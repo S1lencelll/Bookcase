@@ -53,6 +53,24 @@ class BookshelfViewModel(private val repository: LibraryRepository) : ViewModel(
     val uiState: StateFlow<BookshelfUiState> = uiStateInternal.asStateFlow()
 
     private val allBooks: StateFlow<List<BookEntity>> = repository.books
+        .map { list ->
+            list.map { book ->
+                val needsClean = book.author.isBlank() ||
+                    book.title.contains("作者") ||
+                    book.title.contains("全本") ||
+                    book.title.contains("精校") ||
+                    book.title.endsWith(")") ||
+                    book.title.endsWith("）")
+                if (!needsClean) book
+                else {
+                    val norm = com.starreader.app.data.repo.BookTitleNormalizer.normalize(book.title)
+                    book.copy(
+                        title = norm.title.ifBlank { book.title },
+                        author = book.author.ifBlank { norm.author }
+                    )
+                }
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val books: StateFlow<List<BookEntity>> = allBooks

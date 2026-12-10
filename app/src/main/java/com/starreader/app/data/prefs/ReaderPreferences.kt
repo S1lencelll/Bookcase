@@ -40,21 +40,28 @@ enum class ReaderFontPreset(val label: String) {
     MONO("等宽字距")
 }
 
-/** 阅读器护眼色系 */
+/** 阅读器护眼色系（含背景色、正文色与页眉页脚次要文字色） */
 data class ReaderTheme(
     val label: String,
     val backgroundArgb: Long,
     val textArgb: Long,
+    val secondaryTextArgb: Long,
     val isDark: Boolean
 )
 
 object ReaderThemes {
+    const val DEFAULT_LIGHT_INDEX = 0
+    const val DEFAULT_DARK_INDEX = 6
+
     val all: List<ReaderTheme> = listOf(
-        ReaderTheme("纸白", 0xFFFAF9F6, 0xFF2C2C2C, false),
-        ReaderTheme("羊皮纸", 0xFFF4ECD8, 0xFF3B3126, false),
-        ReaderTheme("豆沙绿", 0xFFCCE8CF, 0xFF233325, false),
-        ReaderTheme("深邃夜", 0xFF18181A, 0xFFA6A6AE, true),
-        ReaderTheme("纯黑", 0xFF000000, 0xFF9898A0, true)
+        ReaderTheme("纸白", 0xFFFFFFFF, 0xFF1E1E22, 0xFF8E8E93, false),
+        ReaderTheme("墨水屏灰", 0xFFEAECEF, 0xFF1F2328, 0xFF7A828E, false),
+        ReaderTheme("羊皮纸", 0xFFF5EEDB, 0xFF332B1E, 0xFF8C7E6A, false),
+        ReaderTheme("复古牛皮", 0xFFE6D7BE, 0xFF36291A, 0xFF85735C, false),
+        ReaderTheme("豆沙绿", 0xFFCCE8CF, 0xFF1D3322, 0xFF6A8A71, false),
+        ReaderTheme("星光浅紫", 0xFFF3EFFB, 0xFF251F33, 0xFF857BA0, false),
+        ReaderTheme("深邃星夜", 0xFF161929, 0xFFD6DCF0, 0xFF7E86A6, true),
+        ReaderTheme("OLED纯黑", 0xFF000000, 0xFFC8C8CC, 0xFF66666C, true)
     )
 
     fun of(index: Int): ReaderTheme = all.getOrElse(index) { all.first() }
@@ -76,8 +83,14 @@ data class ReaderSettings(
     val brightness: Float = -1f,
     /** 阅读时保持屏幕常亮 */
     val keepScreenOn: Boolean = false,
-    /** 跟随系统深色模式自动切换夜间主题 */
+    /** 跟随系统深色模式自动切换日夜主题 */
     val followSystemDark: Boolean = false,
+    /** 仿真纸张微纹理（默认开启，仅后台渲染位图时绘制一次，零翻页开销） */
+    val paperTextureEnabled: Boolean = true,
+    /** 上次选用的深色主题索引（跟随系统深色时自动启用，默认深邃星夜） */
+    val lastDarkThemeIndex: Int = ReaderThemes.DEFAULT_DARK_INDEX,
+    /** 上次选用的亮色主题索引（跟随系统日间时自动恢复，默认纸白） */
+    val lastLightThemeIndex: Int = ReaderThemes.DEFAULT_LIGHT_INDEX,
     /** 音量键翻页（听书播放时自动让给系统音量） */
     val volumeKeyTurnPage: Boolean = true,
     /** 内置精选字体预设 */
@@ -88,10 +101,13 @@ data class ReaderSettings(
     val theme: ReaderTheme get() = ReaderThemes.of(themeIndex)
 
     fun effectiveTheme(systemDark: Boolean): ReaderTheme {
-        return if (followSystemDark && systemDark && !theme.isDark) {
-            ReaderThemes.of(3)
+        if (!followSystemDark) return theme
+        return if (systemDark) {
+            val candidate = ReaderThemes.of(lastDarkThemeIndex)
+            if (candidate.isDark) candidate else ReaderThemes.of(ReaderThemes.DEFAULT_DARK_INDEX)
         } else {
-            theme
+            val candidate = ReaderThemes.of(lastLightThemeIndex)
+            if (!candidate.isDark) candidate else ReaderThemes.of(ReaderThemes.DEFAULT_LIGHT_INDEX)
         }
     }
 }
@@ -127,6 +143,11 @@ class ReaderPreferences(context: Context) {
             brightness = prefs[KEY_BRIGHTNESS] ?: -1f,
             keepScreenOn = prefs[KEY_KEEP_SCREEN_ON] ?: false,
             followSystemDark = prefs[KEY_FOLLOW_SYSTEM_DARK] ?: false,
+            paperTextureEnabled = prefs[KEY_PAPER_TEXTURE] ?: true,
+            lastDarkThemeIndex = (prefs[KEY_LAST_DARK_THEME] ?: ReaderThemes.DEFAULT_DARK_INDEX)
+                .coerceIn(0, ReaderThemes.all.lastIndex),
+            lastLightThemeIndex = (prefs[KEY_LAST_LIGHT_THEME] ?: ReaderThemes.DEFAULT_LIGHT_INDEX)
+                .coerceIn(0, ReaderThemes.all.lastIndex),
             volumeKeyTurnPage = prefs[KEY_VOLUME_KEY_TURN] ?: true,
             fontPreset = ReaderFontPreset.entries.getOrElse(prefs[KEY_FONT_PRESET] ?: 0) { ReaderFontPreset.DEFAULT },
             customFontPath = prefs[KEY_CUSTOM_FONT_PATH] ?: ""
@@ -142,7 +163,20 @@ class ReaderPreferences(context: Context) {
     }
 
     suspend fun setTheme(index: Int) {
-        store.edit { it[KEY_THEME] = index.coerceIn(0, ReaderThemes.all.size - 1) }
+        val safeIdx = index.coerceIn(0, ReaderThemes.all.size - 1)
+        val picked = ReaderThemes.of(safeIdx)
+        store.edit {
+            it[KEY_THEME] = safeIdx
+            if (picked.isDark) {
+                it[KEY_LAST_DARK_THEME] = safeIdx
+            } else {
+                it[KEY_LAST_LIGHT_THEME] = safeIdx
+            }
+        }
+    }
+
+    suspend fun setPaperTextureEnabled(enabled: Boolean) {
+        store.edit { it[KEY_PAPER_TEXTURE] = enabled }
     }
 
     suspend fun setPageMode(mode: PageMode) {
@@ -235,6 +269,9 @@ class ReaderPreferences(context: Context) {
         private val KEY_BRIGHTNESS = floatPreferencesKey("brightness")
         private val KEY_KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
         private val KEY_FOLLOW_SYSTEM_DARK = booleanPreferencesKey("follow_system_dark")
+        private val KEY_PAPER_TEXTURE = booleanPreferencesKey("paper_texture_enabled")
+        private val KEY_LAST_DARK_THEME = intPreferencesKey("last_dark_theme_index")
+        private val KEY_LAST_LIGHT_THEME = intPreferencesKey("last_light_theme_index")
         private val KEY_VOLUME_KEY_TURN = booleanPreferencesKey("volume_key_turn")
         private val KEY_FONT_PRESET = intPreferencesKey("font_preset")
         private val KEY_CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")

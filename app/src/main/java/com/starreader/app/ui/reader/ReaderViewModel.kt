@@ -169,10 +169,13 @@ class ReaderViewModel(
         }
     }
 
+    private var chapterLoad: kotlinx.coroutines.Job? = null
+
     fun openChapter(index: Int, charOffset: Int = 0) {
         val total = chapters.value.size
         val safeIndex = if (total > 0) index.coerceIn(0, total - 1) else index.coerceAtLeast(0)
-        viewModelScope.launch {
+        chapterLoad?.cancel()
+        chapterLoad = viewModelScope.launch {
             _uiState.value = _uiState.value.copy(loading = true, error = null)
             val chapter = repository.getChapter(bookId, safeIndex)
             if (chapter == null) {
@@ -948,6 +951,10 @@ class ReaderViewModel(
 
     fun setFollowSystemDark(enabled: Boolean) {
         viewModelScope.launch { preferences.setFollowSystemDark(enabled) }
+    }
+
+    fun setPaperTextureEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferences.setPaperTextureEnabled(enabled) }
     }
 
     fun setVolumeKeyTurnPage(enabled: Boolean) {
