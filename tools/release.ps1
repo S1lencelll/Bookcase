@@ -210,6 +210,7 @@ if (-not $gradleCmd) {
 $taskName = 'assemble' + $BuildType.Substring(0, 1).ToUpper() + $BuildType.Substring(1)
 
 Write-Host ""
+Write-Host "[STAGE:2] 正在编译签名 APK ($BuildType)..." -ForegroundColor Cyan
 Write-Host "开始构建 ($BuildType) · $gradleCmd" -ForegroundColor Cyan
 Write-Host "JAVA_HOME: $env:JAVA_HOME" -ForegroundColor DarkGray
 Push-Location $ProjectRoot
@@ -223,6 +224,7 @@ try {
 }
 
 $apkDir = Join-Path $ProjectRoot "app\build\outputs\apk\$BuildType"
+Write-Host "[STAGE:3] 正在校验 SHA-256 并归档到本地 releases\..." -ForegroundColor Cyan
 $expectedSuffix = if ($BuildType -eq 'release') { '' } else { "-$BuildType" }
 $apkCandidates = @(
     (Join-Path $apkDir "StarReader-v$Version$expectedSuffix.apk"),
@@ -346,6 +348,7 @@ switch ($Upload) {
 
     'github' {
         Write-Host ""
+        Write-Host "[STAGE:4] 正在发布到 GitHub Release ($Repo · v$Version)..." -ForegroundColor Cyan
         Write-Host "正在发布到 GitHub Release ($Repo · v$Version)..." -ForegroundColor Cyan
 
         if (-not [string]::IsNullOrWhiteSpace($effectiveToken)) {
@@ -477,7 +480,9 @@ switch ($Upload) {
             Write-Host "GitHub Release 发布成功！" -ForegroundColor Green
             Write-Host "发布页面：$($releaseObj.html_url)" -ForegroundColor Cyan
             Write-Host "APK 地址：$apkUrl" -ForegroundColor DarkGray
-            Write-Host "App 用户打开「我的 → 检查更新」即可自动收到 v$Version！" -ForegroundColor Green
+            Write-Host "[APK_URL:$apkUrl]"
+            Write-Host "[RELEASE_URL:$($releaseObj.html_url)]"
+            Write-Host "App 用户打开「我的 → 检查更新」或冷启动进入 App 即可自动收到 v$Version！" -ForegroundColor Green
         } else {
             # 备用：若用户装了 gh CLI 且未填 Token
             Push-Location $ProjectRoot
