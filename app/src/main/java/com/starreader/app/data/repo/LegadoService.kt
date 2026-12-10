@@ -4,6 +4,10 @@ import android.content.Context
 import android.net.Uri
 import com.starreader.app.data.local.LegadoSourceEntity
 import com.starreader.app.net.WebPageFetcher
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -51,11 +55,39 @@ class LegadoService(
 
     /** 首次进入发现页且无任何书源时，自动注入内置可用书源；也可在书源管理手动一键恢复 */
     suspend fun ensureBuiltInSources(force: Boolean = false): ImportResult = withContext(Dispatchers.IO) {
-        if (!force) {
-            val existing = runCatching { repository.getEnabledLegadoSources() }.getOrDefault(emptyList())
-            if (existing.isNotEmpty()) return@withContext ImportResult(0, 0, 0)
+        if (force) return@withContext importFromJson(BuiltInLegadoSources.JSON)
+        val existing = repository.observeLegadoSources().first()
+        if (existing.isEmpty()) return@withContext importFromJson(BuiltInLegadoSources.JSON)
+        val defaults = parseSourceJson(BuiltInLegadoSources.JSON)
+        val defaultsMap = defaults.associateBy { it.bookSourceUrl }
+        val existingUrls = existing.map { it.bookSourceUrl }.toSet()
+
+        // 如果用户已有旧版内置精选书源，自动补齐新扩展的内置书源
+        val hasAnyBuiltIn = existing.any { it.bookSourceGroup == "内置精选" }
+        val newlyAdded = if (hasAnyBuiltIn) {
+            defaults.filter { it.bookSourceUrl !in existingUrls }
+        } else {
+            emptyList()
         }
-        importFromJson(BuiltInLegadoSources.JSON)
+        if (newlyAdded.isNotEmpty()) {
+            repository.upsertLegadoSources(newlyAdded)
+        }
+
+        val upgrades = existing.mapNotNull { saved ->
+            val builtin = defaultsMap[saved.bookSourceUrl] ?: return@mapNotNull null
+            val (previousUrl, previousRule) = BuiltInLegadoSources.previousExplore[saved.bookSourceUrl] ?: return@mapNotNull null
+            if (saved.exploreUrl != previousUrl) return@mapNotNull null
+            val raw = runCatching { JSONObject(saved.rawJson) }.getOrNull() ?: return@mapNotNull null
+            val rule = raw.optJSONObject("ruleExplore") ?: return@mapNotNull null
+            val original = JSONObject(previousRule)
+            if (rule.length() != original.length() ||
+                original.keys().asSequence().any { rule.optString(it) != original.getString(it) }) return@mapNotNull null
+            raw.put("exploreUrl", builtin.exploreUrl)
+            raw.put("ruleExplore", JSONObject(builtin.rawJson).getJSONObject("ruleExplore"))
+            saved.copy(exploreUrl = builtin.exploreUrl, rawJson = raw.toString())
+        }
+        if (upgrades.isNotEmpty()) repository.upsertLegadoSources(upgrades)
+        ImportResult(newlyAdded.size, upgrades.size, 0)
     }
 
     suspend fun importFromJson(raw: String): ImportResult = withContext(Dispatchers.IO) {
@@ -241,30 +273,79 @@ class LegadoService(
             }
 
             val doc = Jsoup.parse(html, resolved)
-            val fromRule = if (rule != null) {
-                val elements = LegadoRuleEngine.evaluateElements(rule.optString("chapterList"), doc, resolved)
-                elements.mapNotNull { element ->
+            var activeDoc = doc
+            var activeUrl = resolved
+            var activeHtml = html
+
+            fun parseChaptersFrom(targetDoc: org.jsoup.nodes.Document, baseUrl: String): List<SourceChapter> {
+                if (rule == null) return emptyList()
+                val elements = LegadoRuleEngine.evaluateElements(rule.optString("chapterList"), targetDoc, baseUrl)
+                return elements.mapNotNull { element ->
                     val title = LegadoRuleEngine.evaluateStringFrom(
                         rule.optString("chapterName"),
                         element,
-                        resolved
+                        baseUrl
                     ).trim()
                     val rawUrl = LegadoRuleEngine.evaluateStringFrom(
                         rule.optString("chapterUrl"),
                         element,
-                        resolved
+                        baseUrl
                     ).ifBlank { element.absUrl("href").ifBlank { element.attr("href") } }
-                    val url = LegadoRuleEngine.resolveUrl(resolved, rawUrl)
+                    val url = LegadoRuleEngine.resolveUrl(baseUrl, rawUrl)
                     if (title.isBlank() || url.isBlank()) null else SourceChapter(title, url)
                 }
-            } else {
-                emptyList()
             }
 
-            if (fromRule.isNotEmpty()) return@withContext fromRule
+            var fromRule = parseChaptersFrom(activeDoc, activeUrl)
+
+            // 如果传入的是书籍详情页而非目录页，自动读取 ruleBookInfo.tocUrl 跳转到真实目录页再解析
+            if (fromRule.isEmpty()) {
+                val infoRule = runCatching { JSONObject(source.ruleBookInfoJson) }.getOrNull()
+                val tocRuleStr = infoRule?.optString("tocUrl").orEmpty()
+                if (tocRuleStr.isNotBlank()) {
+                    val subTocRaw = LegadoRuleEngine.evaluateString(tocRuleStr, activeDoc, activeUrl)
+                    val subTocUrl = LegadoRuleEngine.resolveUrl(activeUrl, subTocRaw)
+                    if (subTocUrl.isNotBlank() && subTocUrl != activeUrl) {
+                        val subHtml = fetchPage(source, subTocUrl)
+                        if (!subHtml.isNullOrBlank()) {
+                            activeUrl = subTocUrl
+                            activeHtml = subHtml
+                            activeDoc = Jsoup.parse(subHtml, subTocUrl)
+                            fromRule = parseChaptersFrom(activeDoc, activeUrl)
+                        }
+                    }
+                }
+            }
+
+            if (fromRule.isNotEmpty()) {
+                // 支持目录分页（ruleToc.nextTocUrl），例如 mulu1.html -> mulu2.html
+                val nextTocRule = rule?.optString("nextTocUrl").orEmpty()
+                if (nextTocRule.isNotBlank()) {
+                    val allChapters = LinkedHashMap<String, SourceChapter>()
+                    fromRule.forEach { allChapters[it.url] = it }
+                    val visited = HashSet<String>().apply { add(activeUrl) }
+                    var curDoc = activeDoc
+                    var curUrl = activeUrl
+                    var pageCount = 1
+                    while (pageCount < 40) {
+                        val nextRaw = LegadoRuleEngine.evaluateString(nextTocRule, curDoc, curUrl)
+                        val nextUrl = LegadoRuleEngine.resolveUrl(curUrl, nextRaw)
+                        if (nextUrl.isBlank() || !visited.add(nextUrl)) break
+                        val nextHtml = fetchPage(source, nextUrl) ?: break
+                        curUrl = nextUrl
+                        curDoc = Jsoup.parse(nextHtml, nextUrl)
+                        val more = parseChaptersFrom(curDoc, curUrl)
+                        if (more.isEmpty()) break
+                        more.forEach { allChapters[it.url] = it }
+                        pageCount++
+                    }
+                    return@withContext allChapters.values.toList()
+                }
+                return@withContext fromRule
+            }
 
             // 规则未命中时自动回退到智能目录启发式解析
-            WebNovelParser.parseToc(html, resolved, null).entries.map { SourceChapter(it.title, it.url) }
+            WebNovelParser.parseToc(activeHtml, activeUrl, null).entries.map { SourceChapter(it.title, it.url) }
         }
 
     suspend fun loadContent(
@@ -287,7 +368,8 @@ class LegadoService(
             } else {
                 val doc = Jsoup.parse(html, currentUrl)
                 val byRule = LegadoRuleEngine.evaluateString(rule?.optString("content"), doc, currentUrl)
-                byRule.ifBlank { WebNovelParser.parseContent(html, currentUrl, null) }
+                val rawBody = byRule.ifBlank { WebNovelParser.parseContent(html, currentUrl, null) }
+                decodeBase64ScriptContentIfNeeded(rawBody, doc, rule?.optString("content"))
             }
 
             if (text.isNotBlank()) {
@@ -321,7 +403,7 @@ class LegadoService(
 
     // ---------------- 发现 / 分类书单 ----------------
 
-    data class ExploreEntry(val title: String, val url: String)
+    data class ExploreEntry(val title: String, val url: String, val additionalUrls: List<String> = emptyList())
 
     fun parseExploreEntries(raw: String): List<ExploreEntry> {
         val text = raw.trim()
@@ -334,12 +416,16 @@ class LegadoService(
                     val item = array.optJSONObject(index) ?: return@mapNotNull null
                     val url = item.optString("url", "").trim()
                     if (url.isBlank()) null
-                    else ExploreEntry(item.optString("title", "分类").trim().ifBlank { "分类" }, url)
+                    else {
+                        val more = item.optJSONArray("additionalUrls")
+                        val urls = (0 until (more?.length() ?: 0)).map { more!!.getString(it) }
+                        ExploreEntry(item.optString("title", "分类").trim().ifBlank { "分类" }, url, urls)
+                    }
                 }
             }.getOrDefault(emptyList())
         }
 
-        return text.lineSequence()
+        return text.splitToSequence(Regex("""\r?\n|&&(?=[^&\n:]{1,50}::)"""))
             .map { it.trim() }
             .filter { it.isNotBlank() && !it.startsWith("@js:") && !it.startsWith("<js>") }
             .map { line ->
@@ -355,32 +441,41 @@ class LegadoService(
 
     suspend fun loadExplore(
         source: LegadoSourceEntity,
-        entryIndex: Int = 0
+        entryIndex: Int = 0,
+        page: Int = 1
     ): List<SourceBook> = withContext(Dispatchers.IO) {
         val entries = parseExploreEntries(source.exploreUrl)
         if (entries.isEmpty()) return@withContext emptyList()
         val entry = entries.getOrElse(entryIndex) { entries.first() }
 
-        val (urlTemplate, options) = splitUrlOptions(entry.url)
+        (listOf(entry.url) + entry.additionalUrls).chunked(2).flatMap { pair ->
+            coroutineScope { pair.map { async { loadExploreUrl(source, entry.title, it, page) } }.awaitAll().flatten() }
+        }
+    }
+
+    private suspend fun loadExploreUrl(source: LegadoSourceEntity, title: String, rawUrl: String, page: Int): List<SourceBook> {
+        val (urlTemplate, options) = splitUrlOptions(rawUrl)
         val cleanUrl = LegadoRuleEngine.resolveUrl(
             source.bookSourceUrl,
             urlTemplate
-                .replace("{{page}}", "1")
+                .replace("{{page}}", page.toString())
                 .replace("{{key}}", "")
         )
         if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) {
-            return@withContext emptyList()
+            return emptyList()
         }
 
         val headers = parseHeaders(source.header) + options.headers + mapOf("Referer" to source.bookSourceUrl)
-        val body = options.body?.replace("{{page}}", "1")?.replace("{{key}}", "")
+        val body = options.body?.replace("{{page}}", page.toString())?.replace("{{key}}", "")
         val html = fetcher.fetchRaw(
             url = cleanUrl,
             method = options.method,
             body = body,
             headers = headers,
             forceEncoding = options.charset
-        ).getOrElse { return@withContext emptyList() }
+        ).getOrThrow()
+
+        if (html.contains("<title>加载中", ignoreCase = true)) error("书源暂时无法提供书单")
 
         // 优先使用书源 rawJson 里的 ruleExplore，缺失时再回退 ruleSearch
         val exploreRule = runCatching { JSONObject(source.rawJson).optJSONObject("ruleExplore") }.getOrNull()
@@ -388,10 +483,10 @@ class LegadoService(
         val rule = if (exploreRule != null && exploreRule.optString("bookList").isNotBlank()) {
             exploreRule
         } else {
-            searchRule ?: return@withContext emptyList()
+            searchRule ?: return emptyList()
         }
 
-        parseBookList(html, cleanUrl, rule, source, fallbackKind = entry.title)
+        return parseBookList(html, cleanUrl, rule, source, fallbackKind = title)
     }
 
     // ---------------- 通用列表解析（兼容 HTML + JSON） ----------------
@@ -503,5 +598,40 @@ class LegadoService(
         val headers = parseHeaders(source.header) + mapOf("Referer" to source.bookSourceUrl)
         return fetcher.fetchRaw(url, headers = headers).getOrNull()
             ?: fetcher.fetch(url, referer = source.bookSourceUrl).getOrNull()
+    }
+
+    /**
+     * 解码常见笔趣阁站点的 `document.writeln(xxx.yy('BASE64'))` 正文防爬脚本。
+     * 若正文不是脚本编码形态，原样返回。
+     */
+    private fun decodeBase64ScriptContentIfNeeded(
+        extractedText: String,
+        doc: org.jsoup.nodes.Document,
+        contentRule: String?
+    ): String {
+        val looksEncoded = extractedText.contains("document.writeln(") || extractedText.length < 40
+        if (!looksEncoded) return extractedText
+
+        val containerHtml = runCatching {
+            val selector = contentRule?.substringBefore('@')?.substringBefore("||")?.trim().orEmpty()
+            if (selector.isNotBlank()) doc.selectFirst(selector)?.html() else null
+        }.getOrNull() ?: doc.selectFirst("#content, #chaptercontent")?.html() ?: return extractedText
+
+        val matches = BASE64_WRITELN_REGEX.findAll(containerHtml).toList()
+        if (matches.isEmpty()) return extractedText
+
+        val decodedLines = matches.mapNotNull { m ->
+            val b64 = m.groupValues[1]
+            runCatching {
+                val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                val fragment = String(bytes, Charsets.UTF_8)
+                Jsoup.parse(fragment).text().trim()
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+        }
+        return if (decodedLines.isNotEmpty()) decodedLines.joinToString("\n\n") else extractedText
+    }
+
+    companion object {
+        private val BASE64_WRITELN_REGEX = Regex("""document\.writeln\([^'"]*['"]([A-Za-z0-9+/=]{12,})['"]\s*\)""")
     }
 }

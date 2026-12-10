@@ -6,6 +6,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.starreader.app.StarReaderApp
 import com.starreader.app.data.local.LegadoSourceEntity
+import com.starreader.app.data.repo.LegadoService
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import com.starreader.app.data.repo.SourceBook
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -22,6 +25,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+
+data class ExploreState(
+    val source: LegadoSourceEntity? = null,
+    val categories: List<LegadoService.ExploreEntry> = emptyList(),
+    val category: Int = 0,
+    val page: Int = 0,
+    val books: List<SourceBook> = emptyList(),
+    val loading: Boolean = false,
+    val failed: Boolean = false,
+    val hasMore: Boolean = true
+)
 
 class DiscoverViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -101,25 +115,47 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
     /** 带 exploreUrl 的书源，用于发现页横向切换 */
     val exploreSources: StateFlow<List<LegadoSourceEntity>> = sources
-        .map { list -> list.filter { it.exploreUrl.isNotBlank() } }
+        .map { list -> list.filter { it.enabled && it.exploreUrl.isNotBlank() } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private val _activeExploreSource = MutableStateFlow<LegadoSourceEntity?>(null)
-    val activeExploreSource: StateFlow<LegadoSourceEntity?> = _activeExploreSource.asStateFlow()
+    private val _explore = MutableStateFlow(ExploreState())
+    val explore = _explore.asStateFlow()
+    private var exploreJob: Job? = null
+    private var pendingBooks = emptyList<SourceBook>()
 
-    private val _exploreBooks = MutableStateFlow<List<SourceBook>>(emptyList())
-    val exploreBooks: StateFlow<List<SourceBook>> = _exploreBooks.asStateFlow()
+    fun selectExplore(source: LegadoSourceEntity?, category: Int = 0) {
+        if (_explore.value.source == source && _explore.value.category == category) return
+        exploreJob?.cancel()
+        pendingBooks = emptyList()
+        val categories = legado.parseExploreEntries(source?.exploreUrl.orEmpty())
+        _explore.value = ExploreState(source, categories, category, hasMore = category in categories.indices)
+        loadMore()
+    }
 
-    private val _exploreLoading = MutableStateFlow(false)
-    val exploreLoading: StateFlow<Boolean> = _exploreLoading.asStateFlow()
-
-    fun loadExplore(source: LegadoSourceEntity) {
-        _activeExploreSource.value = source
-        _exploreLoading.value = true
-        viewModelScope.launch {
-            val list = runCatching { legado.loadExplore(source) }.getOrDefault(emptyList())
-            _exploreBooks.value = list
-            _exploreLoading.value = false
+    fun loadMore() {
+        val state = _explore.value
+        val source = state.source ?: return
+        if (state.loading || !state.hasMore) return
+        val remotePaging = "{{page}}" in state.categories[state.category].url
+        _explore.value = state.copy(loading = true, failed = false)
+        exploreJob = viewModelScope.launch {
+            try {
+                var page = state.page
+                if (pendingBooks.isEmpty()) {
+                    val fetched = legado.loadExplore(source, state.category, page + 1)
+                    val known = state.books.mapTo(HashSet()) { it.bookUrl }
+                    pendingBooks = fetched.filter { known.add(it.bookUrl) }
+                    page++
+                }
+                val batch = pendingBooks.take(24)
+                pendingBooks = pendingBooks.drop(batch.size)
+                _explore.value = state.copy(page = page, books = state.books + batch, failed = false,
+                    hasMore = pendingBooks.isNotEmpty() || (remotePaging && batch.isNotEmpty()))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _explore.value = state.copy(failed = true)
+            }
         }
     }
 
@@ -280,14 +316,23 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                 onDone("找不到该书源，可能已删除")
                 return@launch
             }
-            val chapters = withContext(Dispatchers.IO) {
-                runCatching { legado.loadToc(source, book.bookUrl) }.getOrDefault(emptyList())
+            val (enrichedBook, chapters) = withContext(Dispatchers.IO) {
+                val info = runCatching { legado.loadBookInfo(source, book.bookUrl) }.getOrNull()
+                val tocUrl = info?.bookUrl?.takeIf { it.isNotBlank() } ?: book.bookUrl
+                val mergedBook = book.copy(
+                    bookUrl = tocUrl,
+                    author = book.author.ifBlank { info?.author.orEmpty() },
+                    coverUrl = book.coverUrl ?: info?.coverUrl,
+                    intro = book.intro ?: info?.intro
+                )
+                val list = runCatching { legado.loadToc(source, tocUrl) }.getOrDefault(emptyList())
+                mergedBook to list
             }
             if (chapters.isEmpty()) {
                 onDone("目录解析失败，书源规则可能不兼容")
                 return@launch
             }
-            val result = runCatching { repository.importLegadoBook(source, book, chapters) }
+            val result = runCatching { repository.importLegadoBook(source, enrichedBook, chapters) }
             result.onSuccess { onDone("已加入书架（${chapters.size} 章）") }
                 .onFailure { onDone("加入失败：${it.message}") }
         }
