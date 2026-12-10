@@ -3,7 +3,6 @@ package com.starreader.app.data.repo
 import android.content.Context
 import android.net.Uri
 import com.starreader.app.data.local.LegadoSourceEntity
-import com.starreader.app.net.SourceCookieManager
 import com.starreader.app.net.WebPageFetcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.async
@@ -26,7 +25,8 @@ data class SourceBook(
     val kind: String?,
     val latestChapter: String?,
     val sourceUrl: String,
-    val sourceName: String
+    val sourceName: String,
+    val alternativeCoverUrls: List<String> = emptyList()
 )
 
 data class SourceChapter(
@@ -37,7 +37,9 @@ data class SourceChapter(
 /** 发现分类加载结果（区分成功、需网页登录、网络/规则异常） */
 sealed class ExploreLoadResult {
     data class Success(val books: List<SourceBook>) : ExploreLoadResult()
+    data class EmptyParsed(val debugInfo: String) : ExploreLoadResult()
     data class NeedLogin(
+        val debugInfo: String,
         val source: LegadoSourceEntity,
         val reason: String = "该书源需要登录后才能获取书单/搜索"
     ) : ExploreLoadResult()
@@ -101,6 +103,19 @@ class LegadoService(
                 changed = true
             }
 
+            if (saved.bookSourceUrl == "https://www.wenku8.cc" && saved.bookSourceGroup == "内置精选") {
+                val raw = JSONObject(saved.rawJson)
+                val oldRule = raw.optJSONObject("ruleExplore")
+                if (oldRule?.optString("bookList") == "div[style*=width:373px]||table.grid tr!0" &&
+                    oldRule.optString("name") == "b a@text||td.0 a@text" &&
+                    oldRule.optString("bookUrl") == "b a@href||td.0 a@href" &&
+                    oldRule.optString("author") == "p:contains(作者)@text##作者:||td.2@text" &&
+                    oldRule.optString("coverUrl") == "img@src" && oldRule.length() == 5) {
+                    raw.put("ruleExplore", JSONObject(builtin.rawJson).getJSONObject("ruleExplore"))
+                    updated = updated.copy(rawJson = raw.toString())
+                    changed = true
+                }
+            }
             val prevPair = BuiltInLegadoSources.previousExplore[saved.bookSourceUrl]
             if (prevPair != null && saved.exploreUrl == prevPair.first) {
                 val raw = runCatching { JSONObject(saved.rawJson) }.getOrNull()
@@ -240,12 +255,7 @@ class LegadoService(
             return@withContext emptyList()
         }
 
-        val headers = SourceCookieManager.buildAuthHeaders(
-            context = context,
-            source = source,
-            targetUrl = resolvedUrl,
-            extraHeaders = parseHeaders(source.header) + options.headers + mapOf("Referer" to source.bookSourceUrl)
-        )
+        val headers = parseHeaders(source.header) + options.headers + mapOf("Referer" to source.bookSourceUrl)
         val body = options.body
             ?.replace("{{key}}", encodedKey)
             ?.replace("{{page}}", page.toString())
@@ -255,7 +265,8 @@ class LegadoService(
             method = options.method,
             body = body,
             headers = headers,
-            forceEncoding = options.charset
+            forceEncoding = options.charset,
+            sourceUrl = source.bookSourceUrl
         ).getOrElse { return@withContext emptyList() }
 
         val rule = runCatching { JSONObject(source.ruleSearchJson) }.getOrNull() ?: return@withContext emptyList()
@@ -294,12 +305,13 @@ class LegadoService(
             val coverRaw = LegadoRuleEngine.evaluateString(rule.optString("coverUrl"), doc, resolved)
             val ruleCover = LegadoRuleEngine.normalizeImageUrl(resolved, coverRaw)
                 .takeIf { LegadoRuleEngine.isValidCoverUrl(it) }
-            val resolvedCover = ruleCover ?: extractFallbackCoverUrl(doc, resolved)
+            val covers = (listOfNotNull(ruleCover) + fallbackCoverUrls(doc, resolved)).distinct()
             SourceBook(
                 name = LegadoRuleEngine.evaluateString(rule.optString("name"), doc, resolved).trim(),
                 author = LegadoRuleEngine.evaluateString(rule.optString("author"), doc, resolved).trim(),
                 bookUrl = if (tocRaw.isBlank()) resolved else LegadoRuleEngine.resolveUrl(resolved, tocRaw),
-                coverUrl = resolvedCover,
+                coverUrl = covers.firstOrNull(),
+                alternativeCoverUrls = covers.drop(1),
                 intro = LegadoRuleEngine.evaluateString(rule.optString("intro"), doc, resolved).ifBlank { null },
                 kind = LegadoRuleEngine.evaluateString(rule.optString("kind"), doc, resolved).ifBlank { null },
                 latestChapter = LegadoRuleEngine.evaluateString(rule.optString("lastChapter"), doc, resolved).ifBlank { null },
@@ -460,8 +472,8 @@ class LegadoService(
         }
         val start = System.currentTimeMillis()
         runCatching {
-            val headers = SourceCookieManager.buildAuthHeaders(context, source, target, parseHeaders(source.header))
-            fetcher.fetchRaw(target, headers = headers).getOrThrow()
+            val headers = parseHeaders(source.header)
+            fetcher.fetchRaw(target, headers = headers, sourceUrl = source.bookSourceUrl).getOrThrow()
             System.currentTimeMillis() - start
         }
     }
@@ -510,7 +522,7 @@ class LegadoService(
         page: Int = 1
     ): List<SourceBook> = when (val res = loadExploreWithLoginCheck(source, entryIndex, page)) {
         is ExploreLoadResult.Success -> res.books
-        is ExploreLoadResult.NeedLogin -> emptyList()
+        is ExploreLoadResult.NeedLogin, is ExploreLoadResult.EmptyParsed -> emptyList()
         is ExploreLoadResult.Error -> error(res.message)
     }
 
@@ -526,7 +538,8 @@ class LegadoService(
 
         val urls = listOf(entry.url) + entry.additionalUrls
         val allBooks = ArrayList<SourceBook>()
-        var needLoginReason: String? = null
+        var needLogin: ExploreLoadResult.NeedLogin? = null
+        var empty: ExploreLoadResult.EmptyParsed? = null
         var lastError: String? = null
 
         urls.chunked(2).forEach { pair ->
@@ -538,7 +551,8 @@ class LegadoService(
             results.forEach { r ->
                 when (r) {
                     is ExploreLoadResult.Success -> allBooks.addAll(r.books)
-                    is ExploreLoadResult.NeedLogin -> if (needLoginReason == null) needLoginReason = r.reason
+                    is ExploreLoadResult.NeedLogin -> needLogin = r
+                    is ExploreLoadResult.EmptyParsed -> empty = r
                     is ExploreLoadResult.Error -> if (lastError == null) lastError = r.message
                 }
             }
@@ -546,8 +560,9 @@ class LegadoService(
 
         when {
             allBooks.isNotEmpty() -> ExploreLoadResult.Success(allBooks)
-            needLoginReason != null -> ExploreLoadResult.NeedLogin(source, needLoginReason!!)
+            needLogin != null -> needLogin!!
             lastError != null -> ExploreLoadResult.Error(lastError!!)
+            empty != null -> empty!!
             else -> ExploreLoadResult.Success(emptyList())
         }
     }
@@ -569,19 +584,15 @@ class LegadoService(
             return ExploreLoadResult.Success(emptyList())
         }
 
-        val headers = SourceCookieManager.buildAuthHeaders(
-            context = context,
-            source = source,
-            targetUrl = cleanUrl,
-            extraHeaders = parseHeaders(source.header) + options.headers + mapOf("Referer" to source.bookSourceUrl)
-        )
+        val headers = parseHeaders(source.header) + options.headers + mapOf("Referer" to source.bookSourceUrl)
         val body = options.body?.replace("{{page}}", page.toString())?.replace("{{key}}", "")
         val meta = fetcher.fetchRawWithMeta(
             url = cleanUrl,
             method = options.method,
             body = body,
             headers = headers,
-            forceEncoding = options.charset
+            forceEncoding = options.charset,
+            sourceUrl = source.bookSourceUrl
         ).getOrElse { e ->
             return ExploreLoadResult.Error(e.message ?: "网络请求失败")
         }
@@ -600,22 +611,27 @@ class LegadoService(
             searchRule
         }
 
+        var matches = 0
         val books = if (rule != null) {
-            parseBookList(html, meta.finalUrl.ifBlank { cleanUrl }, rule, source, fallbackKind = title)
+            parseBookList(html, meta.finalUrl.ifBlank { cleanUrl }, rule, source, fallbackKind = title) { matches = it }
         } else {
             emptyList()
         }
 
-        if (books.isEmpty() && looksLikeLoginRequired(meta.statusCode, cleanUrl, meta.finalUrl, html)) {
+        if (books.isNotEmpty()) return ExploreLoadResult.Success(books)
+        val host = java.net.URI(meta.finalUrl).host.orEmpty()
+        val debug = "Cookie长度: ${meta.cookieLength} | HTTP状态: ${meta.statusCode} | 最终域名: $host | HTML长度: ${html.length} | 原始匹配: ${matches}条"
+        if (looksLikeLoginRequired(meta.finalUrl, html)) {
             return ExploreLoadResult.NeedLogin(
                 source = source,
+                debugInfo = debug,
                 reason = "「${source.bookSourceName}」需要登录后才能获取书单/搜索"
             )
         }
-        if (meta.statusCode !in 200..299 && books.isEmpty()) {
+        if (meta.statusCode !in 200..299 && !loggedIn(html)) {
             return ExploreLoadResult.Error("HTTP ${meta.statusCode}")
         }
-        return ExploreLoadResult.Success(books)
+        return ExploreLoadResult.EmptyParsed(debug)
     }
 
     // ---------------- 通用列表解析（兼容 HTML + JSON） ----------------
@@ -625,13 +641,15 @@ class LegadoService(
         pageUrl: String,
         rule: JSONObject,
         source: LegadoSourceEntity,
-        fallbackKind: String?
+        fallbackKind: String?,
+        onMatches: (Int) -> Unit = {}
     ): List<SourceBook> {
         val listRule = rule.optString("bookList", "")
         if (listRule.isBlank()) return emptyList()
 
         if (LegadoRuleEngine.looksLikeJson(rawResponse)) {
             val nodes = LegadoRuleEngine.evaluateJsonList(listRule, rawResponse)
+            onMatches(nodes.size)
             return nodes.mapNotNull { node ->
                 val name = LegadoRuleEngine.evaluateJsonString(rule.optString("name"), node, pageUrl).trim()
                 if (name.isBlank()) return@mapNotNull null
@@ -657,6 +675,7 @@ class LegadoService(
 
         val doc = Jsoup.parse(rawResponse, pageUrl)
         val elements = LegadoRuleEngine.evaluateElements(listRule, doc, pageUrl)
+        onMatches(elements.size)
         return elements.mapNotNull { element ->
             val name = LegadoRuleEngine.evaluateStringFrom(rule.optString("name"), element, pageUrl).trim()
             if (name.isBlank()) return@mapNotNull null
@@ -728,13 +747,8 @@ class LegadoService(
     }
 
     private suspend fun fetchPage(source: LegadoSourceEntity, url: String): String? {
-        val headers = SourceCookieManager.buildAuthHeaders(
-            context = context,
-            source = source,
-            targetUrl = url,
-            extraHeaders = parseHeaders(source.header) + mapOf("Referer" to source.bookSourceUrl)
-        )
-        return fetcher.fetchRaw(url, headers = headers).getOrNull()
+        val headers = parseHeaders(source.header) + mapOf("Referer" to source.bookSourceUrl)
+        return fetcher.fetchRaw(url, headers = headers, sourceUrl = source.bookSourceUrl).getOrNull()
             ?: fetcher.fetch(url, referer = source.bookSourceUrl).getOrNull()
     }
 
@@ -743,34 +757,15 @@ class LegadoService(
         private val PLACEHOLDER_REGEX = Regex("""^(?:正在)?(?:努力)?加载中[.。…]*$|^loading[.。…]*$|^请稍[候后][.。…]*$""", RegexOption.IGNORE_CASE)
         private val SUBPAGE_SUFFIX_REGEX = Regex("""([_\-]\d+)(?=\.[^./?]+$|$)""")
         private val DECOY_NOTICE_REGEX = Regex("""[（(]\s*(?:內容加載失敗|内容加载失败)[^）)]*[）)]""")
-        private val LOGIN_URL_REGEX = Regex("""(?:/|^)(?:login|signin|sign-in|auth|passport)(?:\.|/|\?|$)""", RegexOption.IGNORE_CASE)
-        private val LOGIN_HINT_KEYWORDS = listOf(
-            "请先登录", "还没有登录", "登录后查看", "用户登录", "需要登录",
-            "请登录后", "登录账号", "尚未登录", "请登录", "member.php?mod=logging"
-        )
+        private val WENKU8_WATERMARK_REGEX = Regex("""(?:最新最全的日本动漫轻小说\s*轻小说文库\s*[（(]https?://www\.wenku8\.[a-z]+[)）]\s*为你一网打尽[！!]?|本文来自\s*轻小说文库\s*[（(]https?://www\.wenku8\.[a-z]+[)）])""")
+        private fun loggedIn(html: String) = listOf("退出登录", "歡迎您", "欢迎您", "登出", "logout.php")
+            .any { html.contains(it, ignoreCase = true) }
 
-        /** 识别是否触发了站点的登录拦截（HTTP 401 / 登录页重定向 / 页面含登录提示关键词） */
-        fun looksLikeLoginRequired(
-            statusCode: Int,
-            requestUrl: String,
-            finalUrl: String,
-            html: String
-        ): Boolean {
-            if (statusCode == 401) return true
-            if (finalUrl.isNotBlank() &&
-                !LOGIN_URL_REGEX.containsMatchIn(requestUrl) &&
-                LOGIN_URL_REGEX.containsMatchIn(finalUrl)
-            ) {
-                return true
-            }
-            if (html.isBlank()) return false
-            if (LOGIN_HINT_KEYWORDS.any { html.contains(it, ignoreCase = true) }) return true
-            val hasPasswordInput = html.contains("type=\"password\"", ignoreCase = true) ||
-                html.contains("type='password'", ignoreCase = true)
-            if (hasPasswordInput && (html.contains("登录") || html.contains("登錄") || html.contains("login", ignoreCase = true))) {
-                return true
-            }
-            return false
+        fun looksLikeLoginRequired(finalUrl: String, html: String): Boolean {
+            if (loggedIn(html)) return false
+            val path = runCatching { java.net.URI(finalUrl).path }.getOrNull().orEmpty()
+            return path.split('/').any { it.equals("login", true) || it.equals("login.php", true) } ||
+                listOf("您还没有登录", "请先登录", "登录才能", "您還沒有登錄", "請先登錄", "登錄才能").any { it in html }
         }
 
         /**
@@ -779,43 +774,21 @@ class LegadoService(
          * 2) 常见网文/轻小说站点封面容器 `#fmimg img`, `.book-img img`, `.cover img`, `.pic img` 等
          * 3) 过滤掉占位图 / `nocover` / `data:image`
          */
-        fun extractFallbackCoverUrl(doc: org.jsoup.nodes.Document, baseUrl: String): String? {
-            val metaSelectors = listOf(
-                "meta[property=og:image]",
-                "meta[name=og:image]",
-                "meta[property=og:novel:image]",
-                "meta[name=twitter:image]"
-            )
-            for (sel in metaSelectors) {
-                val raw = doc.selectFirst(sel)?.attr("content").orEmpty().trim()
-                val normalized = LegadoRuleEngine.normalizeImageUrl(baseUrl, raw)
-                if (LegadoRuleEngine.isValidCoverUrl(normalized)) return normalized
-            }
-
-            val imgSelectors = listOf(
-                "#fmimg img",
-                ".book-img img",
-                ".book-cover img",
-                ".cover img",
-                ".book_cover img",
-                ".pic img",
-                ".imgbox img",
-                "img[class*=cover]",
-                "img[id*=cover]",
-                "#content table img"
-            )
-            for (sel in imgSelectors) {
-                val el = doc.selectFirst(sel) ?: continue
-                val extracted = LegadoRuleEngine.extractImageUrl(el, baseUrl)
-                if (LegadoRuleEngine.isValidCoverUrl(extracted)) return extracted
-            }
-            return null
+        private fun fallbackCoverUrls(doc: org.jsoup.nodes.Document, baseUrl: String): List<String> {
+            val meta = doc.select("meta[property=og:image], meta[name=og:image], meta[property=og:novel:image], meta[name=twitter:image]")
+                .map { LegadoRuleEngine.normalizeImageUrl(baseUrl, it.attr("content")) }
+            val images = doc.select("#fmimg img, .book-img img, .book-cover img, .cover img, .book_cover img, .pic img, .imgbox img, img[class*=cover], img[id*=cover], #content table img")
+                .map { LegadoRuleEngine.extractImageUrl(it, baseUrl) }
+            return (meta + images).filter { LegadoRuleEngine.isValidCoverUrl(it) }.distinct()
         }
 
-        /** 清理轻小说/网文分页末尾常见的反爬假提示（如“（內容加載失敗！請刷新或更換瀏覽器）”） */
+        /** 清理轻小说/网文分页末尾常见的反爬假提示与站点广告水印 */
         fun cleanAntiScrapeDecoys(text: String): String {
             if (text.isBlank()) return text
-            return DECOY_NOTICE_REGEX.replace(text, "").trim()
+            return WENKU8_WATERMARK_REGEX.replace(
+                DECOY_NOTICE_REGEX.replace(text, ""),
+                ""
+            ).trim()
         }
 
         /** 判断是否为网站占位提示或被截断的旧缓存，避免当作完整正文 */

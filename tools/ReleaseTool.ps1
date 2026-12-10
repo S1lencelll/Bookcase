@@ -475,8 +475,15 @@ Update-ModeState
 
 # ---------------- 按钮事件 ----------------
 $txtVersion.Add_TextChanged({ Update-VersionWarning })
-$chkSkipBuild.Add_Checked({ Update-ModeState })
-$chkSkipBuild.Add_Unchecked({ Update-ModeState })
+$chkSkipBuild.Add_Checked({
+    $script:txtVersion.Text = $script:currentVersionName
+    Update-ModeState
+})
+$chkSkipBuild.Add_Unchecked({
+    $p = Parse-SemVer $script:currentVersionName
+    $script:txtVersion.Text = "$($p[0]).$($p[1]).$($p[2] + 1)"
+    Update-ModeState
+})
 
 $btnToggleSettings.Add_Click({
     $pnlSettings.Visibility = if ($pnlSettings.Visibility -eq 'Visible') { 'Collapsed' } else { 'Visible' }

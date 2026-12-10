@@ -161,28 +161,39 @@ object InlineGlyphStore {
             if (cached != null) return cached
         }
 
-        return runCatching {
-            val hostOrigin = runCatching {
-                val u = java.net.URI(pathOrUrl)
-                "${u.scheme}://${u.host}/"
-            }.getOrNull()
+        fun tryDownload(targetUrl: String, ref: String?): ByteArray? = runCatching {
             val reqBuilder = Request.Builder()
-                .url(pathOrUrl)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36")
-            val effectiveReferer = referer?.takeIf { it.isNotBlank() } ?: hostOrigin
-            if (!effectiveReferer.isNullOrBlank()) {
-                reqBuilder.header("Referer", effectiveReferer)
+                .url(targetUrl)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+            if (!ref.isNullOrBlank()) {
+                reqBuilder.header("Referer", ref)
             }
             client.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val bytes = resp.body?.bytes() ?: return@use null
-                if (bytes.size < 256) return@use null
-                if (file != null) {
-                    runCatching { file.writeBytes(bytes) }
-                }
-                decodeDownsampledBytes(bytes, maxEdgePx = 1440)
+                if (bytes.size < 256) null else bytes
             }
         }.getOrNull()
+
+        val hostOrigin = runCatching {
+            val u = java.net.URI(pathOrUrl)
+            "${u.scheme}://${u.host}/"
+        }.getOrNull()
+        val effectiveReferer = referer?.takeIf { it.isNotBlank() } ?: hostOrigin
+
+        // 优先带 Referer 下载；若遇防盗链 403 则自动降级为无 Referer / HTTPS 重试（兼容 Wenku8 / 哔哩轻小说等图床）
+        val bytes = tryDownload(pathOrUrl, effectiveReferer)
+            ?: tryDownload(pathOrUrl, null)
+            ?: if (pathOrUrl.startsWith("http://", ignoreCase = true)) {
+                tryDownload("https://" + pathOrUrl.removePrefix("http://"), null)
+            } else {
+                null
+            } ?: return null
+
+        if (file != null) {
+            runCatching { file.writeBytes(bytes) }
+        }
+        return decodeDownsampledBytes(bytes, maxEdgePx = 1440)
     }
 
     private fun decodeDownsampledFile(file: File, maxEdgePx: Int): Bitmap? = runCatching {

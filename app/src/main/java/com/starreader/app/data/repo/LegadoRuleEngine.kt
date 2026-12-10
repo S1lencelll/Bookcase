@@ -457,6 +457,7 @@ object LegadoRuleEngine {
 
     private fun extractAttribute(element: Element, attr: String, baseUrl: String): String {
         val cleanAttr = attr.removePrefix("attr:").trim()
+        if (element.tagName() == "img" && excludedImage(element)) return ""
         return when (cleanAttr) {
             "href" -> {
                 val raw = element.attr("href").trim()
@@ -471,9 +472,13 @@ object LegadoRuleEngine {
                 .filter { it.isNotEmpty() }
                 .joinToString("\n")
             "text", "" -> {
-                // 若包含 <br>/<p>，保留段落换行（尤其对正文规则 `id.content@text` 至关重要）
+                // 若包含 <br>/<p>/<div> 或插画标记 [[img:...]]，保留段落换行（避免纯插图章被折叠成单行）
                 val innerHtml = element.html()
-                if (innerHtml.contains("<br", ignoreCase = true) || innerHtml.contains("</p>", ignoreCase = true)) {
+                if (innerHtml.contains("<br", ignoreCase = true) ||
+                    innerHtml.contains("</p>", ignoreCase = true) ||
+                    innerHtml.contains("</div>", ignoreCase = true) ||
+                    innerHtml.contains("[[img:", ignoreCase = true)
+                ) {
                     htmlToReadableText(innerHtml)
                 } else {
                     element.text().trim()
@@ -492,6 +497,7 @@ object LegadoRuleEngine {
     }
 
     private val PLACEHOLDER_IMG_HINTS = listOf(
+        "logo", "banner", "icon", "avatar", "header", "footer", "ad_", "/ads/", "qrcode", "weixin",
         "loading", "lazy", "default", "blank", "grey.gif", "gray.gif",
         "nocover", "no_cover", "nopic", "noimg", "spacer", "{?"
     )
@@ -522,7 +528,16 @@ object LegadoRuleEngine {
      * 按优先级回退读取 `data-original` / `data-src` / `data-lazy-src` / `_src`，
      * 并规范化补全协议与相对路径，过滤 `nocover` 占位图返回空串以触发后续兜底。
      */
+    private fun excludedImage(element: Element): Boolean {
+        if (element.closest("header, nav, footer, .header, .nav, .logo, .ad") != null) return true
+        return listOf("id", "class", "alt", "title").any { attr ->
+            val value = element.attr(attr).lowercase()
+            PLACEHOLDER_IMG_HINTS.any { it != "lazy" && it in value }
+        }
+    }
+
     fun extractImageUrl(element: Element, baseUrl: String): String {
+        if (excludedImage(element)) return ""
         val primary = element.attr("src").trim()
         val candidates = if (primary.isNotBlank() && !isPlaceholderImageUrl(primary)) {
             listOf(primary)
