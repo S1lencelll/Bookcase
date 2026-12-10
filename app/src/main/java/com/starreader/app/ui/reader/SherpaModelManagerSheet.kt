@@ -79,7 +79,7 @@ fun SherpaModelManagerSheet(
 
     val installed by modelManager.installedModels.collectAsStateWithLifecycle()
     val progress by modelManager.installProgress.collectAsStateWithLifecycle()
-    var mirrorPrefix by remember { mutableStateOf(SherpaModelManager.DEFAULT_MIRROR_PREFIX) }
+    var mirrorPrefix by remember { mutableStateOf("") }
     var activeJob by remember { mutableStateOf<Job?>(null) }
 
     val archivePicker = rememberLauncherForActivityResult(
@@ -313,7 +313,7 @@ fun SherpaModelManagerSheet(
             OutlinedTextField(
                 value = mirrorPrefix,
                 onValueChange = { mirrorPrefix = it },
-                label = { Text("下载加速代理前缀（留空为 GitHub 直连）", fontSize = 11.sp) },
+                label = { Text("自定义加速代理（留空自动多镜像竞速 + 4线程加速）", fontSize = 11.sp) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )

@@ -204,118 +204,53 @@ class AppUpdateManager(
                 if (tmp.exists()) tmp.delete()
                 if (target.exists()) target.delete()
 
-                val rawCandidates = buildDownloadCandidates(info.apkUrl, preferences.settings.first().mirrorPrefix)
+                val customMirror = preferences.settings.first().mirrorPrefix
                 _state.value = UpdateUiState.Downloading(
                     progress = 0f,
                     downloadedBytes = 0L,
                     totalBytes = info.sizeBytes,
-                    statusHint = "正在优选最快下载线路…"
-                )
-                val candidates = raceFastestCandidates(rawCandidates)
-                _state.value = UpdateUiState.Downloading(
-                    progress = 0f,
-                    downloadedBytes = 0L,
-                    totalBytes = info.sizeBytes,
-                    statusHint = "连接成功，开始下载…"
+                    statusHint = "正在并发测速优选最快线路…"
                 )
 
-                var lastErr: Exception? = null
-                var downloadedOk = false
-                for ((idx, candidateUrl) in candidates.withIndex()) {
-                    val hasMoreCandidates = idx < candidates.lastIndex
-                    if (tmp.exists()) tmp.delete()
-                    val request = Request.Builder()
-                        .url(candidateUrl)
-                        .header("User-Agent", "StarReader-Updater/${BuildConfig.VERSION_NAME}")
-                        .build()
-                    val call = client.newCall(request)
-                    downloadCall = call
-                    try {
-                        call.execute().use { response ->
-                            if (!response.isSuccessful) {
-                                throw IOException("HTTP ${response.code}")
-                            }
-                            val total = response.body?.contentLength()?.takeIf { it > 0 } ?: info.sizeBytes
-                            val input = response.body?.byteStream() ?: throw IOException("响应为空")
-
-                            input.use { ins ->
-                                tmp.outputStream().use { out ->
-                                    val buffer = ByteArray(64 * 1024)
-                                    var downloaded = 0L
-                                    val startMs = System.currentTimeMillis()
-                                    var lastEmitMs = startMs
-                                    var lastNotifyMs = 0L
-                                    var lastSampleMs = startMs
-                                    var lastSampleBytes = 0L
-                                    var currentSpeed = 0L
-                                    var slowSinceMs = 0L
-
-                                    while (true) {
-                                        val read = ins.read(buffer)
-                                        if (read <= 0) break
-                                        out.write(buffer, 0, read)
-                                        downloaded += read
-                                        val now = System.currentTimeMillis()
-                                        val sampleDelta = now - lastSampleMs
-                                        if (sampleDelta >= 500L) {
-                                            currentSpeed = ((downloaded - lastSampleBytes) * 1000L) / sampleDelta.coerceAtLeast(1L)
-                                            lastSampleMs = now
-                                            lastSampleBytes = downloaded
-
-                                            // 低速熔断：还有备用线路时，持续低于 60 KB/s 超过 4.5 秒自动切更快线路
-                                            if (hasMoreCandidates && (now - startMs) >= 3000L && currentSpeed < SLOW_SPEED_THRESHOLD_BPS) {
-                                                if (slowSinceMs == 0L) {
-                                                    slowSinceMs = now
-                                                } else if (now - slowSinceMs >= SLOW_SWITCH_DURATION_MS) {
-                                                    throw IOException("当前线路较慢，切换下一条高速线路")
-                                                }
-                                            } else {
-                                                slowSinceMs = 0L
-                                            }
-                                        }
-                                        if (now - lastEmitMs >= 120L || (total > 0 && downloaded >= total)) {
-                                            lastEmitMs = now
-                                            val progress = if (total > 0) {
-                                                (downloaded.toFloat() / total).coerceIn(0f, 1f)
-                                            } else {
-                                                0f
-                                            }
-                                            _state.value = UpdateUiState.Downloading(
-                                                progress = progress,
-                                                downloadedBytes = downloaded,
-                                                totalBytes = total,
-                                                speedBytesPerSec = currentSpeed
-                                            )
-                                            if (now - lastNotifyMs >= 450L || (total > 0 && downloaded >= total)) {
-                                                lastNotifyMs = now
-                                                notifyDownloadProgress(info.versionName, progress, downloaded, total, currentSpeed)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                var lastNotifyMs = 0L
+                val dlResult = com.starreader.app.net.FastGitHubDownloader.download(
+                    rawUrl = info.apkUrl,
+                    target = tmp,
+                    customMirrorPrefix = customMirror,
+                    userAgent = "StarReader-Updater/${BuildConfig.VERSION_NAME}",
+                    onStatus = { hint ->
+                        _state.value = UpdateUiState.Downloading(
+                            progress = 0f,
+                            downloadedBytes = 0L,
+                            totalBytes = info.sizeBytes,
+                            statusHint = hint
+                        )
+                    },
+                    onProgress = { p ->
+                        val total = if (p.totalBytes > 0L) p.totalBytes else info.sizeBytes
+                        val frac = if (total > 0L) (p.downloadedBytes.toFloat() / total).coerceIn(0f, 1f) else p.fraction
+                        val speedLabel = com.starreader.app.net.FastGitHubDownloader.formatSpeed(p.speedBytesPerSec)
+                        val hint = buildString {
+                            append("高速通道：").append(p.mirrorLabel)
+                            if (speedLabel.isNotBlank()) append(" · ").append(speedLabel)
                         }
-                        if (tmp.length() > 100_000L) {
-                            downloadedOk = true
-                            break
-                        } else {
-                            lastErr = IOException("下载文件不完整")
-                        }
-                    } catch (e: Exception) {
-                        if (e is CancellationException || call.isCanceled()) throw e
-                        lastErr = e
-                        if (hasMoreCandidates) {
-                            _state.value = UpdateUiState.Downloading(
-                                progress = 0f,
-                                downloadedBytes = 0L,
-                                totalBytes = info.sizeBytes,
-                                statusHint = "正在切换更快的镜像线路…"
-                            )
+                        _state.value = UpdateUiState.Downloading(
+                            progress = frac,
+                            downloadedBytes = p.downloadedBytes,
+                            totalBytes = total,
+                            speedBytesPerSec = p.speedBytesPerSec,
+                            statusHint = hint
+                        )
+                        val now = System.currentTimeMillis()
+                        if (now - lastNotifyMs >= 450L || (total > 0 && p.downloadedBytes >= total)) {
+                            lastNotifyMs = now
+                            notifyDownloadProgress(info.versionName, frac, p.downloadedBytes, total, p.speedBytesPerSec)
                         }
                     }
-                }
-                if (!downloadedOk) {
-                    throw lastErr ?: IOException("所有下载线路均不可用，请稍后重试或配置自定义镜像")
+                )
+                dlResult.getOrThrow()
+                if (tmp.length() <= 100_000L) {
+                    throw IOException("下载文件不完整，请重试")
                 }
 
                 _state.value = UpdateUiState.Verifying

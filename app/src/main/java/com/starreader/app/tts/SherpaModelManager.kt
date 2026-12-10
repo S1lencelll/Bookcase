@@ -300,7 +300,7 @@ class SherpaModelManager(context: Context) {
             }
         }
 
-    /** 方式 2：从内置预设模型列表流式下载并自动解压（支持可选加速代理前缀） */
+    /** 方式 2：多镜像并发测速竞速 + 4 线程分片高速下载并自动解压 */
     suspend fun downloadPresetModel(
         preset: SherpaPresetModel,
         mirrorPrefix: String = DEFAULT_MIRROR_PREFIX
@@ -310,16 +310,30 @@ class SherpaModelManager(context: Context) {
         val finalDir = File(modelsRootDir, preset.id)
 
         try {
-            val effectiveUrl = applyMirror(preset.downloadUrl, mirrorPrefix)
-            _installProgress.value = SherpaInstallProgress(true, preset.id, "正在连接下载 ${preset.name}…", 0.02f)
-            downloadFileWithProgress(effectiveUrl, tempArchive) { frac ->
-                _installProgress.value = SherpaInstallProgress(
-                    active = true,
-                    modelId = preset.id,
-                    stage = "正在下载 ${preset.name} (${(frac * 100).toInt()}%)…",
-                    progress = (frac * 0.72f).coerceIn(0.02f, 0.72f)
-                )
-            }
+            _installProgress.value = SherpaInstallProgress(true, preset.id, "正在并发测速优选最快线路…", 0.02f)
+            com.starreader.app.net.FastGitHubDownloader.download(
+                rawUrl = preset.downloadUrl,
+                target = tempArchive,
+                customMirrorPrefix = mirrorPrefix,
+                onStatus = { status ->
+                    _installProgress.value = SherpaInstallProgress(true, preset.id, status, 0.04f)
+                },
+                onProgress = { p ->
+                    val speedStr = com.starreader.app.net.FastGitHubDownloader.formatSpeed(p.speedBytesPerSec)
+                    val pct = (p.fraction * 100).toInt()
+                    val label = buildString {
+                        append("下载 ${preset.name} ($pct%)")
+                        if (speedStr.isNotBlank()) append(" · ").append(speedStr)
+                        append(" · ").append(p.mirrorLabel)
+                    }
+                    _installProgress.value = SherpaInstallProgress(
+                        active = true,
+                        modelId = preset.id,
+                        stage = label,
+                        progress = (p.fraction * 0.72f).coerceIn(0.04f, 0.72f)
+                    )
+                }
+            ).getOrThrow()
 
             _installProgress.value = SherpaInstallProgress(true, preset.id, "正在解压模型文件…", 0.78f)
             if (stagingDir.exists()) stagingDir.deleteRecursively()
@@ -327,13 +341,17 @@ class SherpaModelManager(context: Context) {
             extractArchive(tempArchive, stagingDir)
             val effectiveRoot = unwrapSingleRootDir(stagingDir)
 
-            // Matcha 模型若需要独立 vocoder，自动顺带下载
+            // Matcha 模型若需要独立 vocoder，自动复用最快线路高速下载
             if (!preset.vocoderUrl.isNullOrBlank()) {
                 val vocoderName = preset.vocoderUrl.substringAfterLast('/')
                 val vocoderFile = File(effectiveRoot, vocoderName)
                 if (!vocoderFile.exists()) {
-                    _installProgress.value = SherpaInstallProgress(true, preset.id, "正在下载声码器 $vocoderName…", 0.86f)
-                    downloadFileWithProgress(applyMirror(preset.vocoderUrl, mirrorPrefix), vocoderFile) { }
+                    _installProgress.value = SherpaInstallProgress(true, preset.id, "正在高速下载声码器 $vocoderName…", 0.86f)
+                    com.starreader.app.net.FastGitHubDownloader.download(
+                        rawUrl = preset.vocoderUrl,
+                        target = vocoderFile,
+                        customMirrorPrefix = mirrorPrefix
+                    ).getOrThrow()
                 }
             }
 
