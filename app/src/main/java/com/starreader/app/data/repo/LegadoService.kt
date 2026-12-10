@@ -103,6 +103,19 @@ class LegadoService(
                 changed = true
             }
 
+            // 自动同步内置书源升级后的 ruleSearch（例如哔哩轻小说移动端搜索选择器）
+            if (saved.bookSourceGroup == "内置精选" &&
+                builtin.ruleSearchJson.isNotBlank() &&
+                saved.ruleSearchJson != builtin.ruleSearchJson
+            ) {
+                val raw = runCatching { JSONObject(updated.rawJson) }.getOrNull()
+                if (raw != null) {
+                    runCatching { raw.put("ruleSearch", JSONObject(builtin.ruleSearchJson)) }
+                    updated = updated.copy(ruleSearchJson = builtin.ruleSearchJson, rawJson = raw.toString())
+                    changed = true
+                }
+            }
+
             if (saved.bookSourceUrl == "https://www.wenku8.cc" && saved.bookSourceGroup == "内置精选") {
                 val raw = JSONObject(saved.rawJson)
                 val oldRule = raw.optJSONObject("ruleExplore")
@@ -290,11 +303,20 @@ class LegadoService(
         ).getOrElse { return@withContext SearchSourceResult.Books(emptyList()) }
 
         val rawResponse = meta.body
+        val effectiveUrl = meta.finalUrl.ifBlank { resolvedUrl }
         val rule = runCatching { JSONObject(source.ruleSearchJson) }.getOrNull()
             ?: return@withContext SearchSourceResult.Books(emptyList())
-        val parsed = parseBookList(rawResponse, meta.finalUrl.ifBlank { resolvedUrl }, rule, source, fallbackKind = null)
+        val parsed = parseBookList(rawResponse, effectiveUrl, rule, source, fallbackKind = null)
         if (parsed.isNotEmpty()) {
             return@withContext SearchSourceResult.Books(parsed)
+        }
+
+        // 单结果 302 直跳书籍详情页兜底（哔哩轻小说 / Wenku8 / 杰奇站精确命中 1 本书时常直接跳详情页）
+        if (!LegadoRuleEngine.looksLikeJson(rawResponse)) {
+            val singleBook = tryParseSingleBookFromDetailHtml(source, effectiveUrl, rawResponse)
+            if (singleBook != null) {
+                return@withContext SearchSourceResult.Books(listOf(singleBook))
+            }
         }
 
         // 识别站点搜索验证码（如哔哩轻小说「搜索验证」）或需登录搜索（如 Wenku8）
@@ -317,6 +339,55 @@ class LegadoService(
             )
         }
         SearchSourceResult.Books(emptyList())
+    }
+
+    /** 搜索精确命中 1 本书并 302 跳转到详情页时，自动用 ruleBookInfo + OpenGraph 提取该书返回 */
+    private fun tryParseSingleBookFromDetailHtml(
+        source: LegadoSourceEntity,
+        pageUrl: String,
+        html: String
+    ): SourceBook? {
+        if (html.contains("<title>搜索验证</title>", ignoreCase = true) ||
+            html.contains("请输入图片中的验证码") ||
+            looksLikeLoginRequired(pageUrl, html)
+        ) return null
+
+        val doc = Jsoup.parse(html, pageUrl)
+        val infoRule = runCatching { JSONObject(source.ruleBookInfoJson) }.getOrNull()
+        val ogName = doc.selectFirst("meta[property=og:novel:book_name]")?.attr("content")?.trim().orEmpty()
+        val looksLikeBookPage = ogName.isNotBlank() ||
+            pageUrl.contains("/novel/", ignoreCase = true) ||
+            pageUrl.contains("/book/", ignoreCase = true)
+        if (!looksLikeBookPage) return null
+
+        val name = (infoRule?.let { LegadoRuleEngine.evaluateString(it.optString("name"), doc, pageUrl).trim() }
+            .orEmpty()).ifBlank { ogName }
+        if (name.isBlank() || name.contains("搜索") || name.contains("验证")) return null
+
+        val author = (infoRule?.let { LegadoRuleEngine.evaluateString(it.optString("author"), doc, pageUrl).trim() }
+            .orEmpty()).ifBlank {
+            doc.selectFirst("meta[property=og:novel:author]")?.attr("content")?.trim().orEmpty()
+        }
+        val coverRaw = infoRule?.let { LegadoRuleEngine.evaluateString(it.optString("coverUrl"), doc, pageUrl) }.orEmpty()
+        val cover = LegadoRuleEngine.normalizeImageUrl(pageUrl, coverRaw)
+            .takeIf { LegadoRuleEngine.isValidCoverUrl(it) }
+            ?: fallbackCoverUrls(doc, pageUrl).firstOrNull()
+        val intro = (infoRule?.let { LegadoRuleEngine.evaluateString(it.optString("intro"), doc, pageUrl).trim() }
+            .orEmpty()).ifBlank {
+            doc.selectFirst("meta[property=og:description]")?.attr("content")?.trim().orEmpty()
+        }.ifBlank { null }
+
+        return SourceBook(
+            name = name,
+            author = author,
+            bookUrl = pageUrl,
+            coverUrl = cover,
+            intro = intro,
+            kind = null,
+            latestChapter = null,
+            sourceUrl = source.bookSourceUrl,
+            sourceName = source.bookSourceName
+        )
     }
 
     // ---------------- 详情 / 目录 / 正文 ----------------

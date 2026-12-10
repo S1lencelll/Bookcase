@@ -200,12 +200,12 @@ object BuiltInLegadoSources {
     "searchUrl": "https://www.linovelib.com/S6/,{\"method\":\"POST\",\"body\":\"searchkey={{key}}\"}",
     "exploreUrl": "首页精选::/",
     "ruleSearch": {
-      "bookList": "li.search-result-list||div.book-img-text li||div.bookbox",
-      "name": "h2 a@text||h4 a@text||a[href*=/novel/]@text",
-      "author": ".author@text||span.author@text",
-      "bookUrl": "h2 a@href||h4 a@href||a[href*=/novel/]@href",
-      "coverUrl": "img@data-original||img@src",
-      "intro": "p.intro@text||.intro@text"
+      "bookList": "li.book-li||li.search-result-list||div.book-img-text li||div.bookbox||li:has(a[href*=/novel/])",
+      "name": "h4.book-title@text||h2 a@text||h4 a@text||a[href*=/novel/]@text",
+      "author": "span.book-author@text||.author@text||span.author@text",
+      "bookUrl": "a.book-layout@href||h2 a@href||h4 a@href||a[href*=/novel/]@href",
+      "coverUrl": "img@data-src||img@data-original||img@src",
+      "intro": "p.book-desc@text||p.intro@text||.intro@text"
     },
     "ruleExplore": {
       "bookList": "li:has(a[href*=/novel/])",
@@ -317,7 +317,7 @@ object BuiltInLegadoSources {
     "loginUrl": "https://www.wenku8.cc/login.php",
     "enabled": true,
     "customOrder": 8,
-    "searchUrl": "https://www.wenku8.cc/modules/article/search.php?searchtype=articlename&searchkey={{key}},{\"charset\":\"gbk\"}",
+    "searchUrl": "https://www.wenku8.cc/modules/article/search.php?searchtype=articlename&searchkey={{key}},{\"charset\":\"GB18030\"}",
     "exploreUrl": "总点击榜::/modules/article/toplist.php?sort=allvisit&page={{page}}\n月点击榜::/modules/article/toplist.php?sort=monthvisit&page={{page}}\n最新入库::/modules/article/toplist.php?sort=postdate&page={{page}}",
     "ruleSearch": {
       "bookList": "table.grid tr!0||div[style*=width:373px]",
@@ -328,10 +328,10 @@ object BuiltInLegadoSources {
       "intro": "p:contains(简介)@text##简介:"
     },
     "ruleExplore": {
-      "bookList": "div[style*=width:373px]||table.grid tr!0",
-      "name": "b a@text||td.0 a@text",
+      "bookList": "div[style*=width:373px]:has(a[href*=/book/])||table.grid td:has(b a[href]), table.grid td:has(a[title][href*=/book/])",
+      "name": "b a@text||a[title]@text||a[title]@title",
       "author": "p:contains(作者)@text##作者:||td.2@text",
-      "bookUrl": "b a@href||td.0 a@href",
+      "bookUrl": "b a[href*=/book/]@href||a[href*=/book/]@href||b a@href",
       "coverUrl": "img@src"
     },
     "ruleBookInfo": {
