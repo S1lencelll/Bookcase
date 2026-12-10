@@ -15,11 +15,12 @@ object BuiltInLegadoSources {
         "https://www.biquge.tv" to Pair(
             "玄幻::/xuanhuanxiaoshuo/\n修真::/xiuzhenxiaoshuo/\n都市::/dushixiaoshuo/\n历史::/lishixiaoshuo/\n科幻::/kehuanxiaoshuo/\n排行::/paihangbang/",
             """{"bookList":"div.item","name":"dt a@text","author":"dt span@text","bookUrl":"dt a@href","coverUrl":"div.image img@src","intro":"dd@text"}"""
-        ),
-        "https://www.biquge7.com" to Pair(
-            "玄幻::/xuanhuan/\n都市::/dushi/\n历史::/lishi/\n科幻::/kehuan/\n完本::/finish/\n排行::/top/",
-            """{"bookList":"div.item","name":"dt a@text","author":"dt span@text","bookUrl":"dt a@href","coverUrl":"div.image img@src","intro":"dd@text"}"""
         )
+    )
+
+    /** 已被证实会返回“加载中/占位页”反爬空壳的旧内置源，启动时自动清理 */
+    internal val retiredBuiltInUrls = setOf(
+        "https://www.biquge7.com"
     )
 
     val JSON: String = """
@@ -105,52 +106,12 @@ object BuiltInLegadoSources {
     }
   },
   {
-    "bookSourceName": "笔趣阁升级版（内置）",
-    "bookSourceGroup": "内置精选",
-    "bookSourceType": 0,
-    "bookSourceUrl": "https://www.biquge7.com",
-    "enabled": true,
-    "customOrder": 2,
-    "searchUrl": "https://www.biquge7.com/s?q={{key}}",
-    "exploreUrl": "热门排行::/top/\n完本精选::/json?sortid=0&page={{page}}\n玄幻奇幻::/json?sortid=1&page={{page}}\n武侠仙侠::/json?sortid=2&page={{page}}\n都市言情::/json?sortid=3&page={{page}}\n历史军事::/json?sortid=4&page={{page}}\n网游::/json?sortid=5&page={{page}}\n科幻::/json?sortid=6&page={{page}}",
-    "ruleSearch": {
-      "bookList": "div.bookbox||div.item",
-      "name": "h4.bookname a@text||dt a@text",
-      "author": "div.author@text##作者：||dt span@text",
-      "bookUrl": "h4.bookname a@href||dt a@href",
-      "coverUrl": "img@src",
-      "intro": "div.update@text||dd@text"
-    },
-    "ruleExplore": {
-      "bookList": "li:has(a[href^=/book/])||$[*]",
-      "name": "articlename||a@text",
-      "bookUrl": "url_list||a@href",
-      "author": "author",
-      "coverUrl": "url_img",
-      "intro": "intro"
-    },
-    "ruleBookInfo": {
-      "name": "[property=og:novel:book_name]@content||h1@text",
-      "author": "[property=og:novel:author]@content",
-      "coverUrl": "[property=og:image]@content",
-      "intro": "[property=og:description]@content"
-    },
-    "ruleToc": {
-      "chapterList": "div.listmain dd a||#list dd a",
-      "chapterName": "@text",
-      "chapterUrl": "@href"
-    },
-    "ruleContent": {
-      "content": "#chaptercontent@text||#content@text"
-    }
-  },
-  {
     "bookSourceName": "笔趣阁24（内置）",
     "bookSourceGroup": "内置精选",
     "bookSourceType": 0,
     "bookSourceUrl": "https://www.bqg24.com",
     "enabled": true,
-    "customOrder": 3,
+    "customOrder": 2,
     "searchUrl": "https://www.bqg24.com/search.html,{\"method\":\"POST\",\"body\":\"s={{key}}\"}",
     "exploreUrl": "玄幻::/fenlei/1_{{page}}/\n重生::/fenlei/2_{{page}}/\n都市::/fenlei/3_{{page}}/\n军史::/fenlei/4_{{page}}/\n网游::/fenlei/5_{{page}}/\n科幻::/fenlei/6_{{page}}/\n灵异::/fenlei/7_{{page}}/\n言情::/fenlei/8_{{page}}/",
     "ruleSearch": {

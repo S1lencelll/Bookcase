@@ -62,6 +62,13 @@ class LegadoService(
         val defaultsMap = defaults.associateBy { it.bookSourceUrl }
         val existingUrls = existing.map { it.bookSourceUrl }.toSet()
 
+        // 自动下线已失效/返回占位页的旧内置书源
+        existing.filter {
+            it.bookSourceGroup == "内置精选" && it.bookSourceUrl in BuiltInLegadoSources.retiredBuiltInUrls
+        }.forEach { retired ->
+            runCatching { repository.deleteLegadoSource(retired.bookSourceUrl) }
+        }
+
         // 如果用户已有旧版内置精选书源，自动补齐新扩展的内置书源
         val hasAnyBuiltIn = existing.any { it.bookSourceGroup == "内置精选" }
         val newlyAdded = if (hasAnyBuiltIn) {
@@ -604,10 +611,11 @@ class LegadoService(
         private val BASE64_WRITELN_REGEX = Regex("""document\.writeln\([^'"]*['"]([A-Za-z0-9+/=]{12,})['"]\s*\)""")
         private val PLACEHOLDER_REGEX = Regex("""^(?:正在)?(?:努力)?加载中[.。…]*$|^loading[.。…]*$|^请稍[候后][.。…]*$""", RegexOption.IGNORE_CASE)
 
-        /** 判断是否为网站占位提示（如“加载中……”），避免当作正文落库缓存 */
+        /** 判断是否为网站占位提示（如“加载中……”或“正文内容暂未加载（占位页）”），避免当作正文落库缓存 */
         fun isPlaceholderContent(text: String?): Boolean {
             val t = text?.trim().orEmpty()
             if (t.isEmpty()) return true
+            if (t.contains("正文内容暂未加载") || t.contains("（占位页）")) return true
             return t.length <= 24 && PLACEHOLDER_REGEX.matches(t)
         }
 
