@@ -369,7 +369,7 @@ class LegadoService(
                 val doc = Jsoup.parse(html, currentUrl)
                 val byRule = LegadoRuleEngine.evaluateString(rule?.optString("content"), doc, currentUrl)
                 val rawBody = byRule.ifBlank { WebNovelParser.parseContent(html, currentUrl, null) }
-                decodeBase64ScriptContentIfNeeded(rawBody, doc, rule?.optString("content"))
+                decodeBase64ScriptContent(rawBody, doc, rule?.optString("content"))
             }
 
             if (text.isNotBlank()) {
@@ -600,38 +600,48 @@ class LegadoService(
             ?: fetcher.fetch(url, referer = source.bookSourceUrl).getOrNull()
     }
 
-    /**
-     * 解码常见笔趣阁站点的 `document.writeln(xxx.yy('BASE64'))` 正文防爬脚本。
-     * 若正文不是脚本编码形态，原样返回。
-     */
-    private fun decodeBase64ScriptContentIfNeeded(
-        extractedText: String,
-        doc: org.jsoup.nodes.Document,
-        contentRule: String?
-    ): String {
-        val looksEncoded = extractedText.contains("document.writeln(") || extractedText.length < 40
-        if (!looksEncoded) return extractedText
-
-        val containerHtml = runCatching {
-            val selector = contentRule?.substringBefore('@')?.substringBefore("||")?.trim().orEmpty()
-            if (selector.isNotBlank()) doc.selectFirst(selector)?.html() else null
-        }.getOrNull() ?: doc.selectFirst("#content, #chaptercontent")?.html() ?: return extractedText
-
-        val matches = BASE64_WRITELN_REGEX.findAll(containerHtml).toList()
-        if (matches.isEmpty()) return extractedText
-
-        val decodedLines = matches.mapNotNull { m ->
-            val b64 = m.groupValues[1]
-            runCatching {
-                val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
-                val fragment = String(bytes, Charsets.UTF_8)
-                Jsoup.parse(fragment).text().trim()
-            }.getOrNull()?.takeIf { it.isNotBlank() }
-        }
-        return if (decodedLines.isNotEmpty()) decodedLines.joinToString("\n\n") else extractedText
-    }
-
     companion object {
         private val BASE64_WRITELN_REGEX = Regex("""document\.writeln\([^'"]*['"]([A-Za-z0-9+/=]{12,})['"]\s*\)""")
+        private val PLACEHOLDER_REGEX = Regex("""^(?:正在)?(?:努力)?加载中[.。…]*$|^loading[.。…]*$|^请稍[候后][.。…]*$""", RegexOption.IGNORE_CASE)
+
+        /** 判断是否为网站占位提示（如“加载中……”），避免当作正文落库缓存 */
+        fun isPlaceholderContent(text: String?): Boolean {
+            val t = text?.trim().orEmpty()
+            if (t.isEmpty()) return true
+            return t.length <= 24 && PLACEHOLDER_REGEX.matches(t)
+        }
+
+        /**
+         * 解码常见笔趣阁站点的 `document.writeln(xxx.yy('BASE64'))` 正文防爬脚本。
+         * 若正文不是脚本编码形态，原样返回。
+         */
+        fun decodeBase64ScriptContent(
+            extractedText: String,
+            doc: org.jsoup.nodes.Document,
+            contentRule: String?
+        ): String {
+            val looksEncoded = extractedText.contains("document.writeln(") ||
+                isPlaceholderContent(extractedText) ||
+                extractedText.length < 60
+            if (!looksEncoded) return extractedText
+
+            val containerHtml = runCatching {
+                val selector = contentRule?.substringBefore('@')?.substringBefore("||")?.trim().orEmpty()
+                if (selector.isNotBlank()) doc.selectFirst(selector)?.html() else null
+            }.getOrNull() ?: doc.selectFirst("#content, #chaptercontent")?.html() ?: return extractedText
+
+            val matches = BASE64_WRITELN_REGEX.findAll(containerHtml).toList()
+            if (matches.isEmpty()) return extractedText
+
+            val decodedLines = matches.mapNotNull { m ->
+                val b64 = m.groupValues[1]
+                runCatching {
+                    val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                    val fragment = String(bytes, Charsets.UTF_8)
+                    Jsoup.parse(fragment).text().trim()
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+            }
+            return if (decodedLines.isNotEmpty()) decodedLines.joinToString("\n\n") else extractedText
+        }
     }
 }

@@ -238,7 +238,9 @@ class LibraryRepository(
     suspend fun readChapter(bookId: Long, chapterIndex: Int): String = withContext(Dispatchers.IO) {
         val chapter = chapterDao.find(bookId, chapterIndex) ?: return@withContext ""
         val cached = chapter.cachedContent
-        if (!cached.isNullOrBlank()) return@withContext cached
+        if (!cached.isNullOrBlank() && !LegadoService.isPlaceholderContent(cached)) {
+            return@withContext cached
+        }
 
         val book = bookDao.findById(bookId) ?: return@withContext ""
 
@@ -259,7 +261,7 @@ class LibraryRepository(
     ): String {
         val url = chapter.chapterUrl ?: return ""
 
-        // 1) 优先用 Legado 书源的正文规则（originSourceUrl 指向书源）
+        // 1) 优先用 Legado 书源的正文规则（originSourceUrl 指向书源），支持 Base64 防爬脚本解码与正文分页
         val legadoUrl = book.originSourceUrl
         if (!legadoUrl.isNullOrBlank()) {
             val source = runCatching { legadoSourceDao.find(legadoUrl) }.getOrNull()
@@ -267,33 +269,64 @@ class LibraryRepository(
                 val headers = runCatching {
                     val json = org.json.JSONObject(source.header)
                     buildMap { json.keys().forEach { key -> put(key, json.optString(key, "")) } }
-                }.getOrDefault(emptyMap())
-                val html = webFetcher.fetchRaw(url, headers = headers).getOrNull()
-                if (!html.isNullOrBlank()) {
-                    val doc = org.jsoup.Jsoup.parse(html, url)
-                    val rule = runCatching { org.json.JSONObject(source.ruleContentJson) }.getOrNull()
-                    val raw = LegadoRuleEngine.evaluateString(rule?.optString("content"), doc, url)
-                    if (raw.isNotBlank()) {
-                        val text = purifyForBook(book.id, raw)
-                        chapterDao.updateCached(book.id, chapter.chapterIndex, text)
-                        chapterDao.markDownloadStatus(book.id, chapter.chapterIndex, 1)
-                        return text
+                }.getOrDefault(emptyMap()) + mapOf("Referer" to source.bookSourceUrl)
+
+                val rule = runCatching { org.json.JSONObject(source.ruleContentJson) }.getOrNull()
+                val contentRuleStr = rule?.optString("content")
+                val nextRuleStr = rule?.optString("nextContentUrl").orEmpty()
+
+                val builder = StringBuilder()
+                var currentUrl = LegadoRuleEngine.resolveUrl(source.bookSourceUrl, url)
+                val visited = HashSet<String>()
+                var page = 0
+                while (page < 10 && currentUrl.isNotBlank() && visited.add(currentUrl)) {
+                    page++
+                    val html = webFetcher.fetchRaw(currentUrl, headers = headers).getOrNull() ?: break
+                    val doc = org.jsoup.Jsoup.parse(html, currentUrl)
+                    val extracted = LegadoRuleEngine.evaluateString(contentRuleStr, doc, currentUrl)
+                    val decoded = LegadoService.decodeBase64ScriptContent(extracted, doc, contentRuleStr)
+                    if (!LegadoService.isPlaceholderContent(decoded)) {
+                        if (builder.isNotEmpty()) builder.append("\n\n")
+                        builder.append(decoded.trim())
                     }
+                    if (nextRuleStr.isBlank()) break
+                    val nextRaw = LegadoRuleEngine.evaluateString(nextRuleStr, doc, currentUrl)
+                    val nextUrl = LegadoRuleEngine.resolveUrl(currentUrl, nextRaw)
+                    if (nextUrl.isBlank() || nextUrl == currentUrl) break
+                    currentUrl = nextUrl
+                }
+
+                val raw = builder.toString().trim()
+                if (raw.isNotBlank() && !LegadoService.isPlaceholderContent(raw)) {
+                    val text = purifyForBook(book.id, raw)
+                    chapterDao.updateCached(book.id, chapter.chapterIndex, text)
+                    chapterDao.markDownloadStatus(book.id, chapter.chapterIndex, 1)
+                    return text
                 }
             }
         }
 
-        // 2) 回落到通用书源规则 / 启发式解析
+        // 2) 回落到通用书源规则 / 启发式解析（若静态抓取仍是“加载中……”则自动启用 WebView 执行 JS）
         val rule = book.hostDomain?.let { domain ->
             runCatching { webRuleDao.find(domain) }.getOrNull()
         }
-        val html = webFetcher.fetch(
+        var html = webFetcher.fetch(
             url,
             referer = book.tocUrl,
             forceWebView = rule?.useWebView == true
         ).getOrElse { return "" }
-        val text = WebNovelParser.parseContent(html, url, rule)
-        if (text.isNotBlank()) {
+        var text = WebNovelParser.parseContent(html, url, rule)
+        if (LegadoService.isPlaceholderContent(text)) {
+            val doc = org.jsoup.Jsoup.parse(html, url)
+            text = LegadoService.decodeBase64ScriptContent(text, doc, null)
+        }
+        if (LegadoService.isPlaceholderContent(text)) {
+            val webHtml = webFetcher.fetch(url, referer = book.tocUrl, forceWebView = true).getOrNull()
+            if (!webHtml.isNullOrBlank()) {
+                text = WebNovelParser.parseContent(webHtml, url, rule)
+            }
+        }
+        if (text.isNotBlank() && !LegadoService.isPlaceholderContent(text)) {
             val purified = purifyForBook(book.id, text)
             chapterDao.updateCached(book.id, chapter.chapterIndex, purified)
             chapterDao.markDownloadStatus(book.id, chapter.chapterIndex, 1)
