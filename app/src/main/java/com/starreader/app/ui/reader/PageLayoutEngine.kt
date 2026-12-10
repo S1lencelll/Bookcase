@@ -37,7 +37,9 @@ data class PageData(
     val totalPages: Int,
     val startChar: Int,
     val endChar: Int,
-    val lines: List<PageLine>
+    val lines: List<PageLine>,
+    /** 非空时表示该页为独立整页插画（支持本地 EPUB 路径或在线轻小说插画 URL） */
+    val illustrationUrl: String? = null
 )
 
 /**
@@ -139,6 +141,22 @@ object PageLayoutEngine {
             val rawTrimStart = pos + trimLead
 
             if (trimmed.isNotEmpty()) {
+                // 独立插画段落 `[[img:...]]`：单独占一整页精美展示（不吞字、不断图）
+                val imgMatch = InlineGlyphStore.ILLUSTRATION_REGEX.matchEntire(trimmed)
+                if (imgMatch != null) {
+                    flushPage()
+                    pages.add(
+                        MutablePageBuilder(
+                            startChar = rawTrimStart.coerceIn(0, len),
+                            endChar = paraEnd.coerceIn(0, len),
+                            lines = emptyList(),
+                            illustrationUrl = imgMatch.groupValues[1].trim()
+                        )
+                    )
+                    pos = if (nlIndex == -1) len else nlIndex + 1
+                    continue
+                }
+
                 // 把 ⟦g:URL⟧ 替换成 1 个全角占位符 \u3000 以获得精确 1em 字宽，同时记录图片字映射
                 val indentLen = if (config.firstLineIndent) INDENT.length else 0
                 val glyphMap = HashMap<Int, String>()
@@ -248,7 +266,8 @@ object PageLayoutEngine {
                 totalPages = total,
                 startChar = builder.startChar,
                 endChar = builder.endChar,
-                lines = builder.lines
+                lines = builder.lines,
+                illustrationUrl = builder.illustrationUrl
             )
         }
     }
@@ -256,6 +275,7 @@ object PageLayoutEngine {
     private class MutablePageBuilder(
         val startChar: Int,
         val endChar: Int,
-        val lines: List<PageLine>
+        val lines: List<PageLine>,
+        val illustrationUrl: String? = null
     )
 }

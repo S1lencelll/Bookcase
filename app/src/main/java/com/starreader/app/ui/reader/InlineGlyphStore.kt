@@ -33,23 +33,33 @@ object InlineGlyphStore {
     const val TOKEN_PREFIX = "\u27E6g:"
     const val TOKEN_SUFFIX = "\u27E7"
     val TOKEN_REGEX = Regex("""\u27E6g:([^\u27E7]+)\u27E7""")
+    val ILLUSTRATION_REGEX = Regex("""\[\[img:([^\]]+)]]""")
+    private val SKIP_IMAGE_HINT = Regex("""(logo|icon|avatar|qrcode|erweima|loading|blank|spacer|ads|banner|btn|button|badge|emoji|smile|pixel)""", RegexOption.IGNORE_CASE)
 
     private val memoryCache = LruCache<String, Bitmap>(512)
+    private val illustrationCache = LruCache<String, Bitmap>(24)
     private var cacheDir: File? = null
+    private var illustrationDir: File? = null
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
     fun init(context: Context) {
         if (cacheDir == null) {
             cacheDir = File(context.applicationContext.cacheDir, "inline_glyphs").apply { mkdirs() }
         }
+        if (illustrationDir == null) {
+            illustrationDir = File(context.applicationContext.cacheDir, "chapter_illustrations").apply { mkdirs() }
+        }
     }
 
-    /** O(1) 同步获取内存缓存（供 120Hz 离屏位图绘制直接读取，绝不阻塞主线程） */
+    /** O(1) 同步获取行内图片字内存缓存 */
     fun getCached(url: String): Bitmap? = memoryCache.get(url)
+
+    /** O(1) 同步获取整页插画内存缓存 */
+    fun getCachedIllustration(pathOrUrl: String): Bitmap? = illustrationCache.get(pathOrUrl)
 
     /** 从正文中提取所有行内图片字 URL（去重） */
     fun extractUrls(text: String): List<String> {
@@ -57,20 +67,31 @@ object InlineGlyphStore {
         return TOKEN_REGEX.findAll(text).map { it.groupValues[1] }.distinct().toList()
     }
 
+    /** 从正文中提取所有章节插画路径/URL（去重） */
+    fun extractIllustrationPaths(text: String): List<String> {
+        if (!text.contains("[[img:")) return emptyList()
+        return ILLUSTRATION_REGEX.findAll(text).map { it.groupValues[1].trim() }.filter { it.isNotBlank() }.distinct().toList()
+    }
+
     /** 去除占位符（供朗读 TTS、书摘预览等纯文本场景使用） */
     fun stripTokens(text: String): String {
-        if (!text.contains(TOKEN_PREFIX)) return text
-        return TOKEN_REGEX.replace(text, "")
+        var result = text
+        if (result.contains(TOKEN_PREFIX)) result = TOKEN_REGEX.replace(result, "")
+        if (result.contains("[[img:")) result = ILLUSTRATION_REGEX.replace(result, "")
+        return result
     }
 
     /**
-     * 在 HTML 正文容器提取文字前，将行内单字防爬图替换为 `⟦g:ABS_URL⟧` 标记。
-     * 仅匹配明确的行内文字替代图（路径含 `/toimg/` 或样式带 `1em` / `1.0em` / `inline-block`），不影响普通插画。
+     * 在 HTML 正文容器提取文字前：
+     * 1. 将行内 `1em` 单字防爬图替换为 `⟦g:ABS_URL⟧`；
+     * 2. 将正文内轻小说插画（如 `class="imagecontent"`、普通内容 `<img>`）替换为独立行 `[[img:ABS_URL]]`！
      */
     fun replaceInlineGlyphImages(container: Element, baseUrl: String) {
-        val imgs = container.select("img[src]")
+        val imgs = container.select("img")
         for (img in imgs) {
-            val rawSrc = img.attr("src").trim()
+            val rawSrc = img.attr("data-src").trim()
+                .ifBlank { img.attr("data-original").trim() }
+                .ifBlank { img.attr("src").trim() }
             if (rawSrc.isBlank() || rawSrc.startsWith("data:", ignoreCase = true)) continue
             val style = img.attr("style").lowercase()
             val cls = img.className().lowercase()
@@ -81,17 +102,115 @@ object InlineGlyphStore {
                 style.contains("1em") ||
                 style.contains("1.0em") ||
                 (style.contains("inline-block") && style.contains("vertical-align")) ||
-                cls.contains("imagecontent") ||
                 cls.contains("word") ||
                 (widthAttr != null && widthAttr in 8..36 && heightAttr != null && heightAttr in 8..36)
 
+            val absUrl = runCatching { java.net.URI(baseUrl).resolve(rawSrc).toString() }.getOrDefault(rawSrc)
+            if (!absUrl.startsWith("http://", true) && !absUrl.startsWith("https://", true)) continue
+
             if (isInlineGlyph) {
-                val absUrl = runCatching { java.net.URI(baseUrl).resolve(rawSrc).toString() }.getOrDefault(rawSrc)
-                if (absUrl.startsWith("http://", true) || absUrl.startsWith("https://", true)) {
-                    img.replaceWith(org.jsoup.nodes.TextNode("$TOKEN_PREFIX$absUrl$TOKEN_SUFFIX"))
+                img.replaceWith(org.jsoup.nodes.TextNode("$TOKEN_PREFIX$absUrl$TOKEN_SUFFIX"))
+            } else {
+                // 轻小说正文插画（过滤掉明显的图标/广告/二维码等杂图）
+                val isTinyNoise = (widthAttr != null && widthAttr < 80) || (heightAttr != null && heightAttr < 80)
+                if (!isTinyNoise && !SKIP_IMAGE_HINT.containsMatchIn(absUrl) && !SKIP_IMAGE_HINT.containsMatchIn(cls)) {
+                    img.replaceWith(org.jsoup.nodes.TextNode("\n[[img:$absUrl]]\n"))
                 }
             }
         }
+    }
+
+    /**
+     * 并发预加载本章所有缺失的整页插画（支持本地 EPUB 文件路径与在线 HTTP/HTTPS URL）。
+     * @return 新就绪的插画数量（>0 时触发离屏位图刷新即可立即显示）
+     */
+    suspend fun prefetchIllustrations(pathsOrUrls: Collection<String>, referer: String? = null): Int = withContext(Dispatchers.IO) {
+        val missing = pathsOrUrls.filter { illustrationCache.get(it) == null }
+        if (missing.isEmpty()) return@withContext 0
+
+        val sem = Semaphore(4)
+        var newlyLoaded = 0
+        coroutineScope {
+            missing.map { target ->
+                async {
+                    sem.withPermit {
+                        val bmp = loadIllustrationBitmap(target, referer)
+                        if (bmp != null) {
+                            illustrationCache.put(target, bmp)
+                            newlyLoaded++
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+        newlyLoaded
+    }
+
+    private fun loadIllustrationBitmap(pathOrUrl: String, referer: String?): Bitmap? {
+        // 1. 本地 EPUB 插画文件
+        if (!pathOrUrl.startsWith("http://", true) && !pathOrUrl.startsWith("https://", true)) {
+            val f = File(pathOrUrl)
+            if (!f.exists() || f.length() <= 0L) return null
+            return decodeDownsampledFile(f, maxEdgePx = 1440)
+        }
+
+        // 2. 在线插画：先查本地磁盘缓存
+        val file = illustrationDir?.let { File(it, "${md5(pathOrUrl)}.img") }
+        if (file != null && file.exists() && file.length() > 0L) {
+            val cached = decodeDownsampledFile(file, maxEdgePx = 1440)
+            if (cached != null) return cached
+        }
+
+        return runCatching {
+            val hostOrigin = runCatching {
+                val u = java.net.URI(pathOrUrl)
+                "${u.scheme}://${u.host}/"
+            }.getOrNull()
+            val reqBuilder = Request.Builder()
+                .url(pathOrUrl)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36")
+            val effectiveReferer = referer?.takeIf { it.isNotBlank() } ?: hostOrigin
+            if (!effectiveReferer.isNullOrBlank()) {
+                reqBuilder.header("Referer", effectiveReferer)
+            }
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val bytes = resp.body?.bytes() ?: return@use null
+                if (bytes.size < 256) return@use null
+                if (file != null) {
+                    runCatching { file.writeBytes(bytes) }
+                }
+                decodeDownsampledBytes(bytes, maxEdgePx = 1440)
+            }
+        }.getOrNull()
+    }
+
+    private fun decodeDownsampledFile(file: File, maxEdgePx: Int): Bitmap? = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val sample = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxEdgePx)
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+    }.getOrNull()
+
+    private fun decodeDownsampledBytes(bytes: ByteArray, maxEdgePx: Int): Bitmap? = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val sample = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxEdgePx)
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }.getOrNull()
+
+    private fun computeInSampleSize(w: Int, h: Int, maxEdge: Int): Int {
+        var sample = 1
+        var curW = w
+        var curH = h
+        while (curW > maxEdge || curH > maxEdge) {
+            sample *= 2
+            curW /= 2
+            curH /= 2
+        }
+        return sample.coerceAtLeast(1)
     }
 
     /**

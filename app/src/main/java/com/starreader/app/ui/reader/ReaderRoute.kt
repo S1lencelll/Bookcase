@@ -351,6 +351,7 @@ fun ReaderRoute(
         bookTitle = book?.title ?: "",
         bookAuthor = book?.author ?: "",
         bookCoverPath = book?.coverPath,
+        bookReferer = book?.originSourceUrl ?: book?.tocUrl,
         overallPercent = book?.progressPercent ?: 0f,
         nextChapterPreview = nextChapterPreview,
         prevChapterPreview = prevChapterPreview,
@@ -674,6 +675,7 @@ private fun ReaderContent(
     bookTitle: String,
     bookAuthor: String,
     bookCoverPath: String?,
+    bookReferer: String?,
     overallPercent: Float,
     nextChapterPreview: Pair<String, String>?,
     prevChapterPreview: Pair<String, String>?,
@@ -812,12 +814,12 @@ private fun ReaderContent(
 
         // 格式化后的正文（支持首行缩进）；润色模式下用润色文本
         val rawContent = state.displayContent
-        // 分页/仿真翻页模式无法内联图片，把占位符换成文字；滚动模式保留给图片渲染
+        // 全屏位图翻页与滚动模式均保留 [[img:...]] 原生渲染整页/行内插画，仅旧平移模式降级文字
         val contentForMode = remember(rawContent, settings.pageMode) {
-            if (settings.pageMode == PageMode.SCROLL) {
-                rawContent
-            } else {
+            if (settings.pageMode == PageMode.PAGE) {
                 rawContent.replace(ILLUSTRATION_STRIP_REGEX, "〔插图〕")
+            } else {
+                rawContent
             }
         }
         val formattedContent = remember(contentForMode, settings.firstLineIndent) {
@@ -896,13 +898,18 @@ private fun ReaderContent(
         var prevChapterLastPage by remember(prevChapterPreview, layouts) { mutableStateOf<PageData?>(null) }
         var glyphVersion by remember { mutableIntStateOf(0) }
 
-        // 后台并发预加载本章行内防爬图片字（下载完自动触发离屏位图刷新）
-        LaunchedEffect(state.loadToken, contentForMode) {
-            val urls = InlineGlyphStore.extractUrls(contentForMode)
-            if (urls.isNotEmpty()) {
-                val loaded = InlineGlyphStore.prefetchAll(urls)
-                if (loaded > 0) glyphVersion++
+        // 后台并发预加载本章行内防爬图片字与轻小说/EPUB 整页插画（下载完自动触发离屏位图刷新）
+        LaunchedEffect(state.loadToken, contentForMode, bookReferer) {
+            val glyphUrls = InlineGlyphStore.extractUrls(contentForMode)
+            val illusUrls = InlineGlyphStore.extractIllustrationPaths(contentForMode)
+            var loaded = 0
+            if (glyphUrls.isNotEmpty()) {
+                loaded += InlineGlyphStore.prefetchAll(glyphUrls, referer = bookReferer)
             }
+            if (illusUrls.isNotEmpty()) {
+                loaded += InlineGlyphStore.prefetchIllustrations(illusUrls, referer = bookReferer)
+            }
+            if (loaded > 0) glyphVersion++
         }
 
         LaunchedEffect(state.loadToken, contentForMode, layouts, isFullScreenCanvasMode) {
@@ -1039,6 +1046,7 @@ private fun ReaderContent(
                             paragraphs = paragraphs,
                             textStyle = textStyle,
                             paragraphSpacingDp = settings.paragraphSpacingDp,
+                            bookReferer = bookReferer,
                             initialParagraphIndex = paragraphIndexAt(
                                 paragraphs,
                                 if (state.initialCharOffset == Int.MAX_VALUE) formattedContent.length else state.initialCharOffset
@@ -1284,6 +1292,7 @@ private fun ScrollReader(
     paragraphs: List<Paragraph>,
     textStyle: TextStyle,
     paragraphSpacingDp: Int,
+    bookReferer: String? = null,
     initialParagraphIndex: Int,
     loadToken: Int,
     highlightCharRange: IntRange?,
@@ -1359,17 +1368,20 @@ private fun ScrollReader(
                         paragraph.startChar < highlightCharRange.last &&
                         (paragraph.startChar + paragraph.text.length) > highlightCharRange.first
 
-                    val imageMatch = ILLUSTRATION_REGEX.find(paragraph.text)
+                    val imageMatch = ILLUSTRATION_REGEX.find(paragraph.text.trim())
                     if (imageMatch != null) {
-                        // EPUB 插图：占位符段落直接渲染成图片
-                        val path = imageMatch.groupValues[1]
+                        // EPUB 本地插图 + 轻小说在线插画（自动携带 Referer）
+                        val path = imageMatch.groupValues[1].trim()
                         val context = LocalContext.current
-    LaunchedEffect(Unit) { InlineGlyphStore.init(context) }
+                        val isRemote = path.startsWith("http://", true) || path.startsWith("https://", true)
+                        val reqBuilder = coil.request.ImageRequest.Builder(context)
+                            .data(if (isRemote) path else java.io.File(path))
+                            .crossfade(true)
+                        if (isRemote && !bookReferer.isNullOrBlank()) {
+                            reqBuilder.addHeader("Referer", bookReferer)
+                        }
                         AsyncImage(
-                            model = coil.request.ImageRequest.Builder(context)
-                                .data(java.io.File(path))
-                                .crossfade(true)
-                                .build(),
+                            model = reqBuilder.build(),
                             contentDescription = "插图",
                             contentScale = androidx.compose.ui.layout.ContentScale.Fit,
                             modifier = Modifier

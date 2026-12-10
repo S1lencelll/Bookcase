@@ -213,7 +213,33 @@ class PageBitmapPool {
             canvas.drawText(ellipsized, canvas.width * 0.5f, style.headerCenterY, headerPaint)
         }
 
-        // 2. 正文与划线高亮
+        // 2. 整页插画模式（轻小说 / EPUB 插图居中自适应铺展）
+        val illusUrl = page.illustrationUrl
+        if (!illusUrl.isNullOrBlank()) {
+            val illusBmp = InlineGlyphStore.getCachedIllustration(illusUrl)
+            val availW = contentWidth
+            val availH = (style.footerCenterY - style.contentTopPx - 24f * style.density).coerceAtLeast(1f)
+            if (illusBmp != null && !illusBmp.isRecycled && illusBmp.width > 0 && illusBmp.height > 0) {
+                val scale = minOf(availW / illusBmp.width.toFloat(), availH / illusBmp.height.toFloat())
+                val drawW = illusBmp.width * scale
+                val drawH = illusBmp.height * scale
+                val left = style.paddingLeftPx + (availW - drawW) * 0.5f
+                val top = style.contentTopPx + (availH - drawH) * 0.5f
+                drawRect.set(left, top, left + drawW, top + drawH)
+                glyphPaint.colorFilter = null
+                canvas.drawBitmap(illusBmp, null, drawRect, glyphPaint)
+            } else {
+                footerPaint.apply {
+                    textSize = style.headerTextSizePx * 1.15f
+                    typeface = Typeface.DEFAULT
+                    color = withAlpha(style.themeTextColor, 0.42f)
+                    textAlign = Paint.Align.CENTER
+                }
+                canvas.drawText("插画加载中…", canvas.width * 0.5f, style.contentTopPx + availH * 0.5f, footerPaint)
+            }
+        }
+
+        // 2b. 正文与划线高亮
         bodyPaint.apply {
             textSize = style.textSizePx
             typeface = style.typeface
