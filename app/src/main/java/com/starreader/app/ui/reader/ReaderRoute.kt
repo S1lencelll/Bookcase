@@ -818,6 +818,8 @@ private fun ReaderContent(
         val contentForMode = remember(rawContent, settings.pageMode) {
             if (settings.pageMode == PageMode.PAGE) {
                 rawContent.replace(ILLUSTRATION_STRIP_REGEX, "〔插图〕")
+            } else if (rawContent.contains("[[img:")) {
+                InlineGlyphStore.ILLUSTRATION_REGEX.replace(rawContent) { "\n${it.value}\n" }
             } else {
                 rawContent
             }

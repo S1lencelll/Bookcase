@@ -93,6 +93,13 @@ object PageLayoutEngine {
             )
         }
 
+        // 确保每个 `[[img:...]]` 独占一行（即使 Jsoup.text() 把多张插图折叠在同一行里）
+        val normalizedText = if (rawText.contains("[[img:")) {
+            InlineGlyphStore.ILLUSTRATION_REGEX.replace(rawText) { "\n${it.value}\n" }
+        } else {
+            rawText
+        }
+
         val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG or TextPaint.SUBPIXEL_TEXT_FLAG).apply {
             textSize = config.textSizePx
             typeface = config.typeface
@@ -126,11 +133,11 @@ object PageLayoutEngine {
         }
 
         var pos = 0
-        val len = rawText.length
+        val len = normalizedText.length
         while (pos < len) {
-            val nlIndex = rawText.indexOf('\n', pos)
+            val nlIndex = normalizedText.indexOf('\n', pos)
             val paraEnd = if (nlIndex == -1) len else nlIndex
-            val rawPara = rawText.substring(pos, paraEnd)
+            val rawPara = normalizedText.substring(pos, paraEnd)
 
             // 去除段首多余空白，再按配置决定是否添加两个全角空格缩进
             var trimLead = 0
