@@ -228,10 +228,11 @@ class PageBitmapPool {
             canvas.drawText(ellipsized, canvas.width * 0.5f, style.headerCenterY, headerPaint)
         }
 
-        // 2. 整页插画模式（轻小说 / EPUB 插图居中自适应铺展）
+        // 2. 整页插画模式（轻小说 / EPUB 插图居中自适应铺展，本地 EPUB 图同步秒解不闪占位字）
         val illusUrl = page.illustrationUrl
         if (!illusUrl.isNullOrBlank()) {
-            val illusBmp = InlineGlyphStore.getCachedIllustration(illusUrl)
+            val illusBmp = InlineGlyphStore.getOrLoadLocalIllustrationSync(illusUrl)
+                ?: InlineGlyphStore.getCachedIllustration(illusUrl)
             val availW = contentWidth
             val availH = (style.footerCenterY - style.contentTopPx - 24f * style.density).coerceAtLeast(1f)
             if (illusBmp != null && !illusBmp.isRecycled && illusBmp.width > 0 && illusBmp.height > 0) {

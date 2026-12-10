@@ -197,8 +197,8 @@ class EpubImporter(private val context: Context) {
     }
 
     /**
-     * 把章节 HTML 里的 `<img src>` 解压到本地，并替换成 `[[img:绝对路径]]` 占位符。
-     * 阅读页识别到占位符就用 Coil 渲染成图片。
+     * 把章节 HTML 里的 `<img src>` 与 SVG `<image xlink:href / href>` 解压到本地，
+     * 并替换成 `[[img:绝对路径]]` 占位符。阅读页识别到占位符即渲染高清插画。
      */
     private fun extractAndReplaceImages(
         zip: ZipFile,
@@ -210,28 +210,33 @@ class EpubImporter(private val context: Context) {
         val baseDir = if (chapterDir.isEmpty()) "" else "$chapterDir/"
         val images = ArrayList<String>(4)
 
-        val regex = Regex(
-            "<img[^>]*?src\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-        )
-
-        val replaced = regex.replace(html) { match ->
-            val src = match.groupValues[1]
-            if (src.startsWith("data:", ignoreCase = true)) return@replace ""
-
+        fun saveAndPlaceholder(rawSrc: String): String {
+            val src = rawSrc.trim()
+            if (src.isEmpty() || src.startsWith("data:", ignoreCase = true)) return ""
             val entryPath = resolvePath(baseDir, src)
-            val bytes = runCatching { readZipEntry(zip, entryPath) }.getOrNull()
-                ?: return@replace ""
-            if (bytes.size > 8 * 1024 * 1024) return@replace ""
+            val bytes = runCatching { readZipEntry(zip, entryPath) }.getOrNull() ?: return ""
+            if (bytes.isEmpty() || bytes.size > 12 * 1024 * 1024) return ""
 
             val ext = entryPath.substringAfterLast('.', "jpg").lowercase().take(5)
             val target = File(imagesDir.apply { mkdirs() }, "${UUID.randomUUID()}.$ext")
             val ok = runCatching { target.writeBytes(bytes) }.isSuccess
-            if (!ok) return@replace ""
+            if (!ok) return ""
 
             images.add(target.absolutePath)
-            "\n[[img:${target.absolutePath}]]\n"
+            return "\n[[img:${target.absolutePath}]]\n"
         }
+
+        val imgRegex = Regex(
+            "<img[^>]*?src\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        val svgImageRegex = Regex(
+            "<image[^>]*?(?:xlink:)?href\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+
+        val step1 = imgRegex.replace(html) { match -> saveAndPlaceholder(match.groupValues[1]) }
+        val replaced = svgImageRegex.replace(step1) { match -> saveAndPlaceholder(match.groupValues[1]) }
 
         return replaced to images
     }
@@ -485,10 +490,20 @@ class EpubImporter(private val context: Context) {
         href.substringBefore('#').trimStart('/').lowercase()
 
     private fun readZipEntry(zip: ZipFile, path: String): ByteArray? {
-        val entry = zip.getEntry(path)
-            ?: zip.getEntry(runCatching { URLDecoder.decode(path, "UTF-8") }.getOrDefault(path))
-            ?: return null
-        return zip.getInputStream(entry).use { it.readBytes() }
+        val decoded = runCatching { URLDecoder.decode(path, "UTF-8") }.getOrDefault(path)
+        var entry = zip.getEntry(path) ?: zip.getEntry(decoded)
+        if (entry == null) {
+            val entries = zip.entries()
+            while (entries.hasMoreElements()) {
+                val cand = entries.nextElement()
+                if (cand.name.equals(path, ignoreCase = true) || cand.name.equals(decoded, ignoreCase = true)) {
+                    entry = cand
+                    break
+                }
+            }
+        }
+        val found = entry ?: return null
+        return zip.getInputStream(found).use { it.readBytes() }
     }
 
     private fun queryDisplayName(uri: Uri): String? {

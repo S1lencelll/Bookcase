@@ -61,6 +61,24 @@ object InlineGlyphStore {
     /** O(1) 同步获取整页插画内存缓存 */
     fun getCachedIllustration(pathOrUrl: String): Bitmap? = illustrationCache.get(pathOrUrl)
 
+    /**
+     * 供离屏位图渲染线程使用：若为本地 EPUB 插画文件且尚未进入内存缓存，
+     * 直接同步从磁盘解码并写入缓存，确保首帧秒出插图不闪现「插画加载中…」。
+     */
+    fun getOrLoadLocalIllustrationSync(pathOrUrl: String): Bitmap? {
+        illustrationCache.get(pathOrUrl)?.let { return it }
+        if (pathOrUrl.startsWith("http://", ignoreCase = true) ||
+            pathOrUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            return null
+        }
+        val f = File(pathOrUrl)
+        if (!f.exists() || f.length() <= 0L) return null
+        val bmp = decodeDownsampledFile(f, maxEdgePx = 1440) ?: return null
+        illustrationCache.put(pathOrUrl, bmp)
+        return bmp
+    }
+
     /** 从正文中提取所有行内图片字 URL（去重） */
     fun extractUrls(text: String): List<String> {
         if (!text.contains(TOKEN_PREFIX)) return emptyList()

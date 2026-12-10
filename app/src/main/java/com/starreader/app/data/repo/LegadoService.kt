@@ -232,12 +232,31 @@ class LegadoService(
 
     // ---------------- 搜索 ----------------
 
+    /** 单源搜索结果：区分正常书单与「需用户前往网页完成搜索验证/登录」 */
+    sealed class SearchSourceResult {
+        data class Books(val list: List<SourceBook>) : SearchSourceResult()
+        data class NeedVerify(
+            val source: LegadoSourceEntity,
+            val verifyUrl: String,
+            val reason: String
+        ) : SearchSourceResult()
+    }
+
     suspend fun search(
         source: LegadoSourceEntity,
         keyword: String,
         page: Int = 1
-    ): List<SourceBook> = withContext(Dispatchers.IO) {
-        if (source.searchUrl.isBlank()) return@withContext emptyList()
+    ): List<SourceBook> = when (val r = searchChecked(source, keyword, page)) {
+        is SearchSourceResult.Books -> r.list
+        is SearchSourceResult.NeedVerify -> emptyList()
+    }
+
+    suspend fun searchChecked(
+        source: LegadoSourceEntity,
+        keyword: String,
+        page: Int = 1
+    ): SearchSourceResult = withContext(Dispatchers.IO) {
+        if (source.searchUrl.isBlank()) return@withContext SearchSourceResult.Books(emptyList())
 
         // 先拆出 ,{...} 配置以获知 charset（支持 GBK/GB18030 搜索编码）与相对路径拼接
         val (urlTemplate, options) = splitUrlOptions(source.searchUrl.trim())
@@ -252,7 +271,7 @@ class LegadoService(
                 .replace("{{page}}", page.toString())
         )
         if (!resolvedUrl.startsWith("http://", true) && !resolvedUrl.startsWith("https://", true)) {
-            return@withContext emptyList()
+            return@withContext SearchSourceResult.Books(emptyList())
         }
 
         val headers = parseHeaders(source.header) + options.headers + mapOf("Referer" to source.bookSourceUrl)
@@ -260,17 +279,42 @@ class LegadoService(
             ?.replace("{{key}}", encodedKey)
             ?.replace("{{page}}", page.toString())
 
-        val rawResponse = fetcher.fetchRaw(
+        val meta = fetcher.fetchRawWithMeta(
             url = resolvedUrl,
             method = options.method,
             body = body,
             headers = headers,
             forceEncoding = options.charset,
             sourceUrl = source.bookSourceUrl
-        ).getOrElse { return@withContext emptyList() }
+        ).getOrElse { return@withContext SearchSourceResult.Books(emptyList()) }
 
-        val rule = runCatching { JSONObject(source.ruleSearchJson) }.getOrNull() ?: return@withContext emptyList()
-        parseBookList(rawResponse, resolvedUrl, rule, source, fallbackKind = null)
+        val rawResponse = meta.body
+        val rule = runCatching { JSONObject(source.ruleSearchJson) }.getOrNull()
+            ?: return@withContext SearchSourceResult.Books(emptyList())
+        val parsed = parseBookList(rawResponse, meta.finalUrl.ifBlank { resolvedUrl }, rule, source, fallbackKind = null)
+        if (parsed.isNotEmpty()) {
+            return@withContext SearchSourceResult.Books(parsed)
+        }
+
+        // 识别站点搜索验证码（如哔哩轻小说「搜索验证」）或需登录搜索（如 Wenku8）
+        if (rawResponse.contains("<title>搜索验证</title>", ignoreCase = true) ||
+            rawResponse.contains("请输入图片中的验证码") ||
+            rawResponse.contains("checkcode.php", ignoreCase = true)
+        ) {
+            return@withContext SearchSourceResult.NeedVerify(
+                source = source,
+                verifyUrl = source.bookSourceUrl,
+                reason = "「${source.bookSourceName}」开启了搜索验证码，请在内置网页搜一次完成验证后点右上角保存（30分钟免验证）"
+            )
+        }
+        if (looksLikeLoginRequired(meta.finalUrl.ifBlank { resolvedUrl }, rawResponse)) {
+            return@withContext SearchSourceResult.NeedVerify(
+                source = source,
+                verifyUrl = source.loginUrl?.takeIf { it.isNotBlank() } ?: source.bookSourceUrl,
+                reason = "「${source.bookSourceName}」需要登录后才能搜索全站书库"
+            )
+        }
+        SearchSourceResult.Books(emptyList())
     }
 
     // ---------------- 详情 / 目录 / 正文 ----------------

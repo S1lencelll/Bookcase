@@ -66,6 +66,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun SourceLoginDialog(
     source: LegadoSourceEntity,
+    overrideInitialUrl: String? = null,
     onDismiss: () -> Unit,
     onSaveLogin: suspend (currentUrl: String?, userAgent: String?) -> Boolean,
     onClearLogin: suspend () -> Unit,
@@ -73,8 +74,9 @@ fun SourceLoginDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val initialUrl = remember(source.bookSourceUrl, source.loginUrl) {
-        source.loginUrl?.takeIf { it.isNotBlank() }
+    val initialUrl = remember(source.bookSourceUrl, source.loginUrl, overrideInitialUrl) {
+        overrideInitialUrl?.takeIf { it.isNotBlank() }
+            ?: source.loginUrl?.takeIf { it.isNotBlank() }
             ?: SourceCookieStore.resolveLoginUrl(source.bookSourceUrl)
     }
     var currentUrl by remember { mutableStateOf(initialUrl) }
@@ -148,7 +150,7 @@ fun SourceLoginDialog(
                                 saving = true
                                 val ua = webViewRef?.settings?.userAgentString
                                 scope.launch {
-                                    val ok = runCatching { onSaveLogin(currentUrl, ua) }.getOrDefault(false)
+                                    val ok = runCatching { onSaveLogin(webViewRef?.url ?: currentUrl, ua) }.getOrDefault(false)
                                     saving = false
                                     if (ok) {
                                         onSaved("已保存「${source.bookSourceName}」登录状态，正在自动刷新书单！", true)

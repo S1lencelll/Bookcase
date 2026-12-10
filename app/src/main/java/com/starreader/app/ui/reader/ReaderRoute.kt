@@ -831,7 +831,11 @@ private fun ReaderContent(
                 contentForMode.lineSequence()
                     .map { line ->
                         val trimmed = line.trimStart(' ', '\t', '\u3000')
-                        if (trimmed.isEmpty()) "" else "\u3000\u3000$trimmed"
+                        when {
+                            trimmed.isEmpty() -> ""
+                            trimmed.startsWith("[[img:") && trimmed.endsWith("]]") -> trimmed
+                            else -> "\u3000\u3000$trimmed"
+                        }
                     }
                     .joinToString("\n")
             }
@@ -927,12 +931,12 @@ private fun ReaderContent(
 
         LaunchedEffect(nextChapterPreview, layouts, isFullScreenCanvasMode) {
             if (isFullScreenCanvasMode && nextChapterPreview != null && fullPageContentW > 1 && fullPageContentH > 1) {
-                nextChapterFirstPage = pagesFor(nextChapterPreview.second.replace(ILLUSTRATION_STRIP_REGEX, "〔插图〕")).firstOrNull()
+                nextChapterFirstPage = pagesFor(nextChapterPreview.second).firstOrNull()
             }
         }
         LaunchedEffect(prevChapterPreview, layouts, isFullScreenCanvasMode) {
             if (isFullScreenCanvasMode && prevChapterPreview != null && fullPageContentW > 1 && fullPageContentH > 1) {
-                prevChapterLastPage = pagesFor(prevChapterPreview.second.replace(ILLUSTRATION_STRIP_REGEX, "〔插图〕")).lastOrNull()
+                prevChapterLastPage = pagesFor(prevChapterPreview.second).lastOrNull()
             }
         }
 
@@ -1373,7 +1377,8 @@ private fun ScrollReader(
                         paragraph.startChar < highlightCharRange.last &&
                         (paragraph.startChar + paragraph.text.length) > highlightCharRange.first
 
-                    val imageMatch = ILLUSTRATION_REGEX.find(paragraph.text.trim())
+                    val trimmedPara = paragraph.text.trim { it.isWhitespace() || it == '\u3000' }
+                    val imageMatch = ILLUSTRATION_REGEX.find(trimmedPara)
                     if (imageMatch != null) {
                         // EPUB 本地插图 + 轻小说在线插画（自动携带 Referer）
                         val path = imageMatch.groupValues[1].trim()

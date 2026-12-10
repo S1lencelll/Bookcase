@@ -37,6 +37,7 @@ data class ExploreState(
     val loading: Boolean = false,
     val failed: Boolean = false,
     val hasMore: Boolean = true,
+    val debugInfo: String? = null,
     val needLoginReason: String? = null
 )
 
@@ -57,6 +58,15 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
     private val _results = MutableStateFlow<List<SourceBook>>(emptyList())
     val results: StateFlow<List<SourceBook>> = _results.asStateFlow()
+
+    data class SearchVerifyHint(
+        val source: LegadoSourceEntity,
+        val verifyUrl: String,
+        val reason: String
+    )
+
+    private val _searchVerifyHints = MutableStateFlow<List<SearchVerifyHint>>(emptyList())
+    val searchVerifyHints: StateFlow<List<SearchVerifyHint>> = _searchVerifyHints.asStateFlow()
 
     private val _searchedKeyword = MutableStateFlow("")
     val searchedKeyword: StateFlow<String> = _searchedKeyword.asStateFlow()
@@ -154,18 +164,11 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
     }
 
     suspend fun saveSourceLogin(source: LegadoSourceEntity, currentUrl: String?, userAgent: String?): Boolean {
-        val ok = repository.saveSourceLoginState(source.bookSourceUrl, currentUrl, userAgent)
-        if (ok && _explore.value.source?.bookSourceUrl == source.bookSourceUrl) {
-            reloadCurrentExplore()
-        }
-        return ok
+        return repository.saveSourceLoginState(source.bookSourceUrl, currentUrl, userAgent)
     }
 
     suspend fun clearSourceLogin(source: LegadoSourceEntity) {
         repository.clearSourceLoginState(source.bookSourceUrl)
-        if (_explore.value.source?.bookSourceUrl == source.bookSourceUrl) {
-            reloadCurrentExplore()
-        }
     }
 
     fun loadMore() {
@@ -173,7 +176,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
         val source = state.source ?: return
         if (state.loading || !state.hasMore) return
         val remotePaging = "{{page}}" in state.categories[state.category].url
-        _explore.value = state.copy(loading = true, failed = false, needLoginReason = null)
+        _explore.value = state.copy(loading = true, failed = false, needLoginReason = null, debugInfo = null)
         exploreJob = viewModelScope.launch {
             try {
                 val freshSource = repository.getLegadoSource(source.bookSourceUrl) ?: source
@@ -186,8 +189,14 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                                 loading = false,
                                 failed = false,
                                 hasMore = false,
+                                debugInfo = result.debugInfo,
                                 needLoginReason = result.reason
                             )
+                            return@launch
+                        }
+                        is ExploreLoadResult.EmptyParsed -> {
+                            _explore.value = state.copy(loading = false, failed = false, hasMore = false,
+                                needLoginReason = null, debugInfo = result.debugInfo)
                             return@launch
                         }
                         is ExploreLoadResult.Error -> {
@@ -257,31 +266,44 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
         _searchedKeyword.value = text
         _searching.value = true
+        _searchVerifyHints.value = emptyList()
         viewModelScope.launch {
             val semaphore = Semaphore(4)
             val collected = coroutineScope {
                 enabled.map { source ->
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
-                            runCatching { legado.search(source, text) }.getOrDefault(emptyList())
+                            runCatching { legado.searchChecked(source, text) }
+                                .getOrDefault(LegadoService.SearchSourceResult.Books(emptyList()))
                         }
                     }
                 }.awaitAll()
             }
 
-            // 按「书名 + 作者」合并去重，保留来源最多的那条
+            // 按「书名 + 作者」合并去重，同时收集触发搜索验证/登录拦截的书源提示
             val merged = LinkedHashMap<String, SourceBook>()
-            collected.flatten().forEach { book ->
-                val key = "${book.name.trim()}#${book.author.trim()}"
-                val existing = merged[key]
-                if (existing == null || existing.coverUrl == null) {
-                    merged[key] = book
+            val verifyHints = ArrayList<SearchVerifyHint>()
+            collected.forEach { res ->
+                when (res) {
+                    is LegadoService.SearchSourceResult.Books -> {
+                        res.list.forEach { book ->
+                            val key = "${book.name.trim()}#${book.author.trim()}"
+                            val existing = merged[key]
+                            if (existing == null || existing.coverUrl == null) {
+                                merged[key] = book
+                            }
+                        }
+                    }
+                    is LegadoService.SearchSourceResult.NeedVerify -> {
+                        verifyHints.add(SearchVerifyHint(res.source, res.verifyUrl, res.reason))
+                    }
                 }
             }
 
             _results.value = merged.values.sortedBy { it.name }
+            _searchVerifyHints.value = verifyHints
             _searching.value = false
-            if (merged.isEmpty()) {
+            if (merged.isEmpty() && verifyHints.isEmpty()) {
                 _message.value = "没有搜到结果，可能书源规则失效或该源不支持搜索"
             }
         }
@@ -385,12 +407,13 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
             val (enrichedBook, chapters) = withContext(Dispatchers.IO) {
                 val info = runCatching { legado.loadBookInfo(source, book.bookUrl) }.getOrNull()
                 val tocUrl = info?.bookUrl?.takeIf { it.isNotBlank() } ?: book.bookUrl
-                val mergedCover = info?.coverUrl?.takeIf { LegadoRuleEngine.isValidCoverUrl(it) }
-                    ?: book.coverUrl?.takeIf { LegadoRuleEngine.isValidCoverUrl(it) }
+                val covers = (listOfNotNull(book.coverUrl, info?.coverUrl) + info?.alternativeCoverUrls.orEmpty())
+                    .filter { LegadoRuleEngine.isValidCoverUrl(it) }.distinct()
                 val mergedBook = book.copy(
                     bookUrl = tocUrl,
                     author = book.author.ifBlank { info?.author.orEmpty() },
-                    coverUrl = mergedCover,
+                    coverUrl = covers.firstOrNull(),
+                    alternativeCoverUrls = covers.drop(1),
                     intro = book.intro ?: info?.intro
                 )
                 val list = runCatching { legado.loadToc(source, tocUrl) }.getOrDefault(emptyList())

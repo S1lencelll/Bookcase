@@ -92,11 +92,14 @@ fun DiscoverRoute(
     val explore by viewModel.explore.collectAsStateWithLifecycle()
     LaunchedEffect(exploreSources) {
         val selected = exploreSources.find { it.bookSourceUrl == explore.source?.bookSourceUrl } ?: exploreSources.firstOrNull()
-        if (selected != explore.source) viewModel.selectExplore(selected)
+        if (selected?.bookSourceUrl != explore.source?.bookSourceUrl || selected?.rawJson != explore.source?.rawJson) {
+            viewModel.selectExplore(selected)
+        }
     }
     val enabledCount by viewModel.enabledCount.collectAsStateWithLifecycle()
     val searching by viewModel.searching.collectAsStateWithLifecycle()
     val results by viewModel.results.collectAsStateWithLifecycle()
+    val searchVerifyHints by viewModel.searchVerifyHints.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val importing by viewModel.importing.collectAsStateWithLifecycle()
     val testing by viewModel.testing.collectAsStateWithLifecycle()
@@ -107,6 +110,7 @@ fun DiscoverRoute(
     var showSourceManager by remember { mutableStateOf(false) }
     var selectedBook by remember { mutableStateOf<SourceBook?>(null) }
     var loginTarget by remember { mutableStateOf<LegadoSourceEntity?>(null) }
+    var loginOverrideUrl by remember { mutableStateOf<String?>(null) }
     var cookieRefreshTick by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(message) {
@@ -229,6 +233,7 @@ fun DiscoverRoute(
                             if (explore.needLoginReason != null && explore.source != null) {
                                 NeedLoginGuideCard(
                                     reason = explore.needLoginReason!!,
+                                    debug = explore.debugInfo,
                                     onGoLogin = { loginTarget = explore.source }
                                 )
                             } else {
@@ -242,13 +247,16 @@ fun DiscoverRoute(
                                 if (label.isNotEmpty()) Box(
                                     Modifier.fillMaxWidth().clickable(enabled = explore.failed) { viewModel.loadMore() }.padding(12.dp),
                                     contentAlignment = Alignment.Center
-                                ) { Text(label, fontSize = 12.sp) }
+                                ) { Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(label, fontSize = 12.sp)
+                                    if (explore.books.isEmpty() && !explore.loading && !explore.failed) ExploreDiagnostics(explore.debugInfo)
+                                } }
                             }
                         }
                     }
                 }
             }
-        } else if (results.isEmpty() && !searching) {
+        } else if (results.isEmpty() && searchVerifyHints.isEmpty() && !searching) {
             EmptyDiscover()
         } else {
             LazyColumn(
@@ -257,6 +265,46 @@ fun DiscoverRoute(
                     .padding(bottom = 80.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                items(searchVerifyHints, key = { "verify_${it.source.bookSourceUrl}" }) { hint ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "🔒 ${hint.source.bookSourceName} 需要验证/登录",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = hint.reason,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(StarGradient)
+                                    .clickable {
+                                        loginOverrideUrl = hint.verifyUrl
+                                        loginTarget = hint.source
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("去验证", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
                 items(results, key = { "${it.bookUrl}#${it.sourceUrl}" }) { book ->
                     ResultRow(book = book, onClick = { selectedBook = book })
                 }
@@ -302,7 +350,11 @@ fun DiscoverRoute(
     loginTarget?.let { target ->
         SourceLoginDialog(
             source = target,
-            onDismiss = { loginTarget = null },
+            overrideInitialUrl = loginOverrideUrl,
+            onDismiss = {
+                loginTarget = null
+                loginOverrideUrl = null
+            },
             onSaveLogin = { currentUrl, userAgent ->
                 viewModel.saveSourceLogin(target, currentUrl, userAgent)
             },
@@ -311,9 +363,14 @@ fun DiscoverRoute(
             },
             onSaved = { msg, shouldRefresh ->
                 loginTarget = null
+                loginOverrideUrl = null
                 cookieRefreshTick++
-                if (shouldRefresh && explore.source?.bookSourceUrl == target.bookSourceUrl) {
-                    viewModel.reloadCurrentExplore()
+                if (shouldRefresh) {
+                    if (keyword.isNotBlank()) {
+                        viewModel.search(keyword)
+                    } else if (explore.source?.bookSourceUrl == target.bookSourceUrl) {
+                        viewModel.reloadCurrentExplore()
+                    }
                 }
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             }
@@ -338,6 +395,7 @@ fun DiscoverRoute(
 @Composable
 private fun NeedLoginGuideCard(
     reason: String,
+    debug: String?,
     onGoLogin: () -> Unit
 ) {
     Surface(
@@ -382,8 +440,15 @@ private fun NeedLoginGuideCard(
                     fontWeight = FontWeight.SemiBold
                 )
             }
+            ExploreDiagnostics(debug)
         }
     }
+}
+
+@Composable
+private fun ExploreDiagnostics(info: String?) {
+    if (info != null) Text(info, Modifier.padding(top = 8.dp), fontSize = 11.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f))
 }
 
 @Composable
