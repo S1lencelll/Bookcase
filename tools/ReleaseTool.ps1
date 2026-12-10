@@ -196,9 +196,10 @@ if (Test-Path $ConfigFile) {
     <!-- 4. 选项与主操作栏 -->
     <StackPanel Grid.Row="4" Margin="0,0,0,8">
       <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-        <CheckBox x:Name="chkLocalOnly" Content="仅本地打包（不上传）" VerticalAlignment="Center" Margin="0,0,16,0"/>
-        <CheckBox x:Name="chkForce" Content="强制更新（不可跳过）" VerticalAlignment="Center" Margin="0,0,16,0"/>
-        <CheckBox x:Name="chkAutoPush" Content="发完同步推送版本号到 Git" VerticalAlignment="Center"/>
+        <CheckBox x:Name="chkSkipBuild" Content="跳过编译（仅重传本地包）" VerticalAlignment="Center" Margin="0,0,14,0"/>
+        <CheckBox x:Name="chkLocalOnly" Content="仅本地打包" VerticalAlignment="Center" Margin="0,0,14,0"/>
+        <CheckBox x:Name="chkForce" Content="强制更新" VerticalAlignment="Center" Margin="0,0,14,0"/>
+        <CheckBox x:Name="chkAutoPush" Content="发完推送版本号到 Git" VerticalAlignment="Center"/>
       </StackPanel>
 
       <DockPanel>
@@ -266,6 +267,7 @@ $btnToggleLog      = $window.FindName('btnToggleLog')
 $btnCopyMirror     = $window.FindName('btnCopyMirror')
 $btnCopyDirect     = $window.FindName('btnCopyDirect')
 $btnOpenLastRelease= $window.FindName('btnOpenLastRelease')
+$chkSkipBuild      = $window.FindName('chkSkipBuild')
 $chkLocalOnly      = $window.FindName('chkLocalOnly')
 $chkForce          = $window.FindName('chkForce')
 $chkAutoPush       = $window.FindName('chkAutoPush')
@@ -413,8 +415,11 @@ function Save-Config {
 
 function Update-ModeState {
     $isLocal = [bool]$script:chkLocalOnly.IsChecked
+    $isSkip  = [bool]$script:chkSkipBuild.IsChecked
     if ($isLocal) {
         $script:btnRelease.Content = "📦 一键本地打包"
+    } elseif ($isSkip) {
+        $script:btnRelease.Content = "☁️ 仅上传本地包到 GitHub"
     } else {
         $script:btnRelease.Content = "🚀 一键打包并发布到 GitHub"
     }
@@ -470,6 +475,8 @@ Update-ModeState
 
 # ---------------- 按钮事件 ----------------
 $txtVersion.Add_TextChanged({ Update-VersionWarning })
+$chkSkipBuild.Add_Checked({ Update-ModeState })
+$chkSkipBuild.Add_Unchecked({ Update-ModeState })
 
 $btnToggleSettings.Add_Click({
     $pnlSettings.Visibility = if ($pnlSettings.Visibility -eq 'Visible') { 'Collapsed' } else { 'Visible' }
@@ -620,6 +627,7 @@ $btnRelease.Add_Click({
         '-Repo', "`"$repo`""
     )
     if ($script:chkForce.IsChecked) { $argList += '-ForceUpdate' }
+    if ($script:chkSkipBuild.IsChecked) { $argList += '-SkipBuild' }
 
     $script:activeVersion   = $version
     $script:activeUpload    = $upload
