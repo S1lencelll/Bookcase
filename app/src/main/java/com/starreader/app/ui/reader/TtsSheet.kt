@@ -1,12 +1,17 @@
 package com.starreader.app.ui.reader
 
 import android.content.Intent
+import android.net.Uri
+import android.speech.tts.TextToSpeech
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,12 +24,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -33,6 +40,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -40,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,7 +67,7 @@ import com.starreader.app.tts.TtsVoices
 import java.util.Locale
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TtsSheet(
     state: TtsState,
@@ -79,6 +88,8 @@ fun TtsSheet(
 
     var speed by remember(settings.speed) { mutableFloatStateOf(settings.speed) }
     var pitch by remember(settings.pitchHz) { mutableIntStateOf(settings.pitchHz) }
+    var showVoicePackDialog by remember { mutableStateOf(false) }
+    val usingLocalMode = state.offlineFallback || settings.engine == TtsEngineKind.SYSTEM
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -199,7 +210,7 @@ fun TtsSheet(
             Spacer(Modifier.height(12.dp))
             HorizontalDivider()
 
-            SectionTitle("音色")
+            SectionTitle(if (usingLocalMode) "Edge 在线音色（需直连微软语音）" else "音色")
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -229,6 +240,69 @@ fun TtsSheet(
                 Spacer(Modifier.weight(1f))
             }
 
+            if (usingLocalMode) {
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    onClick = { showVoicePackDialog = true },
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Filled.CloudDownload,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "本地语音音色单一？点此下载更多语音包",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "支持系统离线语音包、讯飞语记、开源 MultiTTS / TTS Server",
+                                fontSize = 10.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                if (state.localVoices.isNotEmpty()) {
+                    SectionTitle("本机已安装的本地音色（${state.localVoices.size} 个）")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        state.localVoices.forEach { lv ->
+                            val sysId = "sys:${lv.name}"
+                            FilterChip(
+                                selected = settings.voice == sysId,
+                                onClick = {
+                                    if (settings.engine != TtsEngineKind.SYSTEM) {
+                                        onEngineChange(TtsEngineKind.SYSTEM)
+                                    }
+                                    onVoiceChange(sysId)
+                                },
+                                label = {
+                                    Text(
+                                        text = lv.label + if (lv.isNetwork) " · 在线" else "",
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
             SectionTitle("语速  ${String.format(Locale.US, "%.2f", speed)}x")
             Slider(
                 value = speed,
@@ -249,6 +323,9 @@ fun TtsSheet(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SectionTitle("合成引擎")
                 Spacer(Modifier.weight(1f))
+                TextButton(onClick = { showVoicePackDialog = true }) {
+                    Text("下载语音包", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
                 TextButton(
                     onClick = {
                         runCatching {
@@ -287,6 +364,117 @@ fun TtsSheet(
             }
 
             Spacer(Modifier.height(26.dp))
+        }
+    }
+
+    if (showVoicePackDialog) {
+        VoicePackDownloadDialog(
+            onDismiss = { showVoicePackDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun VoicePackDownloadDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+
+    fun openIntent(intent: Intent, fallbackUrl: String? = null, failHint: String) {
+        val ok = runCatching {
+            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+        if (!ok && !fallbackUrl.isNullOrBlank()) {
+            val webOk = runCatching {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }.isSuccess
+            if (!webOk) Toast.makeText(context, failHint, Toast.LENGTH_SHORT).show()
+        } else if (!ok) {
+            Toast.makeText(context, failHint, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("获取与配置语音包", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "当网络无法直连 Edge 在线语音时，安装高质量本地语音引擎即可离线畅享多种自然人声：",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                VoicePackOptionCard(
+                    title = "1. 一键安装系统离线语音包",
+                    subtitle = "调用手机自带的语音数据安装器下载中文男女声",
+                    onClick = {
+                        openIntent(
+                            Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA),
+                            failHint = "当前系统引擎不支持直接安装，请尝试下方应用商店渠道"
+                        )
+                    }
+                )
+
+                VoicePackOptionCard(
+                    title = "2. 去手机应用商店搜中文语音引擎",
+                    subtitle = "推荐安装「讯飞语记」或厂商自带中文语音合成引擎",
+                    onClick = {
+                        openIntent(
+                            Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=语音合成引擎")),
+                            fallbackUrl = "https://www.xfyun.cn/",
+                            failHint = "未检测到系统应用商店，请在商店手动搜索「讯飞语记」"
+                        )
+                    }
+                )
+
+                VoicePackOptionCard(
+                    title = "3. 开源 TTS Server（网文听书神器）",
+                    subtitle = "免费开源插件，支持导入离线大模型语音包与多音色切换",
+                    onClick = {
+                        openIntent(
+                            Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/jing332/tts-server-android/releases")),
+                            failHint = "无法打开浏览器，请手动访问 GitHub 搜索 tts-server-android"
+                        )
+                    }
+                )
+
+                VoicePackOptionCard(
+                    title = "4. 打开系统文字转语音设置",
+                    subtitle = "安装完成后，点这里将新引擎设为「首选引擎」即生效",
+                    onClick = {
+                        openIntent(
+                            Intent("com.android.settings.TTS_SETTINGS"),
+                            failHint = "请在手机「系统设置 → 辅助功能 → 文字转语音」中切换引擎"
+                        )
+                    }
+                )
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        }
+    )
+}
+
+@Composable
+private fun VoicePackOptionCard(
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(2.dp))
+            Text(subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

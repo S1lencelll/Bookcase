@@ -2,7 +2,9 @@ package com.starreader.app.tts
 
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Dns
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -10,6 +12,8 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.text.SimpleDateFormat
@@ -33,11 +37,31 @@ import kotlin.coroutines.resume
  */
 class EdgeTtsEngine {
 
+    /** 国内 5G / Wi-Fi 环境下优先尝试 IPv4，规避微软语音节点的 IPv6 黑洞与连接超时 */
+    private val ipv4FirstDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val all = Dns.SYSTEM.lookup(hostname)
+            val v4 = all.filterIsInstance<Inet4Address>()
+            val others = all.filterNot { it is Inet4Address }
+            return if (v4.isNotEmpty()) v4 + others else all
+        }
+    }
+
     private val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(12, TimeUnit.SECONDS)
+        .dns(ipv4FirstDns)
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    private val fallbackClient = OkHttpClient.Builder()
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -63,17 +87,25 @@ class EdgeTtsEngine {
         if (text.isBlank()) return false
         lastError = null
 
-        val first = synthesizeOnce(text, voice, speedPercent, pitchHz, target)
+        val first = synthesizeOnce(client, text, voice, speedPercent, pitchHz, target)
         if (first.success) return true
 
         // 403 且服务器返回了 Date 头 → 校准时钟偏移后重试一次
         if (first.httpCode == 403 && !first.serverDateHeader.isNullOrBlank()) {
             if (adjustClockSkew(first.serverDateHeader)) {
-                val retry = synthesizeOnce(text, voice, speedPercent, pitchHz, target)
+                val retry = synthesizeOnce(client, text, voice, speedPercent, pitchHz, target)
                 if (retry.success) return true
                 lastError = retry.errorMessage
                 return false
             }
+        }
+
+        // 网络超时或连接失败 → 切默认 DNS 客户端再试一次（兼容纯 IPv6 或特殊代理环境）
+        if (first.httpCode == 0) {
+            val retry = synthesizeOnce(fallbackClient, text, voice, speedPercent, pitchHz, target)
+            if (retry.success) return true
+            lastError = retry.errorMessage ?: first.errorMessage
+            return false
         }
         lastError = first.errorMessage
         return false
@@ -87,6 +119,7 @@ class EdgeTtsEngine {
     )
 
     private suspend fun synthesizeOnce(
+        httpClient: OkHttpClient,
         text: String,
         voice: String,
         speedPercent: Int,
@@ -100,7 +133,7 @@ class EdgeTtsEngine {
             .addHeader("Cache-Control", "no-cache")
             .addHeader("Origin", "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold")
             .addHeader("User-Agent", USER_AGENT)
-            .addHeader("Cookie", "muid=${generateMuid()};")
+            .addHeader("Cookie", "MUID=${generateMuid()};")
             .addHeader("Accept-Encoding", "gzip, deflate, br")
             .addHeader("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
             .build()
@@ -169,7 +202,7 @@ class EdgeTtsEngine {
                     }
                 }
 
-                val socket = client.newWebSocket(request, listener)
+                val socket = httpClient.newWebSocket(request, listener)
                 continuation.invokeOnCancellation {
                     runCatching { socket.cancel() }
                 }

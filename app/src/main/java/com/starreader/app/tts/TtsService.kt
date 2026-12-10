@@ -49,6 +49,13 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
+/** 本机系统 TTS 已安装的离线/在线语音包音色 */
+data class LocalVoiceItem(
+    val name: String,
+    val label: String,
+    val isNetwork: Boolean
+)
+
 /** 听书对外暴露的状态，阅读页据此做高亮与跟随滚动 */
 data class TtsState(
     val active: Boolean = false,
@@ -65,6 +72,7 @@ data class TtsState(
     val voice: String = "",
     val speed: Float = 1f,
     val pitchHz: Int = 0,
+    val localVoices: List<LocalVoiceItem> = emptyList(),
     val message: String? = null
 )
 
@@ -204,8 +212,8 @@ class TtsService : Service() {
                 engineKind = settings.engine
                 settingsInitialized = true
 
-                // 切换音色或引擎时解除离线锁定，重新尝试 Edge 高清语音
-                if (changed) {
+                // 切换 Edge 音色或切回 Edge 引擎时解除离线锁定，重新尝试 Edge 高清语音
+                if (changed && !voice.startsWith("sys:")) {
                     forceOffline = false
                     consecutiveEdgeFailures = 0
                     inFlight.clear()
@@ -449,6 +457,13 @@ class TtsService : Service() {
         val tts = systemTts ?: run {
             stopEverything("系统语音引擎初始化失败")
             return
+        }
+        // 若用户选择了本机已安装的指定系统语音包音色（sys:xxx），切换应用
+        if (voice.startsWith("sys:")) {
+            val targetName = voice.removePrefix("sys:")
+            runCatching {
+                tts.voices?.firstOrNull { it.name == targetName }?.let { tts.voice = it }
+            }
         }
         tts.setSpeechRate(speed.coerceIn(0.5f, 2f))
         tts.setPitch((1f + pitchHz / 50f).coerceIn(0.5f, 2f))
@@ -722,6 +737,30 @@ class TtsService : Service() {
                             tts.setLanguage(Locale.getDefault())
                         }
                     }
+                    // 读取手机里已安装的中文系统语音包音色，供用户在离线/本地模式切换
+                    val installed = runCatching {
+                        val all = tts.voices.orEmpty()
+                        val zhVoices = all.filter { v ->
+                            v.locale?.language.equals("zh", ignoreCase = true)
+                        }.ifEmpty { all.toList() }
+                        zhVoices
+                            .sortedWith(compareBy<android.speech.tts.Voice> { it.isNetworkConnectionRequired }.thenBy { it.name })
+                            .take(12)
+                            .mapIndexed { idx, v ->
+                                val region = when (v.locale?.country?.uppercase()) {
+                                    "TW" -> "台湾"
+                                    "HK" -> "粤语/港"
+                                    else -> "普通话"
+                                }
+                                val shortId = v.name.substringAfterLast('-').substringAfterLast('_').take(8)
+                                LocalVoiceItem(
+                                    name = v.name,
+                                    label = "$region #${idx + 1}" + if (shortId.isNotBlank()) " ($shortId)" else "",
+                                    isNetwork = v.isNetworkConnectionRequired
+                                )
+                            }
+                    }.getOrDefault(emptyList())
+                    _state.update { it.copy(localVoices = installed) }
                     tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) = Unit
 
