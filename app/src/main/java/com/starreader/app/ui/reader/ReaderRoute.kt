@@ -965,6 +965,8 @@ private fun ReaderContent(
                         externalJumpRequest = externalPageJump,
                         ttsHighlightRange = highlightSentence?.let { it.startChar..it.endChar },
                         chapterHighlights = chapterHighlights,
+                        canTurnPrevChapter = state.chapterIndex > 0,
+                        canTurnNextChapter = state.chapterIndex + 1 < chapters.size,
                         nextChapterFirstPage = nextChapterFirstPage,
                         nextChapterTitle = nextChapterPreview?.first,
                         prevChapterLastPage = prevChapterLastPage,

@@ -1,7 +1,10 @@
 package com.starreader.app.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -15,10 +18,30 @@ import com.starreader.app.ui.ai.AiChatScreen
 import com.starreader.app.ui.ai.AiChatViewModel
 import com.starreader.app.ui.main.MainScaffold
 import com.starreader.app.ui.reader.ReaderRoute
+import com.starreader.app.ui.update.UpdateDialog
+import kotlinx.coroutines.delay
 
 @Composable
 fun StarReaderNavHost() {
     val navController = rememberNavController()
+    val app = LocalContext.current.applicationContext as StarReaderApp
+    val updateManager = app.container.updateManager
+    val updateState by updateManager.state.collectAsStateWithLifecycle()
+    val updateDialogVisible by updateManager.dialogVisible.collectAsStateWithLifecycle()
+
+    // 每次打开进入 App 自动检测一次云端版本，有新版自动弹窗供用户选择是否更新
+    LaunchedEffect(Unit) {
+        delay(800L)
+        updateManager.check(manual = false, onLaunch = true)
+    }
+
+    if (updateDialogVisible) {
+        UpdateDialog(
+            manager = updateManager,
+            state = updateState,
+            onDismiss = { updateManager.dismissDialog() }
+        )
+    }
 
     NavHost(
         navController = navController,

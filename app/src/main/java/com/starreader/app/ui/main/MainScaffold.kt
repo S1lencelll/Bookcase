@@ -57,9 +57,6 @@ fun MainScaffold(
     var selected by rememberSaveable { mutableIntStateOf(0) }
 
     val app = LocalContext.current.applicationContext as StarReaderApp
-    val updateManager = app.container.updateManager
-    val updateState by updateManager.state.collectAsStateWithLifecycle()
-    val updateDialogVisible by updateManager.dialogVisible.collectAsStateWithLifecycle()
 
     val discoverViewModel: com.starreader.app.ui.discover.DiscoverViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
         factory = androidx.lifecycle.viewmodel.viewModelFactory {
@@ -68,12 +65,6 @@ fun MainScaffold(
             }
         }
     )
-
-    // 进入书架后延迟 1.5 秒静默检查一次
-    LaunchedEffect(Unit) {
-        delay(1500L)
-        updateManager.check(manual = false)
-    }
 
     // 后台静默评估成就，晋级就弹一条轻量 Toast
     val toastContext = LocalContext.current
@@ -88,14 +79,6 @@ fun MainScaffold(
             "🎖 徽章解锁：${upgraded.def.name} · ${upgraded.tierName}",
             android.widget.Toast.LENGTH_LONG
         ).show()
-    }
-
-    if (updateDialogVisible) {
-        UpdateDialog(
-            manager = updateManager,
-            state = updateState,
-            onDismiss = { updateManager.dismissDialog() }
-        )
     }
 
     Scaffold(

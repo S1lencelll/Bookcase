@@ -87,6 +87,8 @@ class PageBitmapPool {
         style: PageRenderStyle,
         ttsHighlightRange: IntRange?,
         chapterHighlights: List<HighlightNoteEntity>,
+        canTurnPrevChapter: Boolean = false,
+        canTurnNextChapter: Boolean = false,
         nextChapterFirstPage: PageData? = null,
         nextChapterTitle: String? = null,
         prevChapterLastPage: PageData? = null,
@@ -105,7 +107,7 @@ class PageBitmapPool {
             chapterHighlights = chapterHighlights
         )
 
-        // 上一页（同章上一页，或上一章末页预览）
+        // 上一页（同章上一页，或上一章末页预览；只要存在上一章，绝不锁死翻页）
         if (safeIdx > 0) {
             renderPageInto(
                 bitmap = prevBitmap!!,
@@ -126,12 +128,15 @@ class PageBitmapPool {
                 chapterHighlights = emptyList()
             )
             hasPrev = true
+        } else if (canTurnPrevChapter) {
+            renderChapterTransitionStub(prevBitmap!!, "上一章", style)
+            hasPrev = true
         } else {
             clearBitmap(prevBitmap!!, style.themeBgColor)
             hasPrev = false
         }
 
-        // 下一页（同章下一页，或下一章第 1 页无缝预加载）
+        // 下一页（同章下一页，或下一章第 1 页无缝预加载；只要存在下一章，绝不锁死翻页）
         if (safeIdx < pages.lastIndex) {
             renderPageInto(
                 bitmap = nextBitmap!!,
@@ -152,6 +157,9 @@ class PageBitmapPool {
                 chapterHighlights = emptyList()
             )
             hasNext = true
+        } else if (canTurnNextChapter) {
+            renderChapterTransitionStub(nextBitmap!!, "下一章", style)
+            hasNext = true
         } else {
             clearBitmap(nextBitmap!!, style.themeBgColor)
             hasNext = false
@@ -168,6 +176,8 @@ class PageBitmapPool {
         style: PageRenderStyle,
         ttsHighlightRange: IntRange?,
         chapterHighlights: List<HighlightNoteEntity>,
+        canTurnPrevChapter: Boolean = false,
+        canTurnNextChapter: Boolean = false,
         nextChapterFirstPage: PageData? = null,
         nextChapterTitle: String? = null
     ) {
@@ -175,7 +185,7 @@ class PageBitmapPool {
         prevBitmap = currBitmap
         currBitmap = nextBitmap
         nextBitmap = oldPrev
-        hasPrev = newCurrentIndex > 0
+        hasPrev = newCurrentIndex > 0 || canTurnPrevChapter
 
         val nextIdx = newCurrentIndex + 1
         if (nextIdx in pages.indices) {
@@ -198,6 +208,9 @@ class PageBitmapPool {
                 chapterHighlights = emptyList()
             )
             hasNext = true
+        } else if (canTurnNextChapter) {
+            renderChapterTransitionStub(nextBitmap!!, "下一章", style)
+            hasNext = true
         } else {
             clearBitmap(nextBitmap!!, style.themeBgColor)
             hasNext = false
@@ -214,6 +227,8 @@ class PageBitmapPool {
         style: PageRenderStyle,
         ttsHighlightRange: IntRange?,
         chapterHighlights: List<HighlightNoteEntity>,
+        canTurnPrevChapter: Boolean = false,
+        canTurnNextChapter: Boolean = false,
         prevChapterLastPage: PageData? = null,
         prevChapterTitle: String? = null
     ) {
@@ -221,7 +236,7 @@ class PageBitmapPool {
         nextBitmap = currBitmap
         currBitmap = prevBitmap
         prevBitmap = oldNext
-        hasNext = newCurrentIndex < pages.lastIndex
+        hasNext = newCurrentIndex < pages.lastIndex || canTurnNextChapter
 
         val prevIdx = newCurrentIndex - 1
         if (prevIdx in pages.indices) {
@@ -244,10 +259,25 @@ class PageBitmapPool {
                 chapterHighlights = emptyList()
             )
             hasPrev = true
+        } else if (canTurnPrevChapter) {
+            renderChapterTransitionStub(prevBitmap!!, "上一章", style)
+            hasPrev = true
         } else {
             clearBitmap(prevBitmap!!, style.themeBgColor)
             hasPrev = false
         }
+    }
+
+    private fun renderChapterTransitionStub(bitmap: Bitmap, label: String, style: PageRenderStyle) {
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(style.themeBgColor or (0xFF shl 24))
+        footerPaint.apply {
+            textSize = style.headerTextSizePx * 1.15f
+            typeface = Typeface.DEFAULT
+            color = withAlpha(style.themeTextColor, 0.36f)
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawText("正在翻往$label…", width * 0.5f, height * 0.5f, footerPaint)
     }
 
     private fun clearBitmap(bitmap: Bitmap, bgColor: Int) {

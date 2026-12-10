@@ -105,16 +105,24 @@ class AppUpdateManager(
     private var currentInfo: UpdateInfo? = null
     private var downloadCall: Call? = null
     private var downloadJob: Job? = null
+    private val launchChecked = java.util.concurrent.atomic.AtomicBoolean(false)
 
     val currentVersionName: String get() = BuildConfig.VERSION_NAME
     val currentVersionCode: Int get() = BuildConfig.VERSION_CODE
 
     /**
      * 检查更新。
-     * @param manual 手动检查时不受 24 小时频控与「忽略此版本」限制，失败也会给出提示
+     * @param manual 手动检查时不受频控与「忽略此版本」限制，失败也会给出提示
+     * @param onLaunch 每次冷启动进入 App 时自动检查一次，不受 24 小时频控限制（仍尊重「忽略此版本」与强更）
      * @return 有可用更新时返回 info；无更新 / 静默失败返回 null
      */
-    suspend fun check(manual: Boolean): Result<UpdateInfo?> = withContext(Dispatchers.IO) {
+    suspend fun check(manual: Boolean, onLaunch: Boolean = false): Result<UpdateInfo?> = withContext(Dispatchers.IO) {
+        if (onLaunch && !manual) {
+            if (!launchChecked.compareAndSet(false, true)) {
+                return@withContext Result.success(null)
+            }
+        }
+
         val settings = preferences.settings.first()
         if (settings.sourceUrl.isBlank()) {
             return@withContext if (manual) {
@@ -124,7 +132,7 @@ class AppUpdateManager(
             }
         }
 
-        if (!manual) {
+        if (!manual && !onLaunch) {
             val elapsed = System.currentTimeMillis() - settings.lastAutoCheckTime
             if (elapsed in 0 until AUTO_CHECK_INTERVAL_MS) {
                 return@withContext Result.success(null)
