@@ -144,7 +144,8 @@ object BuiltInLegadoSources {
       "nextTocUrl": "a.index-container-btn:contains(下一页)@href"
     },
     "ruleContent": {
-      "content": "#content@text"
+      "content": "#content@text",
+      "nextContentUrl": "a:contains(下一页)@href"
     }
   },
   {
@@ -184,7 +185,8 @@ object BuiltInLegadoSources {
       "chapterUrl": "@href"
     },
     "ruleContent": {
-      "content": "#content@text"
+      "content": "#content@text",
+      "nextContentUrl": "a:contains(下一页)@href"
     }
   }
 ]

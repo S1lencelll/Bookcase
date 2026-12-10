@@ -386,8 +386,14 @@ class LegadoService(
 
             if (LegadoRuleEngine.looksLikeJson(html)) break
             val doc = Jsoup.parse(html, currentUrl)
-            val nextRaw = LegadoRuleEngine.evaluateString(rule?.optString("nextContentUrl"), doc, currentUrl)
-            val next = if (nextRaw.isBlank()) "" else LegadoRuleEngine.resolveUrl(currentUrl, nextRaw)
+            val nextRule = rule?.optString("nextContentUrl").orEmpty()
+            val next = if (nextRule.isNotBlank()) {
+                val nextRaw = LegadoRuleEngine.evaluateString(nextRule, doc, currentUrl)
+                val resolvedNext = if (nextRaw.isBlank()) "" else LegadoRuleEngine.resolveUrl(currentUrl, nextRaw)
+                if (isSameChapterSubPage(chapterUrl, resolvedNext)) resolvedNext else ""
+            } else {
+                findSameChapterNextPageUrl(doc, currentUrl, chapterUrl)
+            }
             if (next.isBlank() || next == currentUrl) break
             currentUrl = next
         }
@@ -610,6 +616,51 @@ class LegadoService(
     companion object {
         private val BASE64_WRITELN_REGEX = Regex("""document\.writeln\([^'"]*['"]([A-Za-z0-9+/=]{12,})['"]\s*\)""")
         private val PLACEHOLDER_REGEX = Regex("""^(?:正在)?(?:努力)?加载中[.。…]*$|^loading[.。…]*$|^请稍[候后][.。…]*$""", RegexOption.IGNORE_CASE)
+        private val SUBPAGE_SUFFIX_REGEX = Regex("""([_\-]\d+)(?=\.[^./?]+$|$)""")
+
+        /**
+         * 判断候选下一页链接是否属于「同一章的分页」（如 212031.html -> 212031_1.html -> 212031_2.html），
+         * 避免误把「下一章」（如 1.html -> 2.html）拼进当前章。
+         */
+        fun isSameChapterSubPage(originChapterUrl: String, candidateUrl: String): Boolean {
+            if (candidateUrl.isBlank() || candidateUrl == originChapterUrl) return false
+            val originClean = originChapterUrl.substringBefore('#').substringBefore('?')
+            val candClean = candidateUrl.substringBefore('#').substringBefore('?')
+
+            if (originClean == candClean && candidateUrl.contains("page=", ignoreCase = true)) {
+                return true
+            }
+
+            val originStem = originClean.substringAfterLast('/').substringBeforeLast('.')
+            val candStem = candClean.substringAfterLast('/').substringBeforeLast('.')
+            val originDir = originClean.substringBeforeLast('/')
+            val candDir = candClean.substringBeforeLast('/')
+            if (originDir != candDir || originStem.isBlank()) return false
+
+            val baseStem = originStem.replace(SUBPAGE_SUFFIX_REGEX, "")
+            val candBaseStem = candStem.replace(SUBPAGE_SUFFIX_REGEX, "")
+            return baseStem.isNotBlank() && baseStem == candBaseStem && candStem != originStem
+        }
+
+        /**
+         * 启发式查找同章分页的「下一页」链接（即使书源未配置 nextContentUrl 也能自动拼全整章）。
+         */
+        fun findSameChapterNextPageUrl(
+            doc: org.jsoup.nodes.Document,
+            currentUrl: String,
+            originChapterUrl: String
+        ): String {
+            val links = doc.select("a:contains(下一页), a:contains(下页), a:contains(继续阅读)")
+            for (el in links) {
+                val raw = el.attr("href").trim()
+                if (raw.isBlank() || raw.startsWith("javascript", ignoreCase = true)) continue
+                val resolved = LegadoRuleEngine.resolveUrl(currentUrl, raw)
+                if (isSameChapterSubPage(originChapterUrl, resolved)) {
+                    return resolved
+                }
+            }
+            return ""
+        }
 
         /** 判断是否为网站占位提示（如“加载中……”或“正文内容暂未加载（占位页）”），避免当作正文落库缓存 */
         fun isPlaceholderContent(text: String?): Boolean {

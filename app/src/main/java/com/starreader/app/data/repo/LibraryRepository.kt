@@ -289,9 +289,13 @@ class LibraryRepository(
                         if (builder.isNotEmpty()) builder.append("\n\n")
                         builder.append(decoded.trim())
                     }
-                    if (nextRuleStr.isBlank()) break
-                    val nextRaw = LegadoRuleEngine.evaluateString(nextRuleStr, doc, currentUrl)
-                    val nextUrl = LegadoRuleEngine.resolveUrl(currentUrl, nextRaw)
+                    val nextUrl = if (nextRuleStr.isNotBlank()) {
+                        val nextRaw = LegadoRuleEngine.evaluateString(nextRuleStr, doc, currentUrl)
+                        val resolvedNext = LegadoRuleEngine.resolveUrl(currentUrl, nextRaw)
+                        if (LegadoService.isSameChapterSubPage(url, resolvedNext)) resolvedNext else ""
+                    } else {
+                        LegadoService.findSameChapterNextPageUrl(doc, currentUrl, url)
+                    }
                     if (nextUrl.isBlank() || nextUrl == currentUrl) break
                     currentUrl = nextUrl
                 }
