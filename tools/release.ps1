@@ -393,10 +393,38 @@ switch ($Upload) {
                 }
             }
 
+            # 通用 GitHub API 重试包装：自动应对 502/503/504 网关超时与瞬时网络波动
+            function Invoke-GitHubWithRetry {
+                param(
+                    [scriptblock]$Action,
+                    [string]$Label = "GitHub 请求",
+                    [int]$MaxAttempts = 4
+                )
+                for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+                    try {
+                        return (& $Action)
+                    } catch {
+                        $errDetail = Get-HttpErrorDetail $_
+                        $sc = $errDetail.StatusCode
+                        $isTransient = ($sc -eq 0 -or $sc -eq 408 -or $sc -eq 429 -or ($sc -ge 500 -and $sc -le 599))
+                        if ($isTransient -and $attempt -lt $MaxAttempts) {
+                            $waitSec = $attempt * 3
+                            Write-Host "  $Label 遇到临时故障 [HTTP $sc]，${waitSec}s 后自动重试 ($attempt/$MaxAttempts)..." -ForegroundColor Yellow
+                            Start-Sleep -Seconds $waitSec
+                            continue
+                        }
+                        throw
+                    }
+                }
+            }
+
             # 1) 检查该 tag 的 Release 是否已存在（重复发同一版本时自动覆盖更新，不报 422）
+            $releaseObj = $null
             try {
-                $releaseObj = Invoke-RestMethod -Uri "$apiBase/releases/tags/$tagName" `
-                    -Method Get -Headers $headers -TimeoutSec 30
+                $releaseObj = Invoke-GitHubWithRetry -Label "查询 Release ($tagName)" -Action {
+                    Invoke-RestMethod -Uri "$apiBase/releases/tags/$tagName" `
+                        -Method Get -Headers $headers -TimeoutSec 45
+                }
                 Write-Host "检测到已有 Release ($tagName)，正在更新发布说明..." -ForegroundColor Yellow
 
                 $patchBody = @{
@@ -404,13 +432,15 @@ switch ($Upload) {
                     body = $Notes
                 } | ConvertTo-Json -Depth 4
                 $patchBytes = [System.Text.Encoding]::UTF8.GetBytes($patchBody)
-                $releaseObj = Invoke-RestMethod -Uri "$apiBase/releases/$($releaseObj.id)" `
-                    -Method Patch -Headers $headers -Body $patchBytes `
-                    -ContentType "application/json; charset=utf-8" -TimeoutSec 30
+                $releaseObj = Invoke-GitHubWithRetry -Label "更新 Release 说明" -Action {
+                    Invoke-RestMethod -Uri "$apiBase/releases/$($releaseObj.id)" `
+                        -Method Patch -Headers $headers -Body $patchBytes `
+                        -ContentType "application/json; charset=utf-8" -TimeoutSec 45
+                }
             } catch {
                 $detail = Get-HttpErrorDetail $_
                 if ($detail.StatusCode -eq 404) {
-                    # 2) 不存在则新建 Release
+                    # 2) 不存在则新建 Release（若遇到 504 网关超时，先查是否已实际创建成功再重试）
                     Write-Host "正在创建新 Release: $tagName ..." -ForegroundColor Cyan
                     $createBody = @{
                         tag_name   = $tagName
@@ -421,9 +451,22 @@ switch ($Upload) {
                     } | ConvertTo-Json -Depth 4
                     $createBytes = [System.Text.Encoding]::UTF8.GetBytes($createBody)
                     try {
-                        $releaseObj = Invoke-RestMethod -Uri "$apiBase/releases" `
-                            -Method Post -Headers $headers -Body $createBytes `
-                            -ContentType "application/json; charset=utf-8" -TimeoutSec 30
+                        $releaseObj = Invoke-GitHubWithRetry -Label "创建 Release ($tagName)" -Action {
+                            # 重试前先探测该 tag 是否已在上一次 504 中创建成功
+                            try {
+                                $existingRel = Invoke-RestMethod -Uri "$apiBase/releases/tags/$tagName" `
+                                    -Method Get -Headers $headers -TimeoutSec 30
+                                if ($existingRel -and $existingRel.id) {
+                                    Write-Host "  检测到 $tagName 已在 GitHub 端创建成功，继续上传附件..." -ForegroundColor Green
+                                    return $existingRel
+                                }
+                            } catch {
+                                # 404 说明确实还没创建，正常走 POST
+                            }
+                            Invoke-RestMethod -Uri "$apiBase/releases" `
+                                -Method Post -Headers $headers -Body $createBytes `
+                                -ContentType "application/json; charset=utf-8" -TimeoutSec 60
+                        }
                     } catch {
                         $cDetail = Get-HttpErrorDetail $_
                         $hint = ""
@@ -433,6 +476,8 @@ switch ($Upload) {
                             $hint = "（GitHub Token 权限不足，请勾选 repo 权限）"
                         } elseif ($cDetail.StatusCode -eq 404) {
                             $hint = "（找不到仓库 $Repo，或 Token 无权访问该仓库）"
+                        } elseif ($cDetail.StatusCode -ge 500) {
+                            $hint = "（GitHub 网关暂时拥堵，已自动重试仍超时；本地安装包已保存在 releases/，稍后直接点「仅上传」或重发即可）"
                         } elseif ($cDetail.Body -match 'empty') {
                             $hint = "（仓库目前为空，请先在 GitHub 网页创建一个 README 文件初始化仓库）"
                         }
@@ -447,7 +492,7 @@ switch ($Upload) {
                 }
             }
 
-            # 3) 若 Release 下已有同名附件，先删除旧附件再上传
+            # 3) 若 Release 下已有同名附件，先删除旧附件再上传（带临时故障自动重试）
             $uploadBase = ($releaseObj.upload_url -replace '\{\?name,label\}$', '')
             $filesToUpload = @(
                 @{ Path = $localApk;  Name = $apkFileName;   ContentType = 'application/vnd.android.package-archive' }
@@ -455,20 +500,24 @@ switch ($Upload) {
             )
 
             foreach ($item in $filesToUpload) {
-                if ($releaseObj.assets) {
-                    $existing = $releaseObj.assets | Where-Object { $_.name -eq $item.Name } | Select-Object -First 1
-                    if ($existing) {
-                        Write-Host "删除旧附件: $($item.Name)..." -ForegroundColor DarkGray
-                        Invoke-RestMethod -Uri "$apiBase/releases/assets/$($existing.id)" `
-                            -Method Delete -Headers $headers -TimeoutSec 30 | Out-Null
-                    }
-                }
-
                 $uploadUri = "${uploadBase}?name=$([uri]::EscapeDataString($item.Name))"
                 Write-Host "正在上传 $($item.Name) ..." -ForegroundColor Cyan
                 try {
-                    Invoke-RestMethod -Uri $uploadUri -Method Post -Headers $headers `
-                        -InFile $item.Path -ContentType $item.ContentType -TimeoutSec 300 | Out-Null
+                    Invoke-GitHubWithRetry -Label "上传 $($item.Name)" -MaxAttempts 3 -Action {
+                        # 每次上传前刷新一下已有附件列表，清理同名旧附件（防止半截失败残留报 422）
+                        $latestRel = Invoke-RestMethod -Uri "$apiBase/releases/$($releaseObj.id)" `
+                            -Method Get -Headers $headers -TimeoutSec 30
+                        if ($latestRel.assets) {
+                            $existing = $latestRel.assets | Where-Object { $_.name -eq $item.Name } | Select-Object -First 1
+                            if ($existing) {
+                                Write-Host "  清理旧附件: $($item.Name)..." -ForegroundColor DarkGray
+                                Invoke-RestMethod -Uri "$apiBase/releases/assets/$($existing.id)" `
+                                    -Method Delete -Headers $headers -TimeoutSec 30 | Out-Null
+                            }
+                        }
+                        Invoke-RestMethod -Uri $uploadUri -Method Post -Headers $headers `
+                            -InFile $item.Path -ContentType $item.ContentType -TimeoutSec 300 | Out-Null
+                    }
                     Write-Host "  已上传: $($item.Name)" -ForegroundColor Green
                 } catch {
                     $uDetail = Get-HttpErrorDetail $_
