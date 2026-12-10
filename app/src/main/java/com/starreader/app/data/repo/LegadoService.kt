@@ -643,23 +643,50 @@ class LegadoService(
         }
 
         /**
-         * 启发式查找同章分页的「下一页」链接（即使书源未配置 nextContentUrl 也能自动拼全整章）。
+         * 启发式查找同章分页的「下一页」链接（支持「下一页」顺序翻页，也支持 `【1】【2】【3】` 页码栏，
+         * 即使书源未配置 nextContentUrl 也能自动拼全整章）。
          */
         fun findSameChapterNextPageUrl(
             doc: org.jsoup.nodes.Document,
             currentUrl: String,
-            originChapterUrl: String
+            originChapterUrl: String,
+            visited: Set<String> = emptySet()
         ): String {
-            val links = doc.select("a:contains(下一页), a:contains(下页), a:contains(继续阅读)")
-            for (el in links) {
+            // 1) 优先找「下一页 / 下页 / 继续阅读」
+            val nextLinks = doc.select("a:contains(下一页), a:contains(下页), a:contains(继续阅读)")
+            for (el in nextLinks) {
                 val raw = el.attr("href").trim()
                 if (raw.isBlank() || raw.startsWith("javascript", ignoreCase = true)) continue
                 val resolved = LegadoRuleEngine.resolveUrl(currentUrl, raw)
-                if (isSameChapterSubPage(originChapterUrl, resolved)) {
+                if (resolved !in visited && isSameChapterSubPage(originChapterUrl, resolved)) {
                     return resolved
                 }
             }
-            return ""
+
+            // 2) 兼容 `【1】【2】【3】【4】` 等数字分页栏（如 14071.html -> 14071_2.html .. 14071_5.html）
+            val candidates = doc.select("a[href]").mapNotNull { el ->
+                val raw = el.attr("href").trim()
+                if (raw.isBlank() || raw.startsWith("javascript", ignoreCase = true)) return@mapNotNull null
+                if (el.hasClass("curr") || el.hasClass("current") || el.hasClass("active")) return@mapNotNull null
+                val resolved = LegadoRuleEngine.resolveUrl(currentUrl, raw)
+                if (resolved in visited || !isSameChapterSubPage(originChapterUrl, resolved)) return@mapNotNull null
+                val num = extractSubPageNumber(resolved)
+                // 如果原始页是不带后缀的 14071.html，跳过等价第 1 页的 14071_1.html（除非它就是下一个）
+                val originHasSuffix = SUBPAGE_SUFFIX_REGEX.containsMatchIn(originChapterUrl.substringBefore('?'))
+                if (!originHasSuffix && num == 1 && el.text().contains("1")) return@mapNotNull null
+                num to resolved
+            }.sortedBy { it.first }
+
+            return candidates.firstOrNull()?.second.orEmpty()
+        }
+
+        private fun extractSubPageNumber(url: String): Int {
+            val clean = url.substringBefore('#')
+            val queryPage = Regex("""[?&]page=(\d+)""", RegexOption.IGNORE_CASE).find(clean)?.groupValues?.get(1)?.toIntOrNull()
+            if (queryPage != null) return queryPage
+            val stem = clean.substringBefore('?').substringAfterLast('/').substringBeforeLast('.')
+            val m = SUBPAGE_SUFFIX_REGEX.find(stem) ?: return Int.MAX_VALUE
+            return m.groupValues[1].trimStart('_', '-').toIntOrNull() ?: Int.MAX_VALUE
         }
 
         /** 判断是否为网站占位提示（如“加载中……”或“正文内容暂未加载（占位页）”），避免当作正文落库缓存 */

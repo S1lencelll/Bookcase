@@ -292,9 +292,9 @@ class LibraryRepository(
                     val nextUrl = if (nextRuleStr.isNotBlank()) {
                         val nextRaw = LegadoRuleEngine.evaluateString(nextRuleStr, doc, currentUrl)
                         val resolvedNext = LegadoRuleEngine.resolveUrl(currentUrl, nextRaw)
-                        if (LegadoService.isSameChapterSubPage(url, resolvedNext)) resolvedNext else ""
+                        if (resolvedNext !in visited && LegadoService.isSameChapterSubPage(url, resolvedNext)) resolvedNext else ""
                     } else {
-                        LegadoService.findSameChapterNextPageUrl(doc, currentUrl, url)
+                        LegadoService.findSameChapterNextPageUrl(doc, currentUrl, url, visited)
                     }
                     if (nextUrl.isBlank() || nextUrl == currentUrl) break
                     currentUrl = nextUrl
@@ -310,26 +310,42 @@ class LibraryRepository(
             }
         }
 
-        // 2) 回落到通用书源规则 / 启发式解析（若静态抓取仍是“加载中……”则自动启用 WebView 执行 JS）
+        // 2) 回落到通用书源规则 / 启发式解析（支持同章多页自动拼接 + Base64 解码 + 动态站点自动切 WebView）
         val rule = book.hostDomain?.let { domain ->
             runCatching { webRuleDao.find(domain) }.getOrNull()
         }
-        var html = webFetcher.fetch(
-            url,
-            referer = book.tocUrl,
-            forceWebView = rule?.useWebView == true
-        ).getOrElse { return "" }
-        var text = WebNovelParser.parseContent(html, url, rule)
-        if (LegadoService.isPlaceholderContent(text)) {
-            val doc = org.jsoup.Jsoup.parse(html, url)
-            text = LegadoService.decodeBase64ScriptContent(text, doc, null)
-        }
-        if (LegadoService.isPlaceholderContent(text)) {
-            val webHtml = webFetcher.fetch(url, referer = book.tocUrl, forceWebView = true).getOrNull()
-            if (!webHtml.isNullOrBlank()) {
-                text = WebNovelParser.parseContent(webHtml, url, rule)
+        val genericBuilder = StringBuilder()
+        var currentUrl = url
+        val visited = HashSet<String>()
+        var page = 0
+        while (page < 10 && currentUrl.isNotBlank() && visited.add(currentUrl)) {
+            page++
+            val html = webFetcher.fetch(
+                currentUrl,
+                referer = if (page == 1) book.tocUrl else url,
+                forceWebView = rule?.useWebView == true
+            ).getOrNull() ?: break
+            val doc = org.jsoup.Jsoup.parse(html, currentUrl)
+            var pageText = WebNovelParser.parseContent(html, currentUrl, rule)
+            if (LegadoService.isPlaceholderContent(pageText)) {
+                pageText = LegadoService.decodeBase64ScriptContent(pageText, doc, null)
             }
+            if (LegadoService.isPlaceholderContent(pageText)) {
+                val webHtml = webFetcher.fetch(currentUrl, referer = book.tocUrl, forceWebView = true).getOrNull()
+                if (!webHtml.isNullOrBlank()) {
+                    pageText = WebNovelParser.parseContent(webHtml, currentUrl, rule)
+                }
+            }
+            if (pageText.isNotBlank() && !LegadoService.isPlaceholderContent(pageText)) {
+                if (genericBuilder.isNotEmpty()) genericBuilder.append("\n\n")
+                genericBuilder.append(pageText.trim())
+            }
+            val nextUrl = LegadoService.findSameChapterNextPageUrl(doc, currentUrl, url, visited)
+            if (nextUrl.isBlank() || nextUrl == currentUrl) break
+            currentUrl = nextUrl
         }
+
+        val text = genericBuilder.toString().trim()
         if (text.isNotBlank() && !LegadoService.isPlaceholderContent(text)) {
             val purified = purifyForBook(book.id, text)
             chapterDao.updateCached(book.id, chapter.chapterIndex, purified)
