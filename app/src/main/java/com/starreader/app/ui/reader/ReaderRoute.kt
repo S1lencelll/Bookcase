@@ -87,7 +87,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import coil.compose.AsyncImage
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -192,6 +197,7 @@ fun ReaderRoute(
     val searching by viewModel.searching.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
+    LaunchedEffect(Unit) { InlineGlyphStore.init(context) }
     val systemDark = isSystemInDarkTheme()
     val effectiveTheme = settings.effectiveTheme(systemDark)
 
@@ -879,32 +885,42 @@ private fun ReaderContent(
             )
         }
 
-        var bitmapPages by remember(state.loadToken) { mutableStateOf<List<PageData>>(emptyList()) }
-        var nextChapterFirstPage by remember(state.loadToken) { mutableStateOf<PageData?>(null) }
-        var prevChapterLastPage by remember(state.loadToken) { mutableStateOf<PageData?>(null) }
+        val layouts = remember(layoutConfig) { android.util.LruCache<String, List<PageData>>(3) }
+        suspend fun pagesFor(text: String): List<PageData> =
+            layouts.get(text) ?: PageLayoutEngine.paginate(text, layoutConfig).also { layouts.put(text, it) }
 
-        LaunchedEffect(state.loadToken, contentForMode, layoutConfig, isFullScreenCanvasMode) {
-            if (isFullScreenCanvasMode && fullPageContentW > 1 && fullPageContentH > 1) {
-                bitmapPages = PageLayoutEngine.paginate(contentForMode, layoutConfig)
-                totalPagesInChapter = bitmapPages.size.coerceAtLeast(1)
-            } else {
-                bitmapPages = emptyList()
+        var bitmapPages by remember(state.loadToken, layouts, contentForMode) {
+            mutableStateOf(layouts.get(contentForMode).orEmpty())
+        }
+        var nextChapterFirstPage by remember(nextChapterPreview, layouts) { mutableStateOf<PageData?>(null) }
+        var prevChapterLastPage by remember(prevChapterPreview, layouts) { mutableStateOf<PageData?>(null) }
+        var glyphVersion by remember { mutableIntStateOf(0) }
+
+        // 后台并发预加载本章行内防爬图片字（下载完自动触发离屏位图刷新）
+        LaunchedEffect(state.loadToken, contentForMode) {
+            val urls = InlineGlyphStore.extractUrls(contentForMode)
+            if (urls.isNotEmpty()) {
+                val loaded = InlineGlyphStore.prefetchAll(urls)
+                if (loaded > 0) glyphVersion++
             }
         }
 
-        // 后台预分页下一章首页与上一章末页，用于跨章无缝翻页衔接
-        LaunchedEffect(nextChapterPreview, layoutConfig, isFullScreenCanvasMode) {
-            nextChapterFirstPage = if (isFullScreenCanvasMode && nextChapterPreview != null && fullPageContentW > 1 && fullPageContentH > 1) {
-                val cleanNext = nextChapterPreview.second.replace(ILLUSTRATION_STRIP_REGEX, "〔插图〕")
-                PageLayoutEngine.paginate(cleanNext, layoutConfig).firstOrNull()
-            } else null
+        LaunchedEffect(state.loadToken, contentForMode, layouts, isFullScreenCanvasMode) {
+            if (isFullScreenCanvasMode && fullPageContentW > 1 && fullPageContentH > 1) {
+                bitmapPages = pagesFor(contentForMode)
+                totalPagesInChapter = bitmapPages.size.coerceAtLeast(1)
+            }
         }
 
-        LaunchedEffect(prevChapterPreview, layoutConfig, isFullScreenCanvasMode) {
-            prevChapterLastPage = if (isFullScreenCanvasMode && prevChapterPreview != null && fullPageContentW > 1 && fullPageContentH > 1) {
-                val cleanPrev = prevChapterPreview.second.replace(ILLUSTRATION_STRIP_REGEX, "〔插图〕")
-                PageLayoutEngine.paginate(cleanPrev, layoutConfig).lastOrNull()
-            } else null
+        LaunchedEffect(nextChapterPreview, layouts, isFullScreenCanvasMode) {
+            if (isFullScreenCanvasMode && nextChapterPreview != null && fullPageContentW > 1 && fullPageContentH > 1) {
+                nextChapterFirstPage = pagesFor(nextChapterPreview.second.replace(ILLUSTRATION_STRIP_REGEX, "〔插图〕")).firstOrNull()
+            }
+        }
+        LaunchedEffect(prevChapterPreview, layouts, isFullScreenCanvasMode) {
+            if (isFullScreenCanvasMode && prevChapterPreview != null && fullPageContentW > 1 && fullPageContentH > 1) {
+                prevChapterLastPage = pagesFor(prevChapterPreview.second.replace(ILLUSTRATION_STRIP_REGEX, "〔插图〕")).lastOrNull()
+            }
         }
 
         // 2. 左右平移模式 (PAGE) 保留原有分页器
@@ -941,7 +957,7 @@ private fun ReaderContent(
         if (isFullScreenCanvasMode) {
             // 120Hz 三页离屏位图仿真卷页 / 覆盖翻页 / 无动画直切（零重组/零色偏）
             when {
-                state.loading -> {
+                state.loading && bitmapPages.isEmpty() -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("正在打开…", color = foreground.copy(alpha = 0.5f))
                     }
@@ -955,6 +971,7 @@ private fun ReaderContent(
 
                 else -> {
                     BitmapPagedReader(
+                        enabled = !state.loading,
                         mode = settings.pageMode,
                         pages = bitmapPages,
                         chapterTitle = currentChapterTitle,
@@ -965,6 +982,7 @@ private fun ReaderContent(
                         externalJumpRequest = externalPageJump,
                         ttsHighlightRange = highlightSentence?.let { it.startChar..it.endChar },
                         chapterHighlights = chapterHighlights,
+                        glyphVersion = glyphVersion,
                         canTurnPrevChapter = state.chapterIndex > 0,
                         canTurnNextChapter = state.chapterIndex + 1 < chapters.size,
                         nextChapterFirstPage = nextChapterFirstPage,
@@ -1346,6 +1364,7 @@ private fun ScrollReader(
                         // EPUB 插图：占位符段落直接渲染成图片
                         val path = imageMatch.groupValues[1]
                         val context = LocalContext.current
+    LaunchedEffect(Unit) { InlineGlyphStore.init(context) }
                         AsyncImage(
                             model = coil.request.ImageRequest.Builder(context)
                                 .data(java.io.File(path))
@@ -1359,11 +1378,33 @@ private fun ScrollReader(
                                 .clip(RoundedCornerShape(8.dp))
                         )
                     } else {
+                        val hasGlyphs = paragraph.text.contains(InlineGlyphStore.TOKEN_PREFIX)
                         val styledText = remember(paragraph.text, chapterHighlights) {
-                            buildParagraphHighlightText(paragraph.text, chapterHighlights)
+                            if (hasGlyphs) buildInlineGlyphParagraphText(paragraph.text)
+                            else buildParagraphHighlightText(paragraph.text, chapterHighlights)
+                        }
+                        val inlineGlyphMap = remember(paragraph.text, textStyle.fontSize, textStyle.color) {
+                            if (!hasGlyphs) emptyMap()
+                            else InlineGlyphStore.extractUrls(paragraph.text).associateWith { url ->
+                                InlineTextContent(
+                                    Placeholder(
+                                        width = textStyle.fontSize,
+                                        height = textStyle.fontSize,
+                                        placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                                    )
+                                ) {
+                                    AsyncImage(
+                                        model = url,
+                                        contentDescription = null,
+                                        colorFilter = ColorFilter.tint(textStyle.color),
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
                         }
                         Text(
                             text = styledText,
+                            inlineContent = inlineGlyphMap,
                             style = textStyle,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1829,6 +1870,7 @@ private val ILLUSTRATION_STRIP_REGEX = Regex("""\[\[img:[^\]]+]]""")
 @Composable
 private fun rememberBatteryPercent(): Int {
     val context = LocalContext.current
+    LaunchedEffect(Unit) { InlineGlyphStore.init(context) }
     var percent by remember { mutableIntStateOf(100) }
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
@@ -1849,6 +1891,22 @@ private fun rememberBatteryPercent(): Int {
         }
     }
     return percent
+}
+
+private fun buildInlineGlyphParagraphText(text: String): AnnotatedString {
+    return buildAnnotatedString {
+        var scan = 0
+        for (m in InlineGlyphStore.TOKEN_REGEX.findAll(text)) {
+            if (m.range.first > scan) {
+                append(text.substring(scan, m.range.first))
+            }
+            appendInlineContent(id = m.groupValues[1], alternateText = "\u3000")
+            scan = m.range.last + 1
+        }
+        if (scan < text.length) {
+            append(text.substring(scan))
+        }
+    }
 }
 
 private fun buildParagraphHighlightText(

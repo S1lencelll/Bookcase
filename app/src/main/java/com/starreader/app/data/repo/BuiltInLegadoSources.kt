@@ -188,6 +188,124 @@ object BuiltInLegadoSources {
       "content": "#content@text",
       "nextContentUrl": "a:contains(下一页)@href"
     }
+  },
+  {
+    "bookSourceName": "哔哩轻小说（轻小说·内置）",
+    "bookSourceGroup": "内置精选",
+    "bookSourceType": 0,
+    "bookSourceUrl": "https://www.linovelib.com",
+    "enabled": true,
+    "customOrder": 5,
+    "searchUrl": "https://www.linovelib.com/S6/,{\"method\":\"POST\",\"body\":\"searchkey={{key}}\"}",
+    "exploreUrl": "首页精选::/",
+    "ruleSearch": {
+      "bookList": "li.search-result-list||div.book-img-text li||div.bookbox",
+      "name": "h2 a@text||h4 a@text||a[href*=/novel/]@text",
+      "author": ".author@text||span.author@text",
+      "bookUrl": "h2 a@href||h4 a@href||a[href*=/novel/]@href",
+      "coverUrl": "img@data-original||img@src",
+      "intro": "p.intro@text||.intro@text"
+    },
+    "ruleExplore": {
+      "bookList": "li:has(a[href*=/novel/])",
+      "name": "a[href*=/novel/]@text",
+      "bookUrl": "a[href*=/novel/]@href",
+      "coverUrl": "img@data-original||img@src"
+    },
+    "ruleBookInfo": {
+      "name": "h1.book-name@text||h1@text",
+      "author": ".au-name a@text||[property=og:novel:author]@content",
+      "coverUrl": ".book-img img@src||[property=og:image]@content",
+      "intro": ".book-dec p@text||[property=og:description]@content",
+      "tocUrl": "a[href$=catalog]@href"
+    },
+    "ruleToc": {
+      "chapterList": "ul.chapter-list li a||li.col-4 a",
+      "chapterName": "@text",
+      "chapterUrl": "@href"
+    },
+    "ruleContent": {
+      "content": "#TextContent@text||#acontent@text"
+    }
+  },
+  {
+    "bookSourceName": "SF轻小说·菠萝包（轻小说·内置）",
+    "bookSourceGroup": "内置精选",
+    "bookSourceType": 0,
+    "bookSourceUrl": "https://book.sfacg.com",
+    "header": "{\"User-Agent\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36\"}",
+    "enabled": true,
+    "customOrder": 6,
+    "searchUrl": "https://s.sfacg.com/?Key={{key}}&S=1&SS=0",
+    "exploreUrl": "畅销榜::/rank/month/sales/\n人气榜::/rank/month/click/\n新书榜::/rank/month/new/",
+    "ruleSearch": {
+      "bookList": "ul.Comic_Pic_List",
+      "name": "strong a@text",
+      "author": "li.1@ownText##综合信息：##/.*$",
+      "bookUrl": "strong a@href",
+      "coverUrl": "img@src",
+      "intro": "li.1@text"
+    },
+    "ruleExplore": {
+      "bookList": "div.rank-item||li:has(a[href*=/Novel/])",
+      "name": "a[href*=/Novel/]@text",
+      "bookUrl": "a[href*=/Novel/]@href",
+      "coverUrl": "img@src"
+    },
+    "ruleBookInfo": {
+      "name": "h1.title@text||h1@text",
+      "author": ".author-name span@text",
+      "coverUrl": ".summary-pic img@src",
+      "intro": "p.introduce@text",
+      "tocUrl": "a[href*=MainIndex]@href"
+    },
+    "ruleToc": {
+      "chapterList": "div.catalog-list li a",
+      "chapterName": "@title||@text",
+      "chapterUrl": "@href"
+    },
+    "ruleContent": {
+      "content": "#ChapterBody@text"
+    }
+  },
+  {
+    "bookSourceName": "思路克小说网（综合全本·内置）",
+    "bookSourceGroup": "内置精选",
+    "bookSourceType": 0,
+    "bookSourceUrl": "https://www.siluke520.com",
+    "enabled": true,
+    "customOrder": 7,
+    "searchUrl": "https://www.siluke520.com/search.html,{\"method\":\"POST\",\"body\":\"s={{key}}\"}",
+    "exploreUrl": "首页精选::/",
+    "ruleSearch": {
+      "bookList": "a.list",
+      "name": "h4@text",
+      "bookUrl": "@href",
+      "coverUrl": "img@data-original||img@src",
+      "intro": "div.info@text"
+    },
+    "ruleExplore": {
+      "bookList": "li:has(a[href*=/books/])",
+      "name": "a[href*=/books/]@text",
+      "bookUrl": "a[href*=/books/]@href",
+      "coverUrl": "img@data-original||img@src"
+    },
+    "ruleBookInfo": {
+      "name": "[property=og:novel:book_name]@content||h1@text",
+      "author": "[property=og:novel:author]@content",
+      "coverUrl": "[property=og:image]@content",
+      "intro": "[property=og:description]@content",
+      "tocUrl": "a[href*=ml1.html]@href"
+    },
+    "ruleToc": {
+      "chapterList": "a[href^=/books/][href$=.html]",
+      "chapterName": "@text",
+      "chapterUrl": "@href"
+    },
+    "ruleContent": {
+      "content": "div.txt@text||#content@text",
+      "nextContentUrl": "a:contains(下一页)@href"
+    }
   }
 ]
 """.trimIndent()

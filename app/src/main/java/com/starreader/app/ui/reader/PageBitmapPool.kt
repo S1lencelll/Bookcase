@@ -1,9 +1,19 @@
 package com.starreader.app.ui.reader
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import android.graphics.Picture
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.TextPaint
@@ -30,246 +40,138 @@ data class PageRenderStyle(
     val density: Float
 )
 
-/**
- * 三页离屏位图渲染缓存池（`prevBitmap` / `currBitmap` / `nextBitmap`）。
- *
- * 严格遵循零色偏与零卡顿约束：
- * 1. 全程最多持有 3 张 `Bitmap.Config.ARGB_8888` 复用位图，翻页时仅轮换槽位引用，不重新分配内存；
- * 2. 每次绘制前必须调用 `canvas.drawColor(style.themeBgColor)` 实心纯底色铺底，杜绝透明底与色偏；
- * 3. 包含顶部极淡灰居中章节名、正文排版、听书/金句划线高亮、底部居中 `当前页 / 总页数`。
- */
+internal data class PageImage(
+    val page: PageData?,
+    val title: String,
+    val style: PageRenderStyle,
+    val tts: IntRange? = null,
+    val notes: List<HighlightNoteEntity> = emptyList()
+)
+
+/** Three visible slots and an optional cross-chapter preview. Slot ownership changes on Main. */
 class PageBitmapPool {
+    private class Slot {
+        var key: PageImage? = null
+        var bitmap: Bitmap? = null
+        var ready = false
+        var job: Job? = null
+    }
 
-    private var width: Int = 0
-    private var height: Int = 0
+    // Only the render worker reads or writes the recorded commands.
+    private var recordedImage: PageImage? = null
+    private var recordedPage: Picture? = null
+    private val worker = Dispatchers.Default.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var slots = emptyList<Slot>()
+    private var prev: Slot? = null
+    private var curr: Slot? = null
+    private var next: Slot? = null
+    private var requestId = 0L
+    private var onReady: (() -> Unit)? = null
+    private var viewportWidth = 0
+    private var viewportHeight = 0
+    val prevBitmap get() = prev?.takeIf { it.ready }?.bitmap
+    val currBitmap get() = curr?.takeIf { it.ready }?.bitmap
+    val nextBitmap get() = next?.takeIf { it.ready }?.bitmap
+    val hasPrev get() = prevBitmap != null && currBitmap != null
+    val hasNext get() = nextBitmap != null && currBitmap != null
 
-    var prevBitmap: Bitmap? = null
-        private set
-    var currBitmap: Bitmap? = null
-        private set
-    var nextBitmap: Bitmap? = null
-        private set
+    fun rotate(forward: Boolean) {
+        if (forward) {
+            prev = curr
+            curr = next
+            next = null
+        } else {
+            next = curr
+            curr = prev
+            prev = null
+        }
+    }
 
-    var hasPrev: Boolean = false
-        private set
-    var hasNext: Boolean = false
-        private set
+    internal fun display(w: Int, h: Int, current: PageImage, previous: PageImage?,
+                         following: PageImage?, preview: PageImage?, updated: () -> Unit) {
+        if (w <= 0 || h <= 0) return
+        if (viewportWidth != w || viewportHeight != h) {
+            slots.forEach { it.job?.cancel() }
+            slots = List(3) { Slot() }
+            viewportWidth = w
+            viewportHeight = h
+        }
+        val generation = ++requestId
+        val wanted = listOfNotNull(current, previous, following)
+        fun slotFor(image: PageImage?): Slot? {
+            if (image == null) return null
+            slots.find { it.key == image }?.let { return it }
+            val slot = slots.firstOrNull { it !== curr && it.key !in wanted }
+                ?: slots.first { it !== curr }
+            slot.job?.cancel()
+            slot.key = image
+            slot.ready = false
+            // Bitmap ownership stays on the serial worker until the completed job publishes it.
+            slot.job = scope.launch {
+                withContext(worker) {
+                    val target = slot.bitmap ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { slot.bitmap = it }
+                    val canvas = Canvas(target)
+                    val recording = recordedPage
+                    if (recordedImage == image && recording?.width == w && recording.height == h) {
+                        canvas.drawPicture(recording)
+                    } else {
+                        drawImage(canvas, image)
+                    }
+                    target.prepareToDraw()
+                }
+                slot.ready = true
+                onReady?.invoke()
+            }
+            return slot
+        }
+        val target = slotFor(current)
+        if (target?.ready != true) {
+            prev = null
+            next = null
+            onReady = {
+                if (generation == requestId && target?.ready == true) {
+                    display(w, h, current, previous, following, preview, updated)
+                }
+            }
+            return
+        }
+        onReady = updated
+        curr = target
+        prev = slotFor(previous)
+        next = slotFor(following)
+        if (preview?.page != null) {
+            scope.launch(worker) {
+                if (recordedImage != preview || recordedPage?.width != w || recordedPage?.height != h) {
+                    val picture = Picture()
+                    val canvas = picture.beginRecording(w, h)
+                    try {
+                        drawImage(canvas, preview)
+                    } finally {
+                        picture.endRecording()
+                    }
+                    recordedPage = picture
+                    recordedImage = preview
+                }
+            }
+        }
+        updated()
+    }
 
     private val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
     private val headerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
     private val footerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
     private val highlightBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val highlightUnderlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val drawRect = RectF()
 
-    /** 确保三张复用位图尺寸与屏幕完全一致 */
-    fun ensureSize(w: Int, h: Int): Boolean {
-        if (w <= 0 || h <= 0) return false
-        if (width == w && height == h && prevBitmap != null && currBitmap != null && nextBitmap != null) {
-            return true
-        }
-        release()
-        width = w
-        height = h
-        prevBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        currBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        nextBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        return true
+    private fun drawImage(canvas: Canvas, image: PageImage) {
+        if (image.page == null) renderChapterTransitionStub(canvas, image.title, image.style)
+        else renderPageInto(canvas, image.page, image.title, image.style, image.tts, image.notes)
     }
 
-    /**
-     * 一次性同步渲染三页缓存（章节切换、字体/主题变更、高亮变更时调用）。
-     */
-    fun renderTriple(
-        pages: List<PageData>,
-        currentIndex: Int,
-        chapterTitle: String,
-        style: PageRenderStyle,
-        ttsHighlightRange: IntRange?,
-        chapterHighlights: List<HighlightNoteEntity>,
-        canTurnPrevChapter: Boolean = false,
-        canTurnNextChapter: Boolean = false,
-        nextChapterFirstPage: PageData? = null,
-        nextChapterTitle: String? = null,
-        prevChapterLastPage: PageData? = null,
-        prevChapterTitle: String? = null
-    ) {
-        if (pages.isEmpty() || currBitmap == null) return
-        val safeIdx = currentIndex.coerceIn(0, pages.lastIndex)
-
-        // 当前页
-        renderPageInto(
-            bitmap = currBitmap!!,
-            page = pages[safeIdx],
-            chapterTitle = chapterTitle,
-            style = style,
-            ttsHighlightRange = ttsHighlightRange,
-            chapterHighlights = chapterHighlights
-        )
-
-        // 上一页（同章上一页，或上一章末页预览；只要存在上一章，绝不锁死翻页）
-        if (safeIdx > 0) {
-            renderPageInto(
-                bitmap = prevBitmap!!,
-                page = pages[safeIdx - 1],
-                chapterTitle = chapterTitle,
-                style = style,
-                ttsHighlightRange = ttsHighlightRange,
-                chapterHighlights = chapterHighlights
-            )
-            hasPrev = true
-        } else if (prevChapterLastPage != null) {
-            renderPageInto(
-                bitmap = prevBitmap!!,
-                page = prevChapterLastPage,
-                chapterTitle = prevChapterTitle ?: chapterTitle,
-                style = style,
-                ttsHighlightRange = null,
-                chapterHighlights = emptyList()
-            )
-            hasPrev = true
-        } else if (canTurnPrevChapter) {
-            renderChapterTransitionStub(prevBitmap!!, "上一章", style)
-            hasPrev = true
-        } else {
-            clearBitmap(prevBitmap!!, style.themeBgColor)
-            hasPrev = false
-        }
-
-        // 下一页（同章下一页，或下一章第 1 页无缝预加载；只要存在下一章，绝不锁死翻页）
-        if (safeIdx < pages.lastIndex) {
-            renderPageInto(
-                bitmap = nextBitmap!!,
-                page = pages[safeIdx + 1],
-                chapterTitle = chapterTitle,
-                style = style,
-                ttsHighlightRange = ttsHighlightRange,
-                chapterHighlights = chapterHighlights
-            )
-            hasNext = true
-        } else if (nextChapterFirstPage != null) {
-            renderPageInto(
-                bitmap = nextBitmap!!,
-                page = nextChapterFirstPage,
-                chapterTitle = nextChapterTitle ?: chapterTitle,
-                style = style,
-                ttsHighlightRange = null,
-                chapterHighlights = emptyList()
-            )
-            hasNext = true
-        } else if (canTurnNextChapter) {
-            renderChapterTransitionStub(nextBitmap!!, "下一章", style)
-            hasNext = true
-        } else {
-            clearBitmap(nextBitmap!!, style.themeBgColor)
-            hasNext = false
-        }
-    }
-
-    /**
-     * 向后翻一页后轮换槽位：`prev <- curr <- next`，仅重绘新 `nextBitmap`！
-     */
-    fun rotateForwardAndRenderNext(
-        pages: List<PageData>,
-        newCurrentIndex: Int,
-        chapterTitle: String,
-        style: PageRenderStyle,
-        ttsHighlightRange: IntRange?,
-        chapterHighlights: List<HighlightNoteEntity>,
-        canTurnPrevChapter: Boolean = false,
-        canTurnNextChapter: Boolean = false,
-        nextChapterFirstPage: PageData? = null,
-        nextChapterTitle: String? = null
-    ) {
-        val oldPrev = prevBitmap ?: return
-        prevBitmap = currBitmap
-        currBitmap = nextBitmap
-        nextBitmap = oldPrev
-        hasPrev = newCurrentIndex > 0 || canTurnPrevChapter
-
-        val nextIdx = newCurrentIndex + 1
-        if (nextIdx in pages.indices) {
-            renderPageInto(
-                bitmap = nextBitmap!!,
-                page = pages[nextIdx],
-                chapterTitle = chapterTitle,
-                style = style,
-                ttsHighlightRange = ttsHighlightRange,
-                chapterHighlights = chapterHighlights
-            )
-            hasNext = true
-        } else if (nextChapterFirstPage != null) {
-            renderPageInto(
-                bitmap = nextBitmap!!,
-                page = nextChapterFirstPage,
-                chapterTitle = nextChapterTitle ?: chapterTitle,
-                style = style,
-                ttsHighlightRange = null,
-                chapterHighlights = emptyList()
-            )
-            hasNext = true
-        } else if (canTurnNextChapter) {
-            renderChapterTransitionStub(nextBitmap!!, "下一章", style)
-            hasNext = true
-        } else {
-            clearBitmap(nextBitmap!!, style.themeBgColor)
-            hasNext = false
-        }
-    }
-
-    /**
-     * 向前翻一页后轮换槽位：`next <- curr <- prev`，仅重绘新 `prevBitmap`！
-     */
-    fun rotateBackwardAndRenderPrev(
-        pages: List<PageData>,
-        newCurrentIndex: Int,
-        chapterTitle: String,
-        style: PageRenderStyle,
-        ttsHighlightRange: IntRange?,
-        chapterHighlights: List<HighlightNoteEntity>,
-        canTurnPrevChapter: Boolean = false,
-        canTurnNextChapter: Boolean = false,
-        prevChapterLastPage: PageData? = null,
-        prevChapterTitle: String? = null
-    ) {
-        val oldNext = nextBitmap ?: return
-        nextBitmap = currBitmap
-        currBitmap = prevBitmap
-        prevBitmap = oldNext
-        hasNext = newCurrentIndex < pages.lastIndex || canTurnNextChapter
-
-        val prevIdx = newCurrentIndex - 1
-        if (prevIdx in pages.indices) {
-            renderPageInto(
-                bitmap = prevBitmap!!,
-                page = pages[prevIdx],
-                chapterTitle = chapterTitle,
-                style = style,
-                ttsHighlightRange = ttsHighlightRange,
-                chapterHighlights = chapterHighlights
-            )
-            hasPrev = true
-        } else if (prevChapterLastPage != null) {
-            renderPageInto(
-                bitmap = prevBitmap!!,
-                page = prevChapterLastPage,
-                chapterTitle = prevChapterTitle ?: chapterTitle,
-                style = style,
-                ttsHighlightRange = null,
-                chapterHighlights = emptyList()
-            )
-            hasPrev = true
-        } else if (canTurnPrevChapter) {
-            renderChapterTransitionStub(prevBitmap!!, "上一章", style)
-            hasPrev = true
-        } else {
-            clearBitmap(prevBitmap!!, style.themeBgColor)
-            hasPrev = false
-        }
-    }
-
-    private fun renderChapterTransitionStub(bitmap: Bitmap, label: String, style: PageRenderStyle) {
-        val canvas = Canvas(bitmap)
+    private fun renderChapterTransitionStub(canvas: Canvas, label: String, style: PageRenderStyle) {
         canvas.drawColor(style.themeBgColor or (0xFF shl 24))
         footerPaint.apply {
             textSize = style.headerTextSizePx * 1.15f
@@ -277,28 +179,22 @@ class PageBitmapPool {
             color = withAlpha(style.themeTextColor, 0.36f)
             textAlign = Paint.Align.CENTER
         }
-        canvas.drawText("正在翻往$label…", width * 0.5f, height * 0.5f, footerPaint)
-    }
-
-    private fun clearBitmap(bitmap: Bitmap, bgColor: Int) {
-        val canvas = Canvas(bitmap)
-        canvas.drawColor(bgColor or (0xFF shl 24))
+        canvas.drawText("正在翻往$label…", canvas.width * 0.5f, canvas.height * 0.5f, footerPaint)
     }
 
     private fun renderPageInto(
-        bitmap: Bitmap,
+        canvas: Canvas,
         page: PageData,
         chapterTitle: String,
         style: PageRenderStyle,
         ttsHighlightRange: IntRange?,
         chapterHighlights: List<HighlightNoteEntity>
     ) {
-        val canvas = Canvas(bitmap)
         // 硬性约束 1：每次渲染前必须用主题纯底色实心铺底，严禁留透明底
         val opaqueBg = style.themeBgColor or (0xFF shl 24)
         canvas.drawColor(opaqueBg)
 
-        val contentWidth = (width - style.paddingLeftPx - style.paddingRightPx).coerceAtLeast(1f)
+        val contentWidth = (canvas.width - style.paddingLeftPx - style.paddingRightPx).coerceAtLeast(1f)
 
         // 1. 顶部极淡灰居中章节名
         headerPaint.apply {
@@ -314,7 +210,7 @@ class PageBitmapPool {
                 contentWidth,
                 TextUtils.TruncateAt.END
             ).toString()
-            canvas.drawText(ellipsized, width * 0.5f, style.headerCenterY, headerPaint)
+            canvas.drawText(ellipsized, canvas.width * 0.5f, style.headerCenterY, headerPaint)
         }
 
         // 2. 正文与划线高亮
@@ -371,6 +267,22 @@ class PageBitmapPool {
 
             // 2c. 绘制正文文字
             canvas.drawText(line.text, leftX, lineBaseline, bodyPaint)
+
+            // 2d. 绘制行内防爬图片字（按主题文字色自动着墨，夜间/护眼/纯白无缝融入）
+            if (line.inlineGlyphs.isNotEmpty()) {
+                glyphPaint.colorFilter = PorterDuffColorFilter(style.themeTextColor, PorterDuff.Mode.SRC_IN)
+                val glyphSize = style.textSizePx * 0.96f
+                val glyphTop = lineBaseline - glyphSize * 0.85f
+                for (glyph in line.inlineGlyphs) {
+                    val bmp = InlineGlyphStore.getCached(glyph.url) ?: continue
+                    if (bmp.isRecycled) continue
+                    val safeIdx = glyph.charIndexInLine.coerceIn(0, line.text.length)
+                    val gx = leftX + bodyPaint.measureText(line.text, 0, safeIdx)
+                    drawRect.set(gx, glyphTop, gx + glyphSize, glyphTop + glyphSize)
+                    canvas.drawBitmap(bmp, null, drawRect, glyphPaint)
+                }
+                glyphPaint.colorFilter = null
+            }
         }
 
         // 3. 底部居中 `当前页 / 总页数`
@@ -381,7 +293,7 @@ class PageBitmapPool {
             textAlign = Paint.Align.CENTER
         }
         val pageLabel = "${page.pageIndex + 1} / ${page.totalPages.coerceAtLeast(1)}"
-        canvas.drawText(pageLabel, width * 0.5f, style.footerCenterY, footerPaint)
+        canvas.drawText(pageLabel, canvas.width * 0.5f, style.footerCenterY, footerPaint)
     }
 
     private fun withAlpha(argb: Int, alphaFraction: Float): Int {
@@ -390,15 +302,11 @@ class PageBitmapPool {
     }
 
     fun release() {
-        prevBitmap?.takeIf { !it.isRecycled }?.recycle()
-        currBitmap?.takeIf { !it.isRecycled }?.recycle()
-        nextBitmap?.takeIf { !it.isRecycled }?.recycle()
-        prevBitmap = null
-        currBitmap = null
-        nextBitmap = null
-        width = 0
-        height = 0
-        hasPrev = false
-        hasNext = false
+        onReady = null
+        scope.cancel()
+        prev = null
+        curr = null
+        next = null
+        slots = emptyList()
     }
 }

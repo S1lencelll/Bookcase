@@ -8,6 +8,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.ceil
 
+/** 单行内嵌图片字位置快照（在 [PageLine.text] 中的字符索引与对应原图 URL） */
+data class InlineGlyphRef(
+    val charIndexInLine: Int,
+    val url: String
+)
+
 /**
  * 单行排版快照：保存精确的 Y 偏移与原文字符区间，
  * 供 [PageBitmapPool] 直接在离屏 Canvas 上零测量绘制。
@@ -18,7 +24,8 @@ data class PageLine(
     val topY: Float,
     val bottomY: Float,
     val startChar: Int,
-    val endChar: Int
+    val endChar: Int,
+    val inlineGlyphs: List<InlineGlyphRef> = emptyList()
 )
 
 /**
@@ -132,8 +139,28 @@ object PageLayoutEngine {
             val rawTrimStart = pos + trimLead
 
             if (trimmed.isNotEmpty()) {
-                val displayPara = if (config.firstLineIndent) INDENT + trimmed else trimmed
+                // 把 ⟦g:URL⟧ 替换成 1 个全角占位符 \u3000 以获得精确 1em 字宽，同时记录图片字映射
                 val indentLen = if (config.firstLineIndent) INDENT.length else 0
+                val glyphMap = HashMap<Int, String>()
+                val displayPara = if (trimmed.contains(InlineGlyphStore.TOKEN_PREFIX)) {
+                    val sb = StringBuilder(trimmed.length + indentLen)
+                    if (config.firstLineIndent) sb.append(INDENT)
+                    var scan = 0
+                    for (m in InlineGlyphStore.TOKEN_REGEX.findAll(trimmed)) {
+                        if (m.range.first > scan) {
+                            sb.append(trimmed, scan, m.range.first)
+                        }
+                        glyphMap[sb.length] = m.groupValues[1]
+                        sb.append('\u3000')
+                        scan = m.range.last + 1
+                    }
+                    if (scan < trimmed.length) {
+                        sb.append(trimmed, scan, trimmed.length)
+                    }
+                    sb.toString()
+                } else {
+                    if (config.firstLineIndent) INDENT + trimmed else trimmed
+                }
 
                 val layout = StaticLayout.Builder
                     .obtain(displayPara, 0, displayPara.length, paint, width)
@@ -166,6 +193,15 @@ object PageLayoutEngine {
                     if (currentPageStart < 0) currentPageStart = origStart
                     currentPageEnd = origEnd
 
+                    val lineGlyphs = if (glyphMap.isEmpty()) {
+                        emptyList()
+                    } else {
+                        glyphMap.entries
+                            .filter { (idx, _) -> idx in lineStartInDisplay until lineEndInDisplay }
+                            .sortedBy { it.key }
+                            .map { (idx, url) -> InlineGlyphRef(idx - lineStartInDisplay, url) }
+                    }
+
                     currentLines.add(
                         PageLine(
                             text = lineText,
@@ -173,7 +209,8 @@ object PageLayoutEngine {
                             topY = cursorY,
                             bottomY = cursorY + singleLineHeight,
                             startChar = origStart,
-                            endChar = origEnd
+                            endChar = origEnd,
+                            inlineGlyphs = lineGlyphs
                         )
                     )
 

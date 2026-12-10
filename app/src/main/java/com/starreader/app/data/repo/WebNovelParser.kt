@@ -74,6 +74,8 @@ object WebNovelParser {
 
         val target = container ?: doc.body() ?: return ""
         target.select("script,style,iframe,ins,noscript").remove()
+        // 保留 1em 防爬行内图片字（替换为 ⟦g:URL⟧ 供阅读页原样内联渲染）
+        com.starreader.app.ui.reader.InlineGlyphStore.replaceInlineGlyphImages(target, baseUrl)
 
         // 优先按 <p> 段落取，避免把导航文字拼进来
         val paragraphs = target.select("p")

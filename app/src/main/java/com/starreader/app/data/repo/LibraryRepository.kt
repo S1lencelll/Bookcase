@@ -283,6 +283,7 @@ class LibraryRepository(
                     page++
                     val html = webFetcher.fetchRaw(currentUrl, headers = headers).getOrNull() ?: break
                     val doc = org.jsoup.Jsoup.parse(html, currentUrl)
+                    com.starreader.app.ui.reader.InlineGlyphStore.replaceInlineGlyphImages(doc, currentUrl)
                     val extracted = LegadoRuleEngine.evaluateString(contentRuleStr, doc, currentUrl)
                     val decoded = LegadoService.decodeBase64ScriptContent(extracted, doc, contentRuleStr)
                     if (!LegadoService.isPlaceholderContent(decoded)) {
