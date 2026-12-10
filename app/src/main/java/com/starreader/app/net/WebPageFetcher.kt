@@ -73,6 +73,11 @@ class WebPageFetcher(private val context: Context? = null) {
             headers.forEach { (key, value) ->
                 runCatching { builder.header(key, value) }
             }
+            if (headers.keys.none { it.equals("Cookie", ignoreCase = true) }) {
+                SourceCookieStore.getCookieHeader(context, url)?.let { savedCookie ->
+                    runCatching { builder.header("Cookie", savedCookie) }
+                }
+            }
 
             if (method.equals("POST", ignoreCase = true)) {
                 val mediaType = (headers["Content-Type"] ?: "application/x-www-form-urlencoded")

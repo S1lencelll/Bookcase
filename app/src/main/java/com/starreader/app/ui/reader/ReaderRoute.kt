@@ -814,11 +814,9 @@ private fun ReaderContent(
 
         // 格式化后的正文（支持首行缩进）；润色模式下用润色文本
         val rawContent = state.displayContent
-        // 全屏位图翻页与滚动模式均保留 [[img:...]] 原生渲染整页/行内插画，仅旧平移模式降级文字
-        val contentForMode = remember(rawContent, settings.pageMode) {
-            if (settings.pageMode == PageMode.PAGE) {
-                rawContent.replace(ILLUSTRATION_STRIP_REGEX, "〔插图〕")
-            } else if (rawContent.contains("[[img:")) {
+        // 所有翻页模式（仿真/覆盖/无动画/左右平移/上下滚动）统一保留 [[img:...]] 原生渲染全彩插画！
+        val contentForMode = remember(rawContent) {
+            if (rawContent.contains("[[img:")) {
                 InlineGlyphStore.ILLUSTRATION_REGEX.replace(rawContent) { "\n${it.value}\n" }
             } else {
                 rawContent
@@ -932,31 +930,29 @@ private fun ReaderContent(
             }
         }
 
-        // 2. 左右平移模式 (PAGE) 保留原有分页器
-        var pages by remember(state.loadToken) { mutableStateOf<List<ChapterPaginator.Page>>(emptyList()) }
+        // 2. 左右平移模式 (PAGE) 也统一采用 PageLayoutEngine 分页，完美支持整页高清插画与行内图片字！
+        var slidePages by remember(state.loadToken) { mutableStateOf<List<PageData>>(emptyList()) }
         var paginating by remember { mutableStateOf(false) }
 
         LaunchedEffect(
             state.loadToken,
             settings.pageMode,
-            settings.fontSize,
-            settings.lineSpacing,
-            settings.firstLineIndent,
-            settings.fontPreset,
-            settings.customFontPath,
+            contentForMode,
+            layoutConfig,
             contentWidthPx,
             contentHeightPx
         ) {
             if (settings.pageMode == PageMode.PAGE && contentWidthPx > 0 && contentHeightPx > 0) {
-                if (pages.isEmpty()) paginating = true
-                pages = withContext(Dispatchers.Default) {
-                    ChapterPaginator(measurer, textStyle, contentWidthPx, contentHeightPx)
-                        .paginate(formattedContent)
-                }
-                totalPagesInChapter = pages.size.coerceAtLeast(1)
+                if (slidePages.isEmpty()) paginating = true
+                val slideConfig = layoutConfig.copy(
+                    contentWidthPx = contentWidthPx,
+                    contentHeightPx = contentHeightPx
+                )
+                slidePages = PageLayoutEngine.paginate(contentForMode, slideConfig)
+                totalPagesInChapter = slidePages.size.coerceAtLeast(1)
                 paginating = false
             } else {
-                pages = emptyList()
+                slidePages = emptyList()
             }
         }
 
@@ -1064,15 +1060,15 @@ private fun ReaderContent(
                             },
                             onMenuToggle = { menuVisible = !menuVisible }
                         )
-                    } else if (pages.isEmpty() || paginating) {
+                    } else if (slidePages.isEmpty() || paginating) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("正在排版…", color = foreground.copy(alpha = 0.5f))
                         }
                     } else {
                         SlidePagedReader(
-                            pages = pages,
-                            content = formattedContent,
+                            pages = slidePages,
                             textStyle = textStyle,
+                            bookReferer = bookReferer,
                             initialCharOffset = liveOffset,
                             loadToken = state.loadToken,
                             highlightCharRange = highlightSentence?.let { it.startChar..it.endChar },
@@ -1456,9 +1452,9 @@ private fun ScrollReader(
 
 @Composable
 private fun SlidePagedReader(
-    pages: List<ChapterPaginator.Page>,
-    content: String,
+    pages: List<PageData>,
     textStyle: TextStyle,
+    bookReferer: String?,
     initialCharOffset: Int,
     loadToken: Int,
     highlightCharRange: IntRange?,
@@ -1549,15 +1545,36 @@ private fun SlidePagedReader(
                 pageSpacing = 0.dp
             ) { pageIndex ->
                 val page = pages[pageIndex]
-                Box(modifier = Modifier.fillMaxSize()) {
-                    Text(
-                        text = content.substring(
-                            page.startChar.coerceIn(0, content.length),
-                            page.endChar.coerceIn(page.startChar.coerceIn(0, content.length), content.length)
-                        ),
-                        style = textStyle,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                val illusUrl = page.illustrationUrl
+                if (!illusUrl.isNullOrBlank()) {
+                    // 左右平移模式同样原生渲染整页高清插画（支持在线 Referer 与本地 EPUB）
+                    val ctx = LocalContext.current
+                    val isRemote = illusUrl.startsWith("http://", true) || illusUrl.startsWith("https://", true)
+                    val reqBuilder = coil.request.ImageRequest.Builder(ctx)
+                        .data(if (isRemote) illusUrl else java.io.File(illusUrl))
+                        .crossfade(true)
+                    if (isRemote && !bookReferer.isNullOrBlank()) {
+                        reqBuilder.addHeader("Referer", bookReferer)
+                    }
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        AsyncImage(
+                            model = reqBuilder.build(),
+                            contentDescription = "插画",
+                            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                } else {
+                    val pageText = remember(page) {
+                        page.lines.joinToString("\n") { it.text }
+                    }
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Text(
+                            text = pageText,
+                            style = textStyle,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
             }
         }

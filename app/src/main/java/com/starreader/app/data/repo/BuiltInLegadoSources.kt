@@ -18,10 +18,9 @@ object BuiltInLegadoSources {
         )
     )
 
-    /** 已被证实会返回“加载中/占位页”或强制登录才能看榜单的旧内置源，启动时自动清理 */
+    /** 已被证实会返回“加载中/占位页”反爬空壳的旧内置源，启动时自动清理 */
     internal val retiredBuiltInUrls = setOf(
-        "https://www.biquge7.com",
-        "https://www.wenku8.cc"
+        "https://www.biquge7.com"
     )
 
     val JSON: String = """
@@ -306,6 +305,46 @@ object BuiltInLegadoSources {
     "ruleContent": {
       "content": "div.txt@text||#content@text",
       "nextContentUrl": "a:contains(下一页)@href"
+    }
+  },
+  {
+    "bookSourceName": "轻小说文库 · Wenku8（日轻·支持登录）",
+    "bookSourceGroup": "内置精选",
+    "bookSourceType": 0,
+    "bookSourceUrl": "https://www.wenku8.cc",
+    "enabled": true,
+    "customOrder": 8,
+    "searchUrl": "https://www.wenku8.cc/modules/article/search.php?searchtype=articlename&searchkey={{key}},{\"charset\":\"gbk\"}",
+    "exploreUrl": "总点击榜::/modules/article/toplist.php?sort=allvisit&page={{page}}\n月点击榜::/modules/article/toplist.php?sort=monthvisit&page={{page}}\n最新入库::/modules/article/toplist.php?sort=postdate&page={{page}}",
+    "ruleSearch": {
+      "bookList": "table.grid tr!0||div[style*=width:373px]",
+      "name": "td.0 a@text||b a@text",
+      "author": "td.2@text||p:contains(作者)@text##作者:",
+      "bookUrl": "td.0 a@href||b a@href",
+      "coverUrl": "img@src",
+      "intro": "p:contains(简介)@text##简介:"
+    },
+    "ruleExplore": {
+      "bookList": "div[style*=width:373px]||table.grid tr!0",
+      "name": "b a@text||td.0 a@text",
+      "author": "p:contains(作者)@text##作者:||td.2@text",
+      "bookUrl": "b a@href||td.0 a@href",
+      "coverUrl": "img@src"
+    },
+    "ruleBookInfo": {
+      "name": "span[style*=font-size:16px] b@text||h1@text",
+      "author": "td:contains(小说作者)@text##小说作者：",
+      "coverUrl": "img[src*=img.wenku8]@src",
+      "intro": "span[style*=font-size:14px]@text",
+      "tocUrl": "a[href$=index.htm]@href"
+    },
+    "ruleToc": {
+      "chapterList": "td.ccss a",
+      "chapterName": "@text",
+      "chapterUrl": "@href"
+    },
+    "ruleContent": {
+      "content": "#content@text"
     }
   }
 ]

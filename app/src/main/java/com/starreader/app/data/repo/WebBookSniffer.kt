@@ -147,6 +147,9 @@ object WebBookSniffer {
         if (!link.referer.isNullOrBlank()) {
             reqBuilder.header("Referer", link.referer)
         }
+        com.starreader.app.net.SourceCookieStore.getCookieHeader(context, link.url)?.let { cookie ->
+            reqBuilder.header("Cookie", cookie)
+        }
 
         client.newCall(reqBuilder.build()).execute().use { resp ->
             if (!resp.isSuccessful) {

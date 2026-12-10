@@ -50,6 +50,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -66,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.flow.first
 import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
 import com.starreader.app.data.local.LegadoSourceEntity
@@ -87,14 +89,10 @@ fun DiscoverRoute(
     val groups by viewModel.groups.collectAsStateWithLifecycle()
     val groupFilter by viewModel.groupFilter.collectAsStateWithLifecycle()
     val exploreSources by viewModel.exploreSources.collectAsStateWithLifecycle()
-    val exploreBooks by viewModel.exploreBooks.collectAsStateWithLifecycle()
-    val exploreLoading by viewModel.exploreLoading.collectAsStateWithLifecycle()
-    val activeExplore by viewModel.activeExploreSource.collectAsStateWithLifecycle()
-
-    androidx.compose.runtime.LaunchedEffect(exploreSources) {
-        if (exploreSources.isNotEmpty() && activeExplore == null) {
-            viewModel.loadExplore(exploreSources.first())
-        }
+    val explore by viewModel.explore.collectAsStateWithLifecycle()
+    LaunchedEffect(exploreSources) {
+        val selected = exploreSources.find { it.bookSourceUrl == explore.source?.bookSourceUrl } ?: exploreSources.firstOrNull()
+        if (selected != explore.source) viewModel.selectExplore(selected)
     }
     val enabledCount by viewModel.enabledCount.collectAsStateWithLifecycle()
     val searching by viewModel.searching.collectAsStateWithLifecycle()
@@ -176,7 +174,7 @@ fun DiscoverRoute(
 
         Spacer(Modifier.height(10.dp))
 
-        val showingSearch = results.isNotEmpty() || searching || keyword.isNotBlank()
+        val showingSearch = searching || keyword.isNotBlank()
 
         if (!showingSearch) {
             // ---- 未搜索：分类书单 ----
@@ -188,52 +186,55 @@ fun DiscoverRoute(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     items(exploreSources, key = { it.bookSourceUrl }) { source ->
-                        val selected = activeExplore?.bookSourceUrl == source.bookSourceUrl
+                        val selected = explore.source?.bookSourceUrl == source.bookSourceUrl
                         GroupChip(
                             label = source.bookSourceName,
                             selected = selected,
-                            onClick = { viewModel.loadExplore(source) }
+                            onClick = { viewModel.selectExplore(source) }
                         )
                     }
                 }
                 Spacer(Modifier.height(8.dp))
 
-                if (exploreLoading) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .fillMaxHeight(0.5f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            strokeWidth = 2.dp,
-                            color = AccentRed
-                        )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(explore.categories.size) { index ->
+                        val selected = index == explore.category
+                        Surface(onClick = { viewModel.selectExplore(explore.source, index) },
+                            color = if (selected) AccentRed.copy(alpha = .14f) else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(12.dp)) {
+                            Text(explore.categories[index].title, Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                fontSize = 12.sp)
+                        }
                     }
-                } else if (exploreBooks.isEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .fillMaxHeight(0.5f),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            "这个分类暂时没有解析到书单",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                }
+                Spacer(Modifier.height(8.dp))
+                androidx.compose.runtime.key(explore.source?.bookSourceUrl, explore.category) {
+                    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+                    LaunchedEffect(listState, explore) {
+                        if (explore.books.isNotEmpty() && explore.hasMore && !explore.loading && !explore.failed) {
+                            androidx.compose.runtime.snapshotFlow {
+                                (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) >= explore.books.lastIndex - 3
+                            }.first { it }
+                            viewModel.loadMore()
+                        }
                     }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(bottom = 80.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(exploreBooks, key = { "${it.bookUrl}#${it.sourceUrl}" }) { book ->
+                    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().padding(bottom = 80.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(explore.books, key = { it.bookUrl }) { book ->
                             ResultRow(book = book, onClick = { selectedBook = book })
+                        }
+                        item {
+                            val label = when {
+                                explore.failed -> "加载失败，点击重试"
+                                explore.loading -> "正在加载更多星光好书..."
+                                explore.books.isEmpty() -> "这个分类暂时没有解析到书单"
+                                !explore.hasMore -> "已加载全部"
+                                else -> ""
+                            }
+                            if (label.isNotEmpty()) Box(
+                                Modifier.fillMaxWidth().clickable(enabled = explore.failed) { viewModel.loadMore() }.padding(12.dp),
+                                contentAlignment = Alignment.Center
+                            ) { Text(label, fontSize = 12.sp) }
                         }
                     }
                 }
@@ -254,6 +255,9 @@ fun DiscoverRoute(
         }
     }
 
+    var loginTarget by remember { mutableStateOf<LegadoSourceEntity?>(null) }
+    var cookieRefreshTick by remember { mutableIntStateOf(0) }
+
     if (showSourceManager) {
         SourceManageSheet(
             sources = filteredSources,
@@ -261,6 +265,7 @@ fun DiscoverRoute(
             groupFilter = groupFilter,
             importing = importing,
             testing = testing,
+            cookieRefreshTick = cookieRefreshTick,
             onDismiss = { showSourceManager = false },
             onSelectGroup = viewModel::setGroup,
             onExport = {
@@ -278,12 +283,25 @@ fun DiscoverRoute(
             },
             onToggle = viewModel::toggleSource,
             onDelete = viewModel::deleteSource,
+            onLogin = { loginTarget = it },
             onImportJson = viewModel::importFromJson,
             onImportUrl = viewModel::importFromUrl,
             onImportUri = viewModel::importFromUri,
             onTestAll = viewModel::testAll,
             onCleanInvalid = viewModel::cleanInvalid,
             onRestoreBuiltIn = viewModel::restoreBuiltInSources
+        )
+    }
+
+    loginTarget?.let { target ->
+        SourceLoginDialog(
+            source = target,
+            onDismiss = { loginTarget = null },
+            onSaved = { msg ->
+                loginTarget = null
+                cookieRefreshTick++
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
         )
     }
 
@@ -344,6 +362,8 @@ private fun ResultRow(book: SourceBook, onClick: () -> Unit) {
                     .clip(RoundedCornerShape(6.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
             ) {
+                Text("✦\n" + book.name.take(4), Modifier.align(Alignment.Center),
+                    color = MaterialTheme.colorScheme.primary, fontSize = 10.sp, maxLines = 2)
                 if (!book.coverUrl.isNullOrBlank()) {
                     AsyncImage(
                         model = book.coverUrl,
@@ -474,11 +494,13 @@ private fun SourceManageSheet(
     groupFilter: String?,
     importing: Boolean,
     testing: Boolean,
+    cookieRefreshTick: Int,
     onDismiss: () -> Unit,
     onSelectGroup: (String?) -> Unit,
     onExport: () -> Unit,
     onToggle: (LegadoSourceEntity, Boolean) -> Unit,
     onDelete: (LegadoSourceEntity) -> Unit,
+    onLogin: (LegadoSourceEntity) -> Unit,
     onImportJson: (String) -> Unit,
     onImportUrl: (String) -> Unit,
     onImportUri: (android.net.Uri) -> Unit,
@@ -620,6 +642,28 @@ private fun SourceManageSheet(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        val ctx = LocalContext.current
+                        val loggedIn = remember(source.bookSourceUrl, cookieRefreshTick) {
+                            com.starreader.app.net.SourceCookieStore.hasSavedCookies(ctx, source.bookSourceUrl)
+                        }
+                        Surface(
+                            onClick = { onLogin(source) },
+                            shape = RoundedCornerShape(50),
+                            color = if (loggedIn) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            }
+                        ) {
+                            Text(
+                                text = if (loggedIn) "已登录" else "登录",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (loggedIn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(2.dp))
                         IconButton(onClick = { onDelete(source) }, modifier = Modifier.size(30.dp)) {
                             Icon(
                                 Icons.Filled.DeleteOutline,
