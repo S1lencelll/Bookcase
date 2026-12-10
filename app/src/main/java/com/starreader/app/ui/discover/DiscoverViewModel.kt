@@ -62,7 +62,8 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
     data class SearchVerifyHint(
         val source: LegadoSourceEntity,
         val verifyUrl: String,
-        val reason: String
+        val reason: String,
+        val verifyPostBody: String? = null
     )
 
     private val _searchVerifyHints = MutableStateFlow<List<SearchVerifyHint>>(emptyList())
@@ -295,7 +296,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                         }
                     }
                     is LegadoService.SearchSourceResult.NeedVerify -> {
-                        verifyHints.add(SearchVerifyHint(res.source, res.verifyUrl, res.reason))
+                        verifyHints.add(SearchVerifyHint(res.source, res.verifyUrl, res.reason, res.verifyPostBody))
                     }
                 }
             }

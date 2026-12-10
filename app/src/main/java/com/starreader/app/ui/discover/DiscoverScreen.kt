@@ -111,6 +111,7 @@ fun DiscoverRoute(
     var selectedBook by remember { mutableStateOf<SourceBook?>(null) }
     var loginTarget by remember { mutableStateOf<LegadoSourceEntity?>(null) }
     var loginOverrideUrl by remember { mutableStateOf<String?>(null) }
+    var loginOverridePostBody by remember { mutableStateOf<String?>(null) }
     var cookieRefreshTick by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(message) {
@@ -296,6 +297,7 @@ fun DiscoverRoute(
                                     .background(StarGradient)
                                     .clickable {
                                         loginOverrideUrl = hint.verifyUrl
+                                        loginOverridePostBody = hint.verifyPostBody
                                         loginTarget = hint.source
                                     }
                                     .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -351,9 +353,11 @@ fun DiscoverRoute(
         SourceLoginDialog(
             source = target,
             overrideInitialUrl = loginOverrideUrl,
+            overridePostBody = loginOverridePostBody,
             onDismiss = {
                 loginTarget = null
                 loginOverrideUrl = null
+                loginOverridePostBody = null
             },
             onSaveLogin = { currentUrl, userAgent ->
                 viewModel.saveSourceLogin(target, currentUrl, userAgent)
@@ -364,6 +368,7 @@ fun DiscoverRoute(
             onSaved = { msg, shouldRefresh ->
                 loginTarget = null
                 loginOverrideUrl = null
+                loginOverridePostBody = null
                 cookieRefreshTick++
                 if (shouldRefresh) {
                     if (keyword.isNotBlank()) {

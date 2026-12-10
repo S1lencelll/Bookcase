@@ -238,7 +238,8 @@ class LegadoService(
         data class NeedVerify(
             val source: LegadoSourceEntity,
             val verifyUrl: String,
-            val reason: String
+            val reason: String,
+            val verifyPostBody: String? = null
         ) : SearchSourceResult()
     }
 
@@ -303,8 +304,9 @@ class LegadoService(
         ) {
             return@withContext SearchSourceResult.NeedVerify(
                 source = source,
-                verifyUrl = source.bookSourceUrl,
-                reason = "「${source.bookSourceName}」开启了搜索验证码，请在内置网页搜一次完成验证后点右上角保存（30分钟免验证）"
+                verifyUrl = resolvedUrl,
+                reason = "「${source.bookSourceName}」需要输入 4 位搜索验证码（点「去验证」输入验证码并提交，看到结果后点右上角保存，30 分钟免验证）",
+                verifyPostBody = if (options.method.equals("POST", ignoreCase = true)) body else null
             )
         }
         if (looksLikeLoginRequired(meta.finalUrl.ifBlank { resolvedUrl }, rawResponse)) {

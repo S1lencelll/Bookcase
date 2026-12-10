@@ -67,6 +67,7 @@ import kotlinx.coroutines.launch
 fun SourceLoginDialog(
     source: LegadoSourceEntity,
     overrideInitialUrl: String? = null,
+    overridePostBody: String? = null,
     onDismiss: () -> Unit,
     onSaveLogin: suspend (currentUrl: String?, userAgent: String?) -> Boolean,
     onClearLogin: suspend () -> Unit,
@@ -163,7 +164,7 @@ fun SourceLoginDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (saving) "保存中..." else "我已登录，保存",
+                            text = if (saving) "保存中..." else if (!overridePostBody.isNullOrBlank()) "验证完成，保存" else "我已登录，保存",
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
@@ -217,7 +218,11 @@ fun SourceLoginDialog(
                                     progress = newProgress
                                 }
                             }
-                            loadUrl(initialUrl)
+                            if (!overridePostBody.isNullOrBlank()) {
+                                postUrl(initialUrl, overridePostBody.toByteArray(Charsets.UTF_8))
+                            } else {
+                                loadUrl(initialUrl)
+                            }
                         }
                     }
                 )
