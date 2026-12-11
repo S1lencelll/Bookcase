@@ -961,18 +961,32 @@ private fun ReaderContent(
         var prevChapterLastPage by remember(prevChapterPreview, layouts) { mutableStateOf<PageData?>(null) }
         var glyphVersion by remember { mutableIntStateOf(0) }
 
-        // 后台并发预加载本章行内防爬图片字与轻小说/EPUB 整页插画（下载完自动触发离屏位图刷新）
+        // 后台并发预加载本章行内防爬图片字与轻小说/EPUB 整页插画（每下完一张增量刷新，无需干等整章）
         LaunchedEffect(state.loadToken, contentForMode, bookReferer) {
             val glyphUrls = InlineGlyphStore.extractUrls(contentForMode)
             val illusUrls = InlineGlyphStore.extractIllustrationPaths(contentForMode)
-            var loaded = 0
             if (glyphUrls.isNotEmpty()) {
-                loaded += InlineGlyphStore.prefetchAll(glyphUrls, referer = bookReferer)
+                val loaded = InlineGlyphStore.prefetchAll(glyphUrls, referer = bookReferer)
+                if (loaded > 0) glyphVersion++
             }
             if (illusUrls.isNotEmpty()) {
-                loaded += InlineGlyphStore.prefetchIllustrations(illusUrls, referer = bookReferer)
+                InlineGlyphStore.prefetchIllustrations(illusUrls, referer = bookReferer) {
+                    glyphVersion++
+                }
             }
-            if (loaded > 0) glyphVersion++
+        }
+
+        // 翻到某张插画页时若该图尚未就绪或此前限流失败，立刻高优按需重拉当前页与下一页插画
+        LaunchedEffect(currentPageIndex, bitmapPages, bookReferer) {
+            val focusUrls = listOfNotNull(
+                bitmapPages.getOrNull(currentPageIndex)?.illustrationUrl,
+                bitmapPages.getOrNull(currentPageIndex + 1)?.illustrationUrl
+            ).filter { InlineGlyphStore.getCachedIllustration(it) == null }
+            if (focusUrls.isNotEmpty()) {
+                InlineGlyphStore.prefetchIllustrations(focusUrls, referer = bookReferer) {
+                    glyphVersion++
+                }
+            }
         }
 
         LaunchedEffect(state.loadToken, contentForMode, layouts, isFullScreenCanvasMode) {

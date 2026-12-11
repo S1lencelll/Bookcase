@@ -37,13 +37,29 @@ object InlineGlyphStore {
     private val SKIP_IMAGE_HINT = Regex("""(logo|icon|avatar|qrcode|erweima|loading|blank|spacer|ads|banner|btn|button|badge|emoji|smile|pixel)""", RegexOption.IGNORE_CASE)
 
     private val memoryCache = LruCache<String, Bitmap>(512)
-    private val illustrationCache = LruCache<String, Bitmap>(24)
+    private val illustrationCache = object : LruCache<String, Bitmap>(28 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+    }
+    private val failedIllustrations = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private var cacheDir: File? = null
     private var illustrationDir: File? = null
 
+    private val ipv4FirstDns = object : okhttp3.Dns {
+        override fun lookup(hostname: String): List<java.net.InetAddress> {
+            val all = okhttp3.Dns.SYSTEM.lookup(hostname)
+            val v4 = all.filterIsInstance<java.net.Inet4Address>()
+            val others = all.filterNot { it is java.net.Inet4Address }
+            return if (v4.isNotEmpty()) v4 + others else all
+        }
+    }
+
     private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .dns(ipv4FirstDns)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .retryOnConnectionFailure(true)
         .build()
 
     fun init(context: Context) {
@@ -61,21 +77,29 @@ object InlineGlyphStore {
     /** O(1) 同步获取整页插画内存缓存 */
     fun getCachedIllustration(pathOrUrl: String): Bitmap? = illustrationCache.get(pathOrUrl)
 
+    fun isIllustrationFailed(pathOrUrl: String): Boolean = pathOrUrl in failedIllustrations
+
     /**
-     * 供离屏位图渲染线程使用：若为本地 EPUB 插画文件且尚未进入内存缓存，
-     * 直接同步从磁盘解码并写入缓存，确保首帧秒出插图不闪现「插画加载中…」。
+     * 供离屏位图渲染线程使用：
+     * 1) 优先命中内存缓存；
+     * 2) 本地 EPUB 插画文件或已落盘在 `chapter_illustrations/<md5>.img` 的在线插画（被内存 LRU 淘汰时），
+     *    直接同步从磁盘解码并回填缓存，确保翻页秒出不卡在「插画加载中…」。
      */
-    fun getOrLoadLocalIllustrationSync(pathOrUrl: String): Bitmap? {
+    fun getOrLoadLocalIllustrationSync(pathOrUrl: String, width: Int, height: Int): Bitmap? {
+        check(android.os.Looper.myLooper() != android.os.Looper.getMainLooper())
+
         illustrationCache.get(pathOrUrl)?.let { return it }
-        if (pathOrUrl.startsWith("http://", ignoreCase = true) ||
+        val f = if (pathOrUrl.startsWith("http://", ignoreCase = true) ||
             pathOrUrl.startsWith("https://", ignoreCase = true)
         ) {
-            return null
+            illustrationDir?.let { File(it, "${md5(pathOrUrl)}.img") }
+        } else {
+            File(pathOrUrl)
         }
-        val f = File(pathOrUrl)
-        if (!f.exists() || f.length() <= 0L) return null
-        val bmp = decodeDownsampledFile(f, maxEdgePx = 1440) ?: return null
+        if (f == null || !f.exists() || f.length() <= 0L) return null
+        val bmp = decodeDownsampledFile(f, maxEdgePx = maxOf(width, height).coerceIn(1, 2048)) ?: return null
         illustrationCache.put(pathOrUrl, bmp)
+        failedIllustrations.remove(pathOrUrl)
         return bmp
     }
 
@@ -140,22 +164,33 @@ object InlineGlyphStore {
 
     /**
      * 并发预加载本章所有缺失的整页插画（支持本地 EPUB 文件路径与在线 HTTP/HTTPS URL）。
-     * @return 新就绪的插画数量（>0 时触发离屏位图刷新即可立即显示）
+     * 每完成一张即触发 [onEachLoaded] 增量刷新，无需干等整章全部下完；单张失败时自动重试 1 次并标记状态。
      */
-    suspend fun prefetchIllustrations(pathsOrUrls: Collection<String>, referer: String? = null): Int = withContext(Dispatchers.IO) {
-        val missing = pathsOrUrls.filter { illustrationCache.get(it) == null }
+    suspend fun prefetchIllustrations(
+        pathsOrUrls: Collection<String>,
+        referer: String? = null,
+        onEachLoaded: (() -> Unit)? = null
+    ): Int = withContext(Dispatchers.IO) {
+        val missing = pathsOrUrls.distinct().filter { illustrationCache.get(it) == null }
         if (missing.isEmpty()) return@withContext 0
 
-        val sem = Semaphore(4)
+        val sem = Semaphore(3)
         var newlyLoaded = 0
         coroutineScope {
             missing.map { target ->
                 async {
                     sem.withPermit {
+                        failedIllustrations.remove(target)
                         val bmp = loadIllustrationBitmap(target, referer)
+                            ?: loadIllustrationBitmap(target, referer)
                         if (bmp != null) {
                             illustrationCache.put(target, bmp)
+                            failedIllustrations.remove(target)
                             newlyLoaded++
+                            onEachLoaded?.invoke()
+                        } else {
+                            failedIllustrations.add(target)
+                            onEachLoaded?.invoke()
                         }
                     }
                 }

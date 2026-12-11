@@ -63,16 +63,14 @@ class PageBitmapPool {
     }
 
     // Only the render worker reads or writes the recorded commands.
-    private var recordedImage: PageImage? = null
-    private var recordedPage: Picture? = null
+    private val recordedPages = mutableMapOf<PageImage, Picture>()
     private val worker = Dispatchers.Default.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var slots = emptyList<Slot>()
     private var prev: Slot? = null
     private var curr: Slot? = null
     private var next: Slot? = null
-    private var requestId = 0L
-    private var onReady: (() -> Unit)? = null
+    private val loadGeneration = java.util.concurrent.atomic.AtomicLong()
     private var viewportWidth = 0
     private var viewportHeight = 0
     val prevBitmap get() = prev?.takeIf { it.ready }?.bitmap
@@ -82,6 +80,8 @@ class PageBitmapPool {
     val hasNext get() = nextBitmap != null && currBitmap != null
 
     fun rotate(forward: Boolean) {
+        loadGeneration.incrementAndGet()
+        slots.forEach { it.job?.cancel() }
         if (forward) {
             prev = curr
             curr = next
@@ -94,73 +94,66 @@ class PageBitmapPool {
     }
 
     internal fun display(w: Int, h: Int, current: PageImage, previous: PageImage?,
-                         following: PageImage?, preview: PageImage?, updated: () -> Unit) {
+                         following: PageImage?, previews: List<PageImage>, updated: () -> Unit) {
         if (w <= 0 || h <= 0) return
-        if (viewportWidth != w || viewportHeight != h) {
-            slots.forEach { it.job?.cancel() }
-            slots = List(3) { Slot() }
-            viewportWidth = w
-            viewportHeight = h
+        val generation = loadGeneration.incrementAndGet()
+        slots.forEach { it.job?.cancel() }
+        val reusable = if (viewportWidth == w && viewportHeight == h) slots else emptyList()
+        viewportWidth = w
+        viewportHeight = h
+        val wanted = listOfNotNull(current, previous, following).distinct()
+        slots = wanted.map { image ->
+            reusable.find { it.key == image && it.ready } ?: Slot().apply { key = image }
         }
-        val generation = ++requestId
-        val wanted = listOfNotNull(current, previous, following)
-        fun slotFor(image: PageImage?): Slot? {
-            if (image == null) return null
-            slots.find { it.key == image }?.let { return it }
-            val slot = slots.firstOrNull { it !== curr && it.key !in wanted }
-                ?: slots.first { it !== curr }
-            slot.job?.cancel()
-            slot.key = image
-            slot.ready = false
-            // Bitmap ownership stays on the serial worker until the completed job publishes it.
+        val currentSlot = slots.first { it.key == current }
+        val previousSlot = slots.find { it.key == previous }
+        val nextSlot = slots.find { it.key == following }
+        fun publish() {
+            if (generation != loadGeneration.get()) return
+            // Keep the already displayed page until its replacement is fully painted.
+            if (currentSlot.ready) {
+                curr = currentSlot
+                prev = previousSlot?.takeIf { it.ready }
+                next = nextSlot?.takeIf { it.ready }
+                updated()
+            }
+        }
+        // Current page first; neighbors use the same serial render worker.
+        slots.filter { !it.ready }.forEach { slot ->
+            val image = requireNotNull(slot.key)
             slot.job = scope.launch {
-                withContext(worker) {
-                    val target = slot.bitmap ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { slot.bitmap = it }
+                val bitmap = withContext(worker) {
+                    val target = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                     val canvas = Canvas(target)
-                    val recording = recordedPage
-                    if (recordedImage == image && recording?.width == w && recording.height == h) {
+                    val recording = recordedPages[image]
+                    if (recording?.width == w && recording.height == h) {
                         canvas.drawPicture(recording)
                     } else {
                         drawImage(canvas, image)
                     }
                     target.prepareToDraw()
+                    target
                 }
+                if (generation != loadGeneration.get()) return@launch
+                slot.bitmap = bitmap
                 slot.ready = true
-                onReady?.invoke()
-            }
-            return slot
-        }
-        val target = slotFor(current)
-        if (target?.ready != true) {
-            prev = null
-            next = null
-            onReady = {
-                if (generation == requestId && target?.ready == true) {
-                    display(w, h, current, previous, following, preview, updated)
-                }
-            }
-            return
-        }
-        onReady = updated
-        curr = target
-        prev = slotFor(previous)
-        next = slotFor(following)
-        if (preview?.page != null) {
-            scope.launch(worker) {
-                if (recordedImage != preview || recordedPage?.width != w || recordedPage?.height != h) {
-                    val picture = Picture()
-                    val canvas = picture.beginRecording(w, h)
-                    try {
-                        drawImage(canvas, preview)
-                    } finally {
-                        picture.endRecording()
-                    }
-                    recordedPage = picture
-                    recordedImage = preview
-                }
+                publish()
             }
         }
-        updated()
+        scope.launch(worker) {
+            recordedPages.keys.retainAll(previews.toSet())
+            for (preview in previews) {
+                if (generation != loadGeneration.get()) return@launch
+                val cached = recordedPages[preview]
+                if (cached?.width == w && cached.height == h) continue
+                val picture = Picture()
+                val canvas = picture.beginRecording(w, h)
+                try { drawImage(canvas, preview) } finally { picture.endRecording() }
+                if (generation != loadGeneration.get()) return@launch
+                recordedPages[preview] = picture
+            }
+        }
+        publish()
     }
 
     private val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
@@ -231,7 +224,7 @@ class PageBitmapPool {
         // 2. 整页插画模式（轻小说 / EPUB 插图居中自适应铺展，本地 EPUB 图同步秒解不闪占位字）
         val illusUrl = page.illustrationUrl
         if (!illusUrl.isNullOrBlank()) {
-            val illusBmp = InlineGlyphStore.getOrLoadLocalIllustrationSync(illusUrl)
+            val illusBmp = InlineGlyphStore.getOrLoadLocalIllustrationSync(illusUrl, canvas.width, canvas.height)
                 ?: InlineGlyphStore.getCachedIllustration(illusUrl)
             val availW = contentWidth
             val availH = (style.footerCenterY - style.contentTopPx - 24f * style.density).coerceAtLeast(1f)
@@ -251,7 +244,12 @@ class PageBitmapPool {
                     color = withAlpha(style.themeTextColor, 0.42f)
                     textAlign = Paint.Align.CENTER
                 }
-                canvas.drawText("插画加载中…", canvas.width * 0.5f, style.contentTopPx + availH * 0.5f, footerPaint)
+                val hint = if (InlineGlyphStore.isIllustrationFailed(illusUrl)) {
+                    "插画加载失败（图床限流，翻页回来可自动重试）"
+                } else {
+                    "插画加载中…"
+                }
+                canvas.drawText(hint, canvas.width * 0.5f, style.contentTopPx + availH * 0.5f, footerPaint)
             }
         }
 
@@ -344,7 +342,7 @@ class PageBitmapPool {
     }
 
     fun release() {
-        onReady = null
+        loadGeneration.incrementAndGet()
         scope.cancel()
         prev = null
         curr = null
