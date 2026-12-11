@@ -114,25 +114,31 @@ data class ReaderSettings(
 
 internal val Context.readerDataStore: DataStore<Preferences> by preferencesDataStore(name = "reader_settings")
 
-/** 听书引擎类型（三引擎统一架构：Edge 在线 / 本地系统 / Sherpa 离线 AI） */
+/** 听书引擎类型（四引擎统一架构：Edge 在线 / 本地系统 / Sherpa 离线 AI / 自定义云端） */
 enum class TtsEngineKind(val label: String) {
     EDGE("Edge-TTS（在线）"),
     SYSTEM("本地系统语音"),
-    SHERPA("Sherpa 离线 AI");
+    SHERPA("Sherpa 离线 AI"),
+    CUSTOM_HTTP("自定义云端语音");
 
     fun toEngineType(): com.starreader.app.tts.TtsEngineType = when (this) {
         EDGE -> com.starreader.app.tts.TtsEngineType.EDGE_ONLINE
         SYSTEM -> com.starreader.app.tts.TtsEngineType.SYSTEM_LOCAL
         SHERPA -> com.starreader.app.tts.TtsEngineType.SHERPA_ONNX
+        CUSTOM_HTTP -> com.starreader.app.tts.TtsEngineType.CUSTOM_HTTP
     }
 }
 
-/** 听书偏好（DataStore 持久化，覆盖三引擎全部声情与双轨参数） */
+/** 听书偏好（DataStore 持久化，覆盖四引擎全部声情与多角色参数） */
 data class TtsSettings(
-    /** Edge 旁白音色（兼容旧版单音色字段） */
+    /** Edge 旁白音色 */
     val voice: String = "zh-CN-YunxiNeural",
     /** Edge 对话音色 */
     val dialogueVoice: String = "zh-CN-XiaoyiNeural",
+    /** Edge 可选备用 HTTP 转发地址（防微软改协议） */
+    val edgeProxyBaseUrl: String = "",
+    /** Edge 可选备用 HTTP 转发 API Key */
+    val edgeProxyApiKey: String = "",
     /** 1.0f = 正常语速，范围 0.5f ~ 2.0f */
     val speed: Float = 1.0f,
     /** 音调偏移，单位 Hz，范围 -10 ~ +15 */
@@ -140,6 +146,8 @@ data class TtsSettings(
     val engine: TtsEngineKind = TtsEngineKind.EDGE,
     /** 旁白 / 对话双音色分轨开关（默认开启） */
     val dualRoleEnabled: Boolean = true,
+    /** 本地上下文多角色演播开关（默认开启，免 API Key） */
+    val multiRoleEnabled: Boolean = true,
     /** 标点情绪韵律与呼吸停顿开关（默认开启） */
     val expressiveProsodyEnabled: Boolean = true,
     /** 本地系统 TTS 引擎包名（空串表示系统默认引擎） */
@@ -155,23 +163,39 @@ data class TtsSettings(
     /** Sherpa-ONNX 旁白说话人 ID */
     val sherpaNarrationSid: Int = 0,
     /** Sherpa-ONNX 对话说话人 ID */
-    val sherpaDialogueSid: Int = 1
+    val sherpaDialogueSid: Int = 1,
+    /** 自定义云端语音（OpenAI /v1/audio/speech 兼容 BYOK） */
+    val customApiBaseUrl: String = "",
+    val customApiKey: String = "",
+    val customModel: String = "tts-1",
+    val customNarrationVoice: String = "zh-CN-YunxiNeural",
+    val customMaleVoice: String = "zh-CN-YunjianNeural",
+    val customFemaleVoice: String = "zh-CN-XiaoyiNeural"
 ) {
     fun toPlaybackConfig(): com.starreader.app.tts.ExpressivePlaybackConfig =
         com.starreader.app.tts.ExpressivePlaybackConfig(
             baseSpeed = speed,
             basePitchHz = pitchHz,
             dualRoleEnabled = dualRoleEnabled,
+            multiRoleEnabled = multiRoleEnabled,
             expressiveProsodyEnabled = expressiveProsodyEnabled,
             edgeNarrationVoice = voice,
             edgeDialogueVoice = dialogueVoice,
+            edgeProxyBaseUrl = edgeProxyBaseUrl,
+            edgeProxyApiKey = edgeProxyApiKey,
             localEnginePackage = localEnginePackage,
             localNarrationVoice = localNarrationVoice,
             localDialogueVoice = localDialogueVoice,
             localDialoguePitchBoost = localDialoguePitchBoost,
             sherpaModelId = sherpaModelId,
             sherpaNarrationSid = sherpaNarrationSid,
-            sherpaDialogueSid = sherpaDialogueSid
+            sherpaDialogueSid = sherpaDialogueSid,
+            customApiBaseUrl = customApiBaseUrl,
+            customApiKey = customApiKey,
+            customModel = customModel,
+            customNarrationVoice = customNarrationVoice,
+            customMaleVoice = customMaleVoice,
+            customFemaleVoice = customFemaleVoice
         )
 }
 
@@ -279,14 +303,18 @@ class ReaderPreferences(context: Context) {
         TtsSettings(
             voice = prefs[KEY_TTS_VOICE] ?: DEFAULT_VOICE,
             dialogueVoice = prefs[KEY_TTS_DIALOGUE_VOICE] ?: DEFAULT_DIALOGUE_VOICE,
+            edgeProxyBaseUrl = prefs[KEY_TTS_EDGE_PROXY_URL] ?: "",
+            edgeProxyApiKey = prefs[KEY_TTS_EDGE_PROXY_KEY] ?: "",
             speed = (prefs[KEY_TTS_SPEED] ?: 100) / 100f,
             pitchHz = prefs[KEY_TTS_PITCH] ?: 0,
             engine = when (engineOrdinal) {
                 1 -> TtsEngineKind.SYSTEM
                 2 -> TtsEngineKind.SHERPA
+                3 -> TtsEngineKind.CUSTOM_HTTP
                 else -> TtsEngineKind.EDGE
             },
             dualRoleEnabled = prefs[KEY_TTS_DUAL_ROLE] ?: true,
+            multiRoleEnabled = prefs[KEY_TTS_MULTI_ROLE] ?: true,
             expressiveProsodyEnabled = prefs[KEY_TTS_EXPRESSIVE_PROSODY] ?: true,
             localEnginePackage = prefs[KEY_TTS_LOCAL_ENGINE_PKG] ?: "",
             localNarrationVoice = prefs[KEY_TTS_LOCAL_NARRATION_VOICE] ?: "",
@@ -294,7 +322,13 @@ class ReaderPreferences(context: Context) {
             localDialoguePitchBoost = (prefs[KEY_TTS_LOCAL_PITCH_BOOST] ?: 0.06f).coerceIn(0f, 0.25f),
             sherpaModelId = prefs[KEY_TTS_SHERPA_MODEL_ID] ?: "",
             sherpaNarrationSid = (prefs[KEY_TTS_SHERPA_NARRATION_SID] ?: 0).coerceAtLeast(0),
-            sherpaDialogueSid = (prefs[KEY_TTS_SHERPA_DIALOGUE_SID] ?: 1).coerceAtLeast(0)
+            sherpaDialogueSid = (prefs[KEY_TTS_SHERPA_DIALOGUE_SID] ?: 1).coerceAtLeast(0),
+            customApiBaseUrl = prefs[KEY_TTS_CUSTOM_BASE_URL] ?: "",
+            customApiKey = prefs[KEY_TTS_CUSTOM_API_KEY] ?: "",
+            customModel = prefs[KEY_TTS_CUSTOM_MODEL] ?: "tts-1",
+            customNarrationVoice = prefs[KEY_TTS_CUSTOM_NAR_VOICE] ?: "zh-CN-YunxiNeural",
+            customMaleVoice = prefs[KEY_TTS_CUSTOM_MALE_VOICE] ?: "zh-CN-YunjianNeural",
+            customFemaleVoice = prefs[KEY_TTS_CUSTOM_FEMALE_VOICE] ?: "zh-CN-XiaoyiNeural"
         )
     }
 
@@ -304,6 +338,13 @@ class ReaderPreferences(context: Context) {
 
     suspend fun setTtsDialogueVoice(voice: String) {
         store.edit { it[KEY_TTS_DIALOGUE_VOICE] = voice }
+    }
+
+    suspend fun setEdgeProxyConfig(baseUrl: String, apiKey: String) {
+        store.edit {
+            it[KEY_TTS_EDGE_PROXY_URL] = baseUrl.trim()
+            it[KEY_TTS_EDGE_PROXY_KEY] = apiKey.trim()
+        }
     }
 
     suspend fun applyEdgeScenePreset(narrationVoice: String, dialogueVoice: String) {
@@ -328,12 +369,17 @@ class ReaderPreferences(context: Context) {
                 TtsEngineKind.EDGE -> 0
                 TtsEngineKind.SYSTEM -> 1
                 TtsEngineKind.SHERPA -> 2
+                TtsEngineKind.CUSTOM_HTTP -> 3
             }
         }
     }
 
     suspend fun setTtsDualRoleEnabled(enabled: Boolean) {
         store.edit { it[KEY_TTS_DUAL_ROLE] = enabled }
+    }
+
+    suspend fun setTtsMultiRoleEnabled(enabled: Boolean) {
+        store.edit { it[KEY_TTS_MULTI_ROLE] = enabled }
     }
 
     suspend fun setTtsExpressiveProsodyEnabled(enabled: Boolean) {
@@ -368,6 +414,24 @@ class ReaderPreferences(context: Context) {
         store.edit { it[KEY_TTS_SHERPA_DIALOGUE_SID] = sid.coerceAtLeast(0) }
     }
 
+    suspend fun setCustomHttpConfig(
+        apiBaseUrl: String,
+        apiKey: String,
+        model: String,
+        narrationVoice: String,
+        maleVoice: String,
+        femaleVoice: String
+    ) {
+        store.edit {
+            it[KEY_TTS_CUSTOM_BASE_URL] = apiBaseUrl.trim()
+            it[KEY_TTS_CUSTOM_API_KEY] = apiKey.trim()
+            it[KEY_TTS_CUSTOM_MODEL] = model.trim().ifBlank { "tts-1" }
+            it[KEY_TTS_CUSTOM_NAR_VOICE] = narrationVoice.trim()
+            it[KEY_TTS_CUSTOM_MALE_VOICE] = maleVoice.trim()
+            it[KEY_TTS_CUSTOM_FEMALE_VOICE] = femaleVoice.trim()
+        }
+    }
+
     companion object {
         const val MIN_FONT = 14
         const val MAX_FONT = 28
@@ -395,10 +459,13 @@ class ReaderPreferences(context: Context) {
         private val KEY_CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
         private val KEY_TTS_VOICE = stringPreferencesKey("tts_voice")
         private val KEY_TTS_DIALOGUE_VOICE = stringPreferencesKey("tts_dialogue_voice")
+        private val KEY_TTS_EDGE_PROXY_URL = stringPreferencesKey("tts_edge_proxy_url")
+        private val KEY_TTS_EDGE_PROXY_KEY = stringPreferencesKey("tts_edge_proxy_key")
         private val KEY_TTS_SPEED = intPreferencesKey("tts_speed")
         private val KEY_TTS_PITCH = intPreferencesKey("tts_pitch")
         private val KEY_TTS_ENGINE = intPreferencesKey("tts_engine")
         private val KEY_TTS_DUAL_ROLE = booleanPreferencesKey("tts_dual_role")
+        private val KEY_TTS_MULTI_ROLE = booleanPreferencesKey("tts_multi_role")
         private val KEY_TTS_EXPRESSIVE_PROSODY = booleanPreferencesKey("tts_expressive_prosody")
         private val KEY_TTS_LOCAL_ENGINE_PKG = stringPreferencesKey("tts_local_engine_pkg")
         private val KEY_TTS_LOCAL_NARRATION_VOICE = stringPreferencesKey("tts_local_narration_voice")
@@ -407,5 +474,11 @@ class ReaderPreferences(context: Context) {
         private val KEY_TTS_SHERPA_MODEL_ID = stringPreferencesKey("tts_sherpa_model_id")
         private val KEY_TTS_SHERPA_NARRATION_SID = intPreferencesKey("tts_sherpa_narration_sid")
         private val KEY_TTS_SHERPA_DIALOGUE_SID = intPreferencesKey("tts_sherpa_dialogue_sid")
+        private val KEY_TTS_CUSTOM_BASE_URL = stringPreferencesKey("tts_custom_base_url")
+        private val KEY_TTS_CUSTOM_API_KEY = stringPreferencesKey("tts_custom_api_key")
+        private val KEY_TTS_CUSTOM_MODEL = stringPreferencesKey("tts_custom_model")
+        private val KEY_TTS_CUSTOM_NAR_VOICE = stringPreferencesKey("tts_custom_nar_voice")
+        private val KEY_TTS_CUSTOM_MALE_VOICE = stringPreferencesKey("tts_custom_male_voice")
+        private val KEY_TTS_CUSTOM_FEMALE_VOICE = stringPreferencesKey("tts_custom_female_voice")
     }
 }

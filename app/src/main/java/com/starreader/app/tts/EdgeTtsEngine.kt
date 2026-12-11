@@ -1,21 +1,24 @@
 package com.starreader.app.tts
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Dns
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.Inet4Address
 import java.net.InetAddress
-import java.security.MessageDigest
-import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -27,17 +30,11 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
 /**
- * 客户端直连微软 Edge 语音合成服务，无需任何自建后端。
- *
- * 容错增强：
- * - 握手 URL 携带 `Sec-MS-GEC`（自动补偿本机与服务器时钟偏移）；
- * - 每次连接附带随机 32 位 Hex `MUID` Cookie；
- * - 遇到 HTTP 403 时从响应头 `Date` 计算时钟偏移并自动重试一次；
- * - 记录最近一次失败原因，便于 UI 给出明确提示。
+ * 客户端直连微软 Edge 语音合成服务（集成最新 Sec-MS-GEC v2 令牌 + 403 单次时钟校准重试 + 备用 HTTP 转发兜底）。
  */
 class EdgeTtsEngine {
 
-    /** 国内 5G / Wi-Fi 环境下优先尝试 IPv4，规避微软语音节点的 IPv6 黑洞与连接超时 */
+    /** 国内 5G / Wi-Fi 优先 IPv4，规避微软语音节点的 IPv6 黑洞与连接超时 */
     private val ipv4FirstDns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             val all = Dns.SYSTEM.lookup(hostname)
@@ -65,49 +62,67 @@ class EdgeTtsEngine {
         .retryOnConnectionFailure(true)
         .build()
 
-    private val random = SecureRandom()
-
-    @Volatile
-    private var clockSkewSeconds: Double = 0.0
-
     @Volatile
     var lastError: String? = null
         private set
 
     /**
-     * 合成一句文本到 [target]（mp3）。返回 false 表示失败（断网 / 超时 / 服务异常）。
+     * 合成一句文本到 [target]（mp3）。
+     * 调度顺序：直连微软 WebSocket（403 时仅当校准后 GEC 发生变化才重试 1 次）
+     * ➔ 若仍失败且配置了 [proxyBaseUrl]，自动切至备用 HTTP 转发拉取 MP3。
      */
     suspend fun synthesize(
         text: String,
         voice: String,
         speedPercent: Int,
         pitchHz: Int,
-        target: File
+        target: File,
+        proxyBaseUrl: String = "",
+        proxyApiKey: String = ""
     ): Boolean {
         if (text.isBlank()) return false
         lastError = null
 
+        val firstGec = EdgeTtsDrm.generateSecMsGecV2()
         val first = synthesizeOnce(client, text, voice, speedPercent, pitchHz, target)
         if (first.success) return true
 
-        // 403 且服务器返回了 Date 头 → 校准时钟偏移后重试一次
+        // 403 且服务器返回了 Date 头 → 仅当校准返回 true 且新生成的 Sec-MS-GEC 与上次不同时，自动重试 1 次
         if (first.httpCode == 403 && !first.serverDateHeader.isNullOrBlank()) {
-            if (adjustClockSkew(first.serverDateHeader)) {
+            val adjusted = EdgeTtsDrm.adjustClockSkewFromDateHeader(first.serverDateHeader)
+            val nextGec = EdgeTtsDrm.generateSecMsGecV2()
+            if (adjusted && nextGec != firstGec) {
                 val retry = synthesizeOnce(client, text, voice, speedPercent, pitchHz, target)
                 if (retry.success) return true
                 lastError = retry.errorMessage
-                return false
+            } else {
+                lastError = first.errorMessage
             }
-        }
-
-        // 网络超时或连接失败 → 切默认 DNS 客户端再试一次（兼容纯 IPv6 或特殊代理环境）
-        if (first.httpCode == 0) {
+        } else if (first.httpCode == 0) {
+            // 网络超时或连接失败 → 切默认 DNS 客户端再试一次
             val retry = synthesizeOnce(fallbackClient, text, voice, speedPercent, pitchHz, target)
             if (retry.success) return true
             lastError = retry.errorMessage ?: first.errorMessage
-            return false
+        } else {
+            lastError = first.errorMessage
         }
-        lastError = first.errorMessage
+
+        // 备用 HTTP 转发节点（Cloudflare Workers / OpenAI /v1/audio/speech 兼容接口）
+        if (proxyBaseUrl.isNotBlank()) {
+            val speedRatio = (1.0f + speedPercent / 100f).coerceIn(0.5f, 2.0f)
+            val proxyOk = synthesizeViaHttpProxy(
+                baseUrl = proxyBaseUrl,
+                apiKey = proxyApiKey,
+                text = text,
+                voice = voice,
+                speed = speedRatio,
+                target = target
+            )
+            if (proxyOk) {
+                lastError = null
+                return true
+            }
+        }
         return false
     }
 
@@ -126,16 +141,16 @@ class EdgeTtsEngine {
         pitchHz: Int,
         target: File
     ): AttemptResult {
-        val url = buildUrl()
+        val connectionId = UUID.randomUUID().toString().replace("-", "").lowercase(Locale.US)
+        val url = EdgeTtsDrm.buildWssUrl(connectionId)
         val request = Request.Builder()
             .url(url)
             .addHeader("Pragma", "no-cache")
             .addHeader("Cache-Control", "no-cache")
-            .addHeader("Origin", "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold")
-            .addHeader("User-Agent", USER_AGENT)
-            .addHeader("Cookie", "MUID=${generateMuid()};")
-            .addHeader("Accept-Encoding", "gzip, deflate, br")
-            .addHeader("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+            .addHeader("Origin", EdgeTtsDrm.ORIGIN)
+            .addHeader("User-Agent", EdgeTtsDrm.USER_AGENT)
+            .addHeader("Accept-Language", "en-US,en;q=0.9")
+            .addHeader("Cookie", "muid=${EdgeTtsDrm.generateMuid()};")
             .build()
 
         val result = withTimeoutOrNull(TIMEOUT_MS) {
@@ -212,34 +227,58 @@ class EdgeTtsEngine {
         return result ?: AttemptResult(false, errorMessage = "连接超时")
     }
 
-    private fun adjustClockSkew(rfc1123Date: String): Boolean {
-        return try {
-            val format = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US)
-            format.timeZone = TimeZone.getTimeZone("GMT")
-            val serverMillis = format.parse(rfc1123Date)?.time ?: return false
-            val localMillis = System.currentTimeMillis()
-            val newSkew = (serverMillis - localMillis) / 1000.0
-            if (kotlin.math.abs(newSkew - clockSkewSeconds) > 1.0) {
-                clockSkewSeconds = newSkew
-                true
-            } else {
-                false
+    /** 备用 HTTP 转发节点（兼容 OpenAI `/v1/audio/speech` 及 Cloudflare Workers Edge-TTS 转发） */
+    private suspend fun synthesizeViaHttpProxy(
+        baseUrl: String,
+        apiKey: String,
+        text: String,
+        voice: String,
+        speed: Float,
+        target: File
+    ): Boolean = withContext(Dispatchers.IO) {
+        val trimmed = baseUrl.trim().trimEnd('/')
+        val endpoint = if (trimmed.endsWith("/audio/speech", ignoreCase = true)) {
+            trimmed
+        } else if (trimmed.endsWith("/v1", ignoreCase = true)) {
+            "$trimmed/audio/speech"
+        } else {
+            "$trimmed/v1/audio/speech"
+        }
+
+        val payload = JSONObject().apply {
+            put("model", "tts-1")
+            put("input", text)
+            put("voice", voice)
+            put("speed", speed.toDouble())
+            put("response_format", "mp3")
+        }.toString()
+
+        val reqBuilder = Request.Builder()
+            .url(endpoint)
+            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .header("User-Agent", EdgeTtsDrm.USER_AGENT)
+        if (apiKey.isNotBlank()) {
+            reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
+        }
+
+        runCatching {
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    lastError = "备用转发 HTTP ${resp.code}"
+                    return@use false
+                }
+                val bytes = resp.body?.bytes() ?: return@use false
+                if (bytes.size < 256) return@use false
+                target.parentFile?.mkdirs()
+                val tmp = File(target.parentFile, target.name + ".part")
+                tmp.writeBytes(bytes)
+                if (target.exists()) target.delete()
+                tmp.renameTo(target)
             }
-        } catch (_: Exception) {
+        }.getOrElse { err ->
+            lastError = "备用转发失败：${err.message ?: "网络异常"}"
             false
         }
-    }
-
-    private fun generateMuid(): String {
-        val bytes = ByteArray(16)
-        random.nextBytes(bytes)
-        val sb = StringBuilder(32)
-        for (b in bytes) {
-            val v = b.toInt() and 0xFF
-            if (v < 0x10) sb.append('0')
-            sb.append(Integer.toHexString(v).uppercase())
-        }
-        return sb.toString()
     }
 
     private fun writeAudio(audio: ByteArrayOutputStream, target: File): Boolean {
@@ -278,35 +317,11 @@ class EdgeTtsEngine {
             "<prosody pitch='$pitch' rate='$rate' volume='+0%'>" +
             escapeXml(text) +
             "</prosody></voice></speak>"
-        val requestId = UUID.randomUUID().toString().replace("-", "")
+        val requestId = UUID.randomUUID().toString().replace("-", "").lowercase(Locale.US)
         return "X-RequestId:$requestId\r\n" +
             "Content-Type:application/ssml+xml\r\n" +
             "X-Timestamp:${timestamp()}\r\n" +
             "Path:ssml\r\n\r\n" + ssml
-    }
-
-    private fun buildUrl(): String {
-        val connectionId = UUID.randomUUID().toString().replace("-", "")
-        return "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1" +
-            "?TrustedClientToken=$TRUSTED_TOKEN" +
-            "&ConnectionId=$connectionId" +
-            "&Sec-MS-GEC=${secMsGec()}" +
-            "&Sec-MS-GEC-Version=$GEC_VERSION"
-    }
-
-    private fun secMsGec(): String {
-        val seconds = System.currentTimeMillis() / 1000.0 + clockSkewSeconds + WIN_EPOCH_OFFSET_SECONDS
-        val rounded = Math.floor(seconds / 300.0) * 300.0
-        val ticks = (rounded * 10_000_000.0).toLong()
-        val raw = "$ticks$TRUSTED_TOKEN"
-        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.US_ASCII))
-        val builder = StringBuilder(digest.size * 2)
-        for (byte in digest) {
-            val value = byte.toInt() and 0xFF
-            if (value < 0x10) builder.append('0')
-            builder.append(Integer.toHexString(value).uppercase())
-        }
-        return builder.toString()
     }
 
     private fun timestamp(): String {
@@ -315,8 +330,7 @@ class EdgeTtsEngine {
             Locale.US
         )
         format.timeZone = TimeZone.getTimeZone("UTC")
-        val adjusted = Date(System.currentTimeMillis() + (clockSkewSeconds * 1000.0).toLong())
-        return format.format(adjusted)
+        return format.format(Date())
     }
 
     private fun escapeXml(input: String): String = input
@@ -327,12 +341,6 @@ class EdgeTtsEngine {
         .replace("\"", "&quot;")
 
     companion object {
-        private const val TRUSTED_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
-        private const val GEC_VERSION = "1-143.0.3650.75"
-        private const val WIN_EPOCH_OFFSET_SECONDS = 11_644_473_600.0
         private const val TIMEOUT_MS = 20_000L
-        private const val USER_AGENT =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
-                "Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0"
     }
 }

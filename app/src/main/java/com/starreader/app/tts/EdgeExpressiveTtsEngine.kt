@@ -222,7 +222,15 @@ class EdgeExpressiveTtsEngine(
             val deferred = scope.async {
                 try {
                     val target = cache.fileOf(key)
-                    val ok = rawEngine.synthesize(seg.text, params.voice, params.ratePercent, params.pitchHz, target)
+                    val ok = rawEngine.synthesize(
+                        text = seg.text,
+                        voice = params.voice,
+                        speedPercent = params.ratePercent,
+                        pitchHz = params.pitchHz,
+                        target = target,
+                        proxyBaseUrl = config.edgeProxyBaseUrl,
+                        proxyApiKey = config.edgeProxyApiKey
+                    )
                     if (ok && target.exists() && target.length() > 0L) {
                         cache.trimIfNeeded()
                         target
@@ -250,7 +258,15 @@ class EdgeExpressiveTtsEngine(
             return runCatching { pending.await() }.getOrNull()
         }
 
-        val ok = rawEngine.synthesize(segment.text, params.voice, params.ratePercent, params.pitchHz, target)
+        val ok = rawEngine.synthesize(
+            text = segment.text,
+            voice = params.voice,
+            speedPercent = params.ratePercent,
+            pitchHz = params.pitchHz,
+            target = target,
+            proxyBaseUrl = config.edgeProxyBaseUrl,
+            proxyApiKey = config.edgeProxyApiKey
+        )
         return if (ok && target.exists() && target.length() > 0L) {
             cache.trimIfNeeded()
             target
@@ -266,11 +282,13 @@ class EdgeExpressiveTtsEngine(
     )
 
     private fun resolveParams(segment: TtsSegment, config: ExpressivePlaybackConfig): EdgeSynthParams {
-        val voice = if (config.dualRoleEnabled && segment.roleType == TtsRoleType.DIALOGUE) {
-            config.edgeDialogueVoice.ifBlank { config.edgeNarrationVoice }
-        } else {
-            config.edgeNarrationVoice
-        }.ifBlank { "zh-CN-XiaoxiaoNeural" }
+        val voice = LocalRoleDirector.resolveEdgeVoice(
+            roleSlot = segment.roleSlot,
+            narratorVoice = config.edgeNarrationVoice,
+            dialogueVoice = config.edgeDialogueVoice,
+            multiRoleEnabled = config.multiRoleEnabled,
+            dualRoleEnabled = config.dualRoleEnabled
+        )
 
         val effectiveSpeed = if (config.expressiveProsodyEnabled) {
             (config.baseSpeed * segment.rateMultiplier).coerceIn(0.5f, 2.0f)

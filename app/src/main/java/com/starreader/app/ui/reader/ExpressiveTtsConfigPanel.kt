@@ -24,11 +24,14 @@ import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -57,6 +60,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.starreader.app.StarReaderApp
 import com.starreader.app.data.prefs.TtsEngineKind
 import com.starreader.app.data.prefs.TtsSettings
+import com.starreader.app.tts.CustomHttpTtsEngine
 import com.starreader.app.tts.EdgeExpressiveTtsEngine
 import com.starreader.app.tts.LocalExpressiveTtsEngine
 import com.starreader.app.tts.LocalVoiceItem
@@ -73,10 +77,10 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * 统一三引擎声情听书设置面板（复用在阅读页 `TtsSheet` 与我的页「听书默认设置」中）：
- * 1. 顶部三引擎切换栏：Edge-TTS（在线） / 本地系统语音 / Sherpa 离线 AI；
- * 2. 通用声情开关：旁白/对话双音色分轨 + 标点情绪韵律与呼吸停顿；
- * 3. 按引擎动态切换专属配置区（含一键场景预设、试听、系统引擎扫描与离线 AI 模型管理）。
+ * 统一四引擎「声情并茂」听书设置面板（复用在阅读页 `TtsSheet` 与我的页「听书默认设置」中）：
+ * 1. 顶部四引擎切换栏：Edge 在线 / 本地系统 / Sherpa AI / 自定义云端；
+ * 2. 通用声情开关：旁白/对话双音色分轨 + 本地多角色演播（免 API Key）+ 标点情绪韵律与呼吸停顿；
+ * 3. 按引擎动态切换专属配置区（含 Edge 备用转发、Sherpa 离线模型与多说话人提示、自定义 OpenAI BYOK 模板）。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -99,20 +103,33 @@ fun ExpressiveTtsConfigPanel(
     var pitch by remember(settings.pitchHz) { mutableIntStateOf(settings.pitchHz) }
     var pitchBoost by remember(settings.localDialoguePitchBoost) { mutableFloatStateOf(settings.localDialoguePitchBoost) }
 
-    // 扫描系统 TTS 引擎与已安装中文音色
+    // Edge 可选备用 HTTP 转发配置
+    var showEdgeProxy by remember { mutableStateOf(settings.edgeProxyBaseUrl.isNotBlank()) }
+    var edgeProxyUrl by remember(settings.edgeProxyBaseUrl) { mutableStateOf(settings.edgeProxyBaseUrl) }
+    var edgeProxyKey by remember(settings.edgeProxyApiKey) { mutableStateOf(settings.edgeProxyApiKey) }
+
+    // 自定义云端语音（OpenAI /v1/audio/speech 兼容 BYOK）配置
+    var customUrl by remember(settings.customApiBaseUrl) { mutableStateOf(settings.customApiBaseUrl) }
+    var customKey by remember(settings.customApiKey) { mutableStateOf(settings.customApiKey) }
+    var customModel by remember(settings.customModel) { mutableStateOf(settings.customModel) }
+    var customNarVoice by remember(settings.customNarrationVoice) { mutableStateOf(settings.customNarrationVoice) }
+    var customMaleVoice by remember(settings.customMaleVoice) { mutableStateOf(settings.customMaleVoice) }
+    var customFemaleVoice by remember(settings.customFemaleVoice) { mutableStateOf(settings.customFemaleVoice) }
+
     var systemEngines by remember { mutableStateOf<List<SystemTtsEngineInfo>>(emptyList()) }
     var scannedLocalVoices by remember(localVoicesHint) { mutableStateOf(localVoicesHint) }
     var previewingRole by remember { mutableStateOf<TtsRoleType?>(null) }
 
-    // 轻量试听引擎（销毁面板时自动释放）
     val edgePreview = remember { EdgeExpressiveTtsEngine(app) }
     val localPreview = remember { LocalExpressiveTtsEngine(app) }
     val sherpaPreview = remember { SherpaOnnxExpressiveTtsEngine(modelManager) }
+    val customPreview = remember { CustomHttpTtsEngine(app) }
     DisposableEffect(Unit) {
         onDispose {
             edgePreview.release()
             localPreview.release()
             sherpaPreview.release()
+            customPreview.release()
         }
     }
 
@@ -137,12 +154,23 @@ fun ExpressiveTtsConfigPanel(
             "夜风轻拂窗棂，远方的星辰在深蓝天幕中悄然闪烁。"
         }
         scope.launch {
+            val config = settings.copy(
+                edgeProxyBaseUrl = edgeProxyUrl,
+                edgeProxyApiKey = edgeProxyKey,
+                customApiBaseUrl = customUrl,
+                customApiKey = customKey,
+                customModel = customModel,
+                customNarrationVoice = customNarVoice,
+                customMaleVoice = customMaleVoice,
+                customFemaleVoice = customFemaleVoice
+            ).toPlaybackConfig()
             val engine = when (settings.engine) {
                 TtsEngineKind.EDGE -> edgePreview
                 TtsEngineKind.SYSTEM -> localPreview
                 TtsEngineKind.SHERPA -> sherpaPreview
+                TtsEngineKind.CUSTOM_HTTP -> customPreview
             }
-            val res = engine.previewSample(sampleText, role, settings.toPlaybackConfig())
+            val res = engine.previewSample(sampleText, role, config)
             previewingRole = null
             res.onFailure { err ->
                 Toast.makeText(context, err.message ?: "试听失败", Toast.LENGTH_SHORT).show()
@@ -150,7 +178,7 @@ fun ExpressiveTtsConfigPanel(
         }
     }
 
-    // 1. 顶部三引擎切换栏
+    // 1. 顶部四引擎切换栏
     PanelSectionTitle("语音引擎")
     Row(
         modifier = Modifier
@@ -163,7 +191,8 @@ fun ExpressiveTtsConfigPanel(
         listOf(
             TtsEngineKind.EDGE to "Edge 在线",
             TtsEngineKind.SYSTEM to "本地系统",
-            TtsEngineKind.SHERPA to "Sherpa AI"
+            TtsEngineKind.SHERPA to "Sherpa AI",
+            TtsEngineKind.CUSTOM_HTTP to "自定义云端"
         ).forEach { (kind, shortLabel) ->
             val selected = settings.engine == kind
             Box(
@@ -175,12 +204,12 @@ fun ExpressiveTtsConfigPanel(
                         else Modifier.background(Color.Transparent)
                     )
                     .clickable { scope.launch { prefs.setTtsEngine(kind) } }
-                    .padding(vertical = 9.dp),
+                    .padding(vertical = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = shortLabel,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
@@ -189,7 +218,7 @@ fun ExpressiveTtsConfigPanel(
         }
     }
 
-    // 2. 通用声情开关
+    // 2. 通用声情与本地多角色导演开关
     Spacer(Modifier.height(10.dp))
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -214,6 +243,26 @@ fun ExpressiveTtsConfigPanel(
                     onCheckedChange = { scope.launch { prefs.setTtsDualRoleEnabled(it) } }
                 )
             }
+            if (settings.dualRoleEnabled) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("本地多角色演播（免 API Key）", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "按上下文自动区分少年/少女/长者/熟女声线，同书人物不串音",
+                            fontSize = 10.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = settings.multiRoleEnabled,
+                        onCheckedChange = { scope.launch { prefs.setTtsMultiRoleEnabled(it) } }
+                    )
+                }
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -222,7 +271,7 @@ fun ExpressiveTtsConfigPanel(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("标点情绪韵律与呼吸停顿", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     Text(
-                        "感叹微扬、疑问上挑、省略低缓与真实气口停顿",
+                        "感叹激昂、疑问上挑、低声呢喃与细粒度气口停顿",
                         fontSize = 10.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -235,7 +284,7 @@ fun ExpressiveTtsConfigPanel(
         }
     }
 
-    // 3. 按当前引擎动态切换配置区
+    // 3. 按当前引擎动态切换专属配置区
     when (settings.engine) {
         TtsEngineKind.EDGE -> {
             PanelSectionTitle("一键声情场景预设")
@@ -290,7 +339,6 @@ fun ExpressiveTtsConfigPanel(
                 }
             }
 
-            // 旁白音色
             Row(verticalAlignment = Alignment.CenterVertically) {
                 PanelSectionTitle(if (settings.dualRoleEnabled) "旁白音色" else "朗读音色")
                 Spacer(Modifier.weight(1f))
@@ -311,7 +359,7 @@ fun ExpressiveTtsConfigPanel(
 
             if (settings.dualRoleEnabled) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    PanelSectionTitle("对话台词音色")
+                    PanelSectionTitle("默认对话音色")
                     Spacer(Modifier.weight(1f))
                     TextButton(
                         onClick = { runPreview(TtsRoleType.DIALOGUE) },
@@ -327,6 +375,56 @@ fun ExpressiveTtsConfigPanel(
                     selectedId = settings.dialogueVoice,
                     onSelect = { scope.launch { prefs.setTtsDialogueVoice(it) } }
                 )
+            }
+
+            // 可选备用 HTTP 转发节点（防微软未来改协议）
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "备用 HTTP 转发节点（可选，直连 403 时自动切换）",
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { showEdgeProxy = !showEdgeProxy }) {
+                    Text(if (showEdgeProxy) "收起" else "配置", fontSize = 11.sp)
+                }
+            }
+            if (showEdgeProxy) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = edgeProxyUrl,
+                            onValueChange = { edgeProxyUrl = it },
+                            label = { Text("转发地址（CF Workers 或 /v1/audio/speech）", fontSize = 11.sp) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = edgeProxyKey,
+                            onValueChange = { edgeProxyKey = it },
+                            label = { Text("API Key（无鉴权可留空）", fontSize = 11.sp) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    prefs.setEdgeProxyConfig(edgeProxyUrl, edgeProxyKey)
+                                    Toast.makeText(context, "已保存 Edge 备用转发配置", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.align(Alignment.End)
+                        ) {
+                            Text("保存转发配置", fontSize = 12.sp)
+                        }
+                    }
+                }
             }
         }
 
@@ -432,6 +530,48 @@ fun ExpressiveTtsConfigPanel(
                     onValueChangeFinished = { scope.launch { prefs.setLocalDialoguePitchBoost(pitchBoost) } }
                 )
             }
+
+            // 本地系统语音高拟人生态引导卡片
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.07f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "高拟人本地语音搭配建议",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "可搭配手机自带高清离线语音包，或安装 MultiTTS / TTS Server 等离线聚合引擎，在系统设置切换后即生效。",
+                            fontSize = 10.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent("com.android.settings.TTS_SETTINGS")
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Text("去设置", fontSize = 11.sp)
+                    }
+                }
+            }
         }
 
         TtsEngineKind.SHERPA -> {
@@ -440,7 +580,6 @@ fun ExpressiveTtsConfigPanel(
 
             Spacer(Modifier.height(12.dp))
             if (activeModel == null) {
-                // 空状态引导卡片
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -466,7 +605,7 @@ fun ExpressiveTtsConfigPanel(
                             )
                             Spacer(Modifier.height(3.dp))
                             Text(
-                                "完全断网也能享受端侧神经网络自然人声与多说话人分轨",
+                                "内置真实静音气口与情绪张力引擎，断网也能畅享多人演播",
                                 color = Color.White.copy(alpha = 0.9f),
                                 fontSize = 11.sp
                             )
@@ -474,7 +613,7 @@ fun ExpressiveTtsConfigPanel(
                     }
                 }
             } else {
-                // 当前已安装模型卡片 + 模型管理入口
+                val effectiveSpeakers = maxOf(activeModel.numSpeakersHint, sherpaNumSpeakersHint)
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f),
@@ -500,7 +639,7 @@ fun ExpressiveTtsConfigPanel(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                "${activeModel.arch.label} · 约 ${maxOf(activeModel.numSpeakersHint, sherpaNumSpeakersHint)} 个说话人",
+                                "${activeModel.arch.label} · $effectiveSpeakers 个说话人",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -511,10 +650,18 @@ fun ExpressiveTtsConfigPanel(
                     }
                 }
 
-                val maxSid = (maxOf(activeModel.numSpeakersHint, sherpaNumSpeakersHint) - 1).coerceAtLeast(0)
+                if (effectiveSpeakers <= 1) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "💡 当前为单说话人模型（已自动启用克制微变调区分对话），在「模型管理」切换多说话人模型（VITS 174 音色 / Kokoro）可解锁真·多人演播。",
+                        fontSize = 10.5.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                val maxSid = (effectiveSpeakers - 1).coerceAtLeast(0)
                 Spacer(Modifier.height(10.dp))
 
-                // 旁白说话人 ID 选择器 + 试听
                 SpeakerIdStepperRow(
                     title = if (settings.dualRoleEnabled) "旁白说话人 ID (sid)" else "朗读说话人 ID (sid)",
                     sid = settings.sherpaNarrationSid.coerceIn(0, maxSid),
@@ -537,6 +684,123 @@ fun ExpressiveTtsConfigPanel(
                 }
             }
         }
+
+        TtsEngineKind.CUSTOM_HTTP -> {
+            PanelSectionTitle("一键配置模板（BYOK 自定义云端）")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CustomHttpTtsEngine.TEMPLATES.forEach { tpl ->
+                    FilterChip(
+                        selected = customUrl == tpl.apiBaseUrl && customModel == tpl.model,
+                        onClick = {
+                            customUrl = tpl.apiBaseUrl
+                            customModel = tpl.model
+                            customNarVoice = tpl.narrationVoice
+                            customMaleVoice = tpl.maleVoice
+                            customFemaleVoice = tpl.femaleVoice
+                            Toast.makeText(context, "已套用「${tpl.title}」模板，请补充地址/Key 后保存", Toast.LENGTH_SHORT).show()
+                        },
+                        label = { Text(tpl.title, fontSize = 11.sp) }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = customUrl,
+                    onValueChange = { customUrl = it },
+                    label = { Text("接口地址（OpenAI /v1/audio/speech 兼容）", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = customKey,
+                    onValueChange = { customKey = it },
+                    label = { Text("API Key（Bearer Token，可留空）", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = customModel,
+                    onValueChange = { customModel = it },
+                    label = { Text("模型名称（如 tts-1 / FunAudioLLM/CosyVoice2-0.5B）", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = customNarVoice,
+                    onValueChange = { customNarVoice = it },
+                    label = { Text("旁白 Voice ID", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = customMaleVoice,
+                        onValueChange = { customMaleVoice = it },
+                        label = { Text("男声 Voice ID", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = customFemaleVoice,
+                        onValueChange = { customFemaleVoice = it },
+                        label = { Text("女声 Voice ID", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = { runPreview(TtsRoleType.NARRATION) },
+                        enabled = previewingRole == null,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(if (previewingRole == TtsRoleType.NARRATION) "试听中…" else "试听旁白", fontSize = 11.5.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { runPreview(TtsRoleType.DIALOGUE) },
+                        enabled = previewingRole == null,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(if (previewingRole == TtsRoleType.DIALOGUE) "试听中…" else "试听女声", fontSize = 11.5.sp)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                prefs.setCustomHttpConfig(
+                                    apiBaseUrl = customUrl,
+                                    apiKey = customKey,
+                                    model = customModel,
+                                    narrationVoice = customNarVoice,
+                                    maleVoice = customMaleVoice,
+                                    femaleVoice = customFemaleVoice
+                                )
+                                Toast.makeText(context, "已保存自定义云端语音配置", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("保存配置", fontSize = 12.sp)
+                    }
+                }
+
+                Text(
+                    "高阶发烧友可自行接入免费额度接口（如硅基流动注册赠额）或自建 Cloudflare Workers / Fish-Speech 服务；已内置本地磁盘音频缓存防止重复计费。",
+                    fontSize = 10.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 
     // 4. 基准语速与音调滑块
@@ -547,8 +811,15 @@ fun ExpressiveTtsConfigPanel(
         valueRange = 0.5f..2.0f,
         onValueChangeFinished = { scope.launch { prefs.setTtsSpeed(speed) } }
     )
+    if (settings.engine == TtsEngineKind.SHERPA && speed < 0.85f) {
+        Text(
+            "⚠️ 语速低于 0.85x 可能导致离线神经网络模型轻微拖音，推荐保持 1.00x 左右。",
+            fontSize = 10.5.sp,
+            color = MaterialTheme.colorScheme.error
+        )
+    }
 
-    if (settings.engine != TtsEngineKind.SHERPA) {
+    if (settings.engine != TtsEngineKind.SHERPA && settings.engine != TtsEngineKind.CUSTOM_HTTP) {
         PanelSectionTitle("基准音调  ${if (pitch >= 0) "+" else ""}${pitch}Hz")
         Slider(
             value = pitch.toFloat(),

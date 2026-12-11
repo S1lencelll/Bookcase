@@ -3,6 +3,7 @@ package com.starreader.app.tts
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.PlaybackParams
 import com.k2fsa.sherpa.onnx.OfflineTts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -19,16 +20,22 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.tanh
 
 /**
- * 引擎 3：Sherpa-ONNX 端侧神经网络离线 AI 语音引擎。
+ * 引擎 3：Sherpa-ONNX 端侧神经网络离线 AI 语音引擎（声情 DSP + 真实静音 PCM 升级版）。
  *
- * - 固定在单线程后台调度器 `Dispatchers.Default.limitedParallelism(1)` 初始化和调用推理，
- *   绝不在主线程加载模型，也不并发争抢同一个 `OfflineTts` 实例；
- * - 推理线程数按设备核心数自适应 `Runtime.getRuntime().availableProcessors().coerceIn(2, 4)`；
- * - 多说话人旁白/对话秒级分轨：`NARRATION` → `sherpaNarrationSid`，`DIALOGUE` → `sherpaDialogueSid`；
- * - 生产者-消费者预合成缓冲（`Channel<SynthesizedAudio>(capacity = 2)`）+ `AudioTrack` 低延迟流式写入；
- * - 暂停/停止/切章立即取消协程并 `pause()/flush()`；彻底销毁时正确 `tts.release()` 防止 Native 内存泄漏。
+ * 核心听感增强：
+ * 1. **真实零值静音 PCM 停顿**：彻底摒弃 `delay()` 模拟停顿，在每段音频后向 `AudioTrack` 写入
+ *    `FloatArray((sampleRate * pauseAfterMs / 1000L).toInt())` 真实静音帧，保证硬件缓冲区精准气口；
+ * 2. **PCM 音频精修流水线**：
+ *    - 裁切首尾极低振幅（`< 0.008f`）多余空白，保留 `20ms` 缓冲；
+ *    - 施加 `10ms` 线性淡入淡出彻底消除句间爆音；
+ *    - 按情绪施加动态音量增益（`ANGRY/EXCITED: 1.22f`、`WHISPER/SAD: 0.78f`、`DIALOGUE: 1.06f`）+ `tanh` 软限幅防破音；
+ * 3. **真·多说话人自动分轨 + 单说话人微变调兜底**：
+ *    - `numSpeakers > 1` 时由 [LocalRoleDirector.resolveSherpaSpeakerId] 将 5 个角色槽位映射至不同 `sid`；
+ *    - `numSpeakers == 1`（如 Matcha）时在片段边界安全通过 `AudioTrack.playbackParams` 施加克制微变调（`0.95f ~ 1.06f`）。
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SherpaOnnxExpressiveTtsEngine(
@@ -61,7 +68,8 @@ class SherpaOnnxExpressiveTtsEngine(
         val index: Int,
         val segment: TtsSegment,
         val samples: FloatArray,
-        val sampleRate: Int
+        val sampleRate: Int,
+        val singleSpeakerPitch: Float
     )
 
     override suspend fun initialize(config: ExpressivePlaybackConfig): Result<Unit> =
@@ -139,7 +147,7 @@ class SherpaOnnxExpressiveTtsEngine(
 
             val channel = Channel<SynthesizedAudio>(capacity = 2)
 
-            // 后台单线程生产者：提前推理 1~2 句 FloatArray PCM 音频送入通道
+            // 后台单线程生产者：提前推理 1~2 句并完成 PCM 裁切 / 淡入淡出 / 情绪增益 / tanh 软限幅
             val producer = launch(inferDispatcher) {
                 try {
                     val tts = offlineTts ?: return@launch
@@ -147,14 +155,32 @@ class SherpaOnnxExpressiveTtsEngine(
                     for (i in safeStart until segments.size) {
                         if (!isActive) break
                         val seg = segments[i]
-                        val sid = resolveSpeakerId(seg, config, maxSpeakers)
+                        val sid = LocalRoleDirector.resolveSherpaSpeakerId(
+                            roleSlot = seg.roleSlot,
+                            narratorSid = config.sherpaNarrationSid,
+                            dialogueSid = config.sherpaDialogueSid,
+                            numSpeakers = maxSpeakers,
+                            multiRoleEnabled = config.multiRoleEnabled,
+                            dualRoleEnabled = config.dualRoleEnabled
+                        )
                         val finalSpeed = resolveSpeed(seg, config)
                         val generated = runCatching {
                             tts.generate(text = seg.text, sid = sid, speed = finalSpeed)
                         }.getOrNull() ?: continue
 
                         if (generated.samples.isNotEmpty() && generated.sampleRate > 0) {
-                            channel.send(SynthesizedAudio(i, seg, generated.samples, generated.sampleRate))
+                            val processed = processPcmAudio(
+                                raw = generated.samples,
+                                sampleRate = generated.sampleRate,
+                                segment = seg,
+                                expressiveEnabled = config.expressiveProsodyEnabled
+                            )
+                            val pitch = if (maxSpeakers <= 1 && config.dualRoleEnabled) {
+                                resolveSingleSpeakerPitch(seg)
+                            } else {
+                                1.0f
+                            }
+                            channel.send(SynthesizedAudio(i, seg, processed, generated.sampleRate, pitch))
                         }
                     }
                 } finally {
@@ -162,7 +188,7 @@ class SherpaOnnxExpressiveTtsEngine(
                 }
             }
 
-            // 消费者：AudioTrack 低延迟流式播放 + 句末真实呼吸停顿
+            // 消费者：AudioTrack 低延迟写入音频 + 真实零值静音 PCM 采样排队（杜绝吃停顿）
             try {
                 for (audio in channel) {
                     while (paused && isActive) {
@@ -175,15 +201,24 @@ class SherpaOnnxExpressiveTtsEngine(
                         currentSegmentIndex = audio.index,
                         totalSegments = segments.size,
                         currentParagraphIndex = audio.segment.paragraphIndex,
-                        currentRole = audio.segment.roleType
+                        currentRole = audio.segment.roleType,
+                        currentRoleSlot = audio.segment.roleSlot,
+                        currentEmotion = audio.segment.emotion
                     )
                     withContext(Dispatchers.Main) { onSegmentStarted(audio.index, audio.segment) }
 
-                    playPcmFloatSuspend(audio.samples, audio.sampleRate)
+                    val track = ensureAudioTrack(audio.sampleRate) ?: break
+                    applyPitchSafely(track, audio.singleSpeakerPitch)
+                    writePcmFloatSuspend(track, audio.samples, audio.sampleRate)
                     if (!isActive) break
 
-                    if (audio.segment.pauseAfterMs > 0L) {
-                        cancellablePauseDelay(audio.segment.pauseAfterMs)
+                    // 真实零值静音 PCM 采样写入硬件缓冲区，确保精准气口呼吸停顿
+                    val pauseMs = audio.segment.pauseAfterMs
+                    if (pauseMs > 0L) {
+                        val silenceLen = ((audio.sampleRate.toLong() * pauseMs) / 1000L).toInt().coerceAtLeast(0)
+                        if (silenceLen > 0) {
+                            writePcmFloatSuspend(track, FloatArray(silenceLen), audio.sampleRate)
+                        }
                     }
                 }
 
@@ -210,11 +245,19 @@ class SherpaOnnxExpressiveTtsEngine(
         val initResult = initialize(config)
         if (initResult.isFailure) return@withContext initResult
 
+        val slot = if (roleType == TtsRoleType.DIALOGUE) RoleSlot.FEMALE_YOUNG else RoleSlot.NARRATOR
+        val seg = TtsSegment(text, roleType, slot, TtsEmotion.NEUTRAL, 1.0f, 1.0f, 0L, 0)
         val generated = withContext(inferDispatcher) {
             val tts = offlineTts ?: return@withContext null
             val maxSpeakers = tts.numSpeakers().coerceAtLeast(1)
-            val seg = TtsSegment(text, roleType, 1.0f, 1.0f, 0L, 0)
-            val sid = resolveSpeakerId(seg, config, maxSpeakers)
+            val sid = LocalRoleDirector.resolveSherpaSpeakerId(
+                roleSlot = slot,
+                narratorSid = config.sherpaNarrationSid,
+                dialogueSid = config.sherpaDialogueSid,
+                numSpeakers = maxSpeakers,
+                multiRoleEnabled = config.multiRoleEnabled,
+                dualRoleEnabled = config.dualRoleEnabled
+            )
             val speed = resolveSpeed(seg, config)
             runCatching { tts.generate(text = text, sid = sid, speed = speed) }.getOrNull()
         } ?: return@withContext Result.failure(IllegalStateException("离线 AI 语音合成失败"))
@@ -222,8 +265,12 @@ class SherpaOnnxExpressiveTtsEngine(
         if (generated.samples.isEmpty()) {
             return@withContext Result.failure(IllegalStateException("离线 AI 合成音频为空"))
         }
+        val processed = processPcmAudio(generated.samples, generated.sampleRate, seg, config.expressiveProsodyEnabled)
         paused = false
-        playPcmFloatSuspend(generated.samples, generated.sampleRate)
+        val track = ensureAudioTrack(generated.sampleRate)
+            ?: return@withContext Result.failure(IllegalStateException("AudioTrack 初始化失败"))
+        applyPitchSafely(track, 1.0f)
+        writePcmFloatSuspend(track, processed, generated.sampleRate)
         Result.success(Unit)
     }
 
@@ -280,33 +327,94 @@ class SherpaOnnxExpressiveTtsEngine(
         }
     }
 
-    private fun resolveSpeakerId(
-        segment: TtsSegment,
-        config: ExpressivePlaybackConfig,
-        maxSpeakers: Int
-    ): Int {
-        val raw = if (config.dualRoleEnabled && segment.roleType == TtsRoleType.DIALOGUE) {
-            config.sherpaDialogueSid
-        } else {
-            config.sherpaNarrationSid
-        }
-        return raw.coerceIn(0, (maxSpeakers - 1).coerceAtLeast(0))
-    }
-
     private fun resolveSpeed(segment: TtsSegment, config: ExpressivePlaybackConfig): Float {
         val mul = if (config.expressiveProsodyEnabled) segment.rateMultiplier else 1.0f
         return (config.baseSpeed * mul).coerceIn(0.5f, 2.0f)
     }
 
-    private suspend fun playPcmFloatSuspend(samples: FloatArray, sampleRate: Int) {
-        val track = ensureAudioTrack(sampleRate) ?: return
+    /** 单说话人模型（如 Matcha）在片段边界施加克制微变调（0.95f ~ 1.06f）区分角色与情绪 */
+    private fun resolveSingleSpeakerPitch(segment: TtsSegment): Float {
+        val rolePitch = when (segment.roleSlot) {
+            RoleSlot.NARRATOR -> 1.00f
+            RoleSlot.FEMALE_YOUNG -> 1.05f
+            RoleSlot.FEMALE_MATURE -> 1.02f
+            RoleSlot.MALE_YOUNG -> 0.99f
+            RoleSlot.MALE_ELDER -> 0.95f
+        }
+        val emoOffset = when (segment.emotion) {
+            TtsEmotion.ANGRY, TtsEmotion.EXCITED -> 0.01f
+            TtsEmotion.WHISPER, TtsEmotion.SAD -> -0.01f
+            else -> 0f
+        }
+        return (rolePitch + emoOffset).coerceIn(0.95f, 1.06f)
+    }
+
+    /**
+     * PCM 音频精修流水线：
+     * 1. 裁切首尾极低振幅（< 0.008f）多余静音，保留 20ms 缓冲；
+     * 2. 施加 10ms 线性淡入淡出消除句间爆音；
+     * 3. 按情绪施加动态音量增益（ANGRY/EXCITED: 1.22f、WHISPER/SAD: 0.78f、DIALOGUE: 1.06f）+ tanh 软限幅。
+     */
+    private fun processPcmAudio(
+        raw: FloatArray,
+        sampleRate: Int,
+        segment: TtsSegment,
+        expressiveEnabled: Boolean
+    ): FloatArray {
+        if (raw.isEmpty()) return raw
+        val threshold = 0.008f
+        val padSamples = ((sampleRate * 20L) / 1000L).toInt().coerceAtLeast(1)
+
+        var start = 0
+        while (start < raw.size && abs(raw[start]) < threshold) start++
+        var end = raw.size - 1
+        while (end > start && abs(raw[end]) < threshold) end--
+
+        val trimStart = (start - padSamples).coerceAtLeast(0)
+        val trimEnd = (end + padSamples).coerceAtMost(raw.size - 1)
+        val outLen = (trimEnd - trimStart + 1).coerceAtLeast(1)
+        val out = FloatArray(outLen)
+
+        val gain = if (!expressiveEnabled) {
+            1.0f
+        } else {
+            when (segment.emotion) {
+                TtsEmotion.ANGRY, TtsEmotion.EXCITED -> 1.22f
+                TtsEmotion.WHISPER, TtsEmotion.SAD -> 0.78f
+                else -> if (segment.roleSlot.isDialogue) 1.06f else 1.00f
+            }
+        }
+
+        val fadeSamples = ((sampleRate * 10L) / 1000L).toInt().coerceIn(1, outLen / 2.coerceAtLeast(1))
+        for (i in 0 until outLen) {
+            var s = raw[trimStart + i] * gain
+            // tanh 软限幅，避免高增益导致数字削波破音
+            s = tanh(s.toDouble()).toFloat()
+            // 10ms 线性淡入淡出
+            if (i < fadeSamples) {
+                s *= (i.toFloat() / fadeSamples.toFloat())
+            } else if (i >= outLen - fadeSamples) {
+                s *= ((outLen - 1 - i).toFloat() / fadeSamples.toFloat()).coerceAtLeast(0f)
+            }
+            out[i] = s
+        }
+        return out
+    }
+
+    private fun applyPitchSafely(track: AudioTrack, pitch: Float) {
+        val safePitch = pitch.coerceIn(0.95f, 1.06f)
+        runCatching {
+            val params = PlaybackParams().setPitch(safePitch)
+            track.playbackParams = params
+        }
+    }
+
+    private suspend fun writePcmFloatSuspend(track: AudioTrack, samples: FloatArray, sampleRate: Int) {
         runCatching {
             if (track.playState != AudioTrack.PLAYSTATE_PLAYING && !paused) {
                 track.play()
             }
         }
-
-        // 分块写入 AudioTrack（每块 ~50ms），保证暂停与取消的毫秒级响应
         val chunkSize = (sampleRate / 20).coerceAtLeast(512)
         var offset = 0
         while (offset < samples.size && scope.isActive) {
@@ -370,19 +478,6 @@ class SherpaOnnxExpressiveTtsEngine(
                 track.flush()
                 track.stop()
                 track.release()
-            }
-        }
-    }
-
-    private suspend fun cancellablePauseDelay(ms: Long) {
-        var remaining = ms
-        while (remaining > 0L && scope.isActive) {
-            if (paused) {
-                delay(60)
-            } else {
-                val step = minOf(remaining, 40L)
-                delay(step)
-                remaining -= step
             }
         }
     }

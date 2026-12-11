@@ -2,11 +2,12 @@ package com.starreader.app.tts
 
 import kotlinx.coroutines.flow.StateFlow
 
-/** 统一三引擎枚举 */
+/** 统一四引擎枚举 */
 enum class TtsEngineType(val label: String) {
     EDGE_ONLINE("Edge-TTS（在线）"),
     SYSTEM_LOCAL("本地系统语音"),
-    SHERPA_ONNX("Sherpa 离线 AI")
+    SHERPA_ONNX("Sherpa 离线 AI"),
+    CUSTOM_HTTP("自定义云端语音")
 }
 
 /** 引擎播放状态 */
@@ -25,20 +26,25 @@ data class EnginePlaybackState(
     val totalSegments: Int = 0,
     val currentParagraphIndex: Int = 0,
     val currentRole: TtsRoleType = TtsRoleType.NARRATION,
+    val currentRoleSlot: RoleSlot = RoleSlot.NARRATOR,
+    val currentEmotion: TtsEmotion = TtsEmotion.NEUTRAL,
     val errorMessage: String? = null
 )
 
 /**
- * 播放运行配置（三引擎共享，各引擎按需取用自身字段）。
+ * 播放运行配置（四引擎共享，各引擎按需取用自身字段）。
  */
 data class ExpressivePlaybackConfig(
     val baseSpeed: Float = 1.0f,
     val basePitchHz: Int = 0,
     val dualRoleEnabled: Boolean = true,
+    val multiRoleEnabled: Boolean = true,
     val expressiveProsodyEnabled: Boolean = true,
-    // Edge-TTS 音色
+    // Edge-TTS 音色与可选备用 HTTP 转发
     val edgeNarrationVoice: String = "zh-CN-YunxiNeural",
     val edgeDialogueVoice: String = "zh-CN-XiaoyiNeural",
+    val edgeProxyBaseUrl: String = "",
+    val edgeProxyApiKey: String = "",
     // 本地系统 TTS
     val localEnginePackage: String = "",
     val localNarrationVoice: String = "",
@@ -47,11 +53,18 @@ data class ExpressivePlaybackConfig(
     // Sherpa-ONNX 离线 AI
     val sherpaModelId: String = "",
     val sherpaNarrationSid: Int = 0,
-    val sherpaDialogueSid: Int = 1
+    val sherpaDialogueSid: Int = 1,
+    // 自定义云端 HTTP / OpenAI 兼容语音（BYOK）
+    val customApiBaseUrl: String = "",
+    val customApiKey: String = "",
+    val customModel: String = "tts-1",
+    val customNarrationVoice: String = "zh-CN-YunxiNeural",
+    val customMaleVoice: String = "zh-CN-YunjianNeural",
+    val customFemaleVoice: String = "zh-CN-XiaoyiNeural"
 )
 
 /**
- * 三引擎统一声情听书播放接口（Edge-TTS / 本地系统 TTS / Sherpa-ONNX 离线 AI）。
+ * 四引擎统一声情听书播放接口（Edge-TTS / 本地系统 TTS / Sherpa-ONNX 离线 AI / 自定义云端语音）。
  */
 interface TtsPlaybackEngine {
     val engineType: TtsEngineType

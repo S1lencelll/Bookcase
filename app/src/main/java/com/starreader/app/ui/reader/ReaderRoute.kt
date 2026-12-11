@@ -388,6 +388,7 @@ fun ReaderRoute(
             viewModel.persistProgress()
             viewModel.nextChapter()
         },
+        onPositionChanged = { position, token -> viewModel.onPositionChanged(position, token) },
         onOffsetChanged = { offset ->
             viewModel.onCharOffsetChanged(offset)
             readingTracker.onInteraction()
@@ -477,6 +478,57 @@ fun ReaderRoute(
             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
     )
+
+    if (ttsState.active && !showTts) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 22.dp),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            val roleCapsule = buildString {
+                append("🎙️ ").append(ttsState.currentRoleSlot.label)
+                if (ttsState.currentEmotion.label.isNotEmpty()) {
+                    append(" · ").append(ttsState.currentEmotion.label)
+                }
+            }
+            Surface(
+                onClick = { showTts = true },
+                shape = RoundedCornerShape(50),
+                color = androidx.compose.material3.MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                shadowElevation = 6.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = roleCapsule,
+                        fontSize = 12.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                        color = androidx.compose.material3.MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.padding(horizontal = 4.dp))
+                    Text(
+                        text = "${ttsState.currentIndex + 1}/${ttsState.sentenceCount.coerceAtLeast(1)}",
+                        fontSize = 11.sp,
+                        color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.padding(horizontal = 3.dp))
+                    Text(
+                        text = if (ttsState.playing) "暂停" else "继续",
+                        fontSize = 11.5.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                        color = androidx.compose.material3.MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clickable { TtsService.send(context, TtsService.ACTION_TOGGLE) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+    }
 
     if (showRules) {
         RuleSheet(
@@ -691,6 +743,7 @@ private fun ReaderContent(
     onChapterSelected: (Int, Int) -> Unit,
     onPreviousChapter: (Boolean) -> Unit,
     onNextChapter: () -> Unit,
+    onPositionChanged: (ReaderPosition, Int) -> Unit,
     onOffsetChanged: (Int) -> Unit,
     onToggleBookmark: (String) -> Unit,
     onRemoveBookmark: (Long) -> Unit,
@@ -897,12 +950,12 @@ private fun ReaderContent(
             )
         }
 
-        val layouts = remember(layoutConfig) { android.util.LruCache<String, List<PageData>>(3) }
-        suspend fun pagesFor(text: String): List<PageData> =
-            layouts.get(text) ?: PageLayoutEngine.paginate(text, layoutConfig).also { layouts.put(text, it) }
+        val layouts = remember(layoutConfig) { ChapterWindowCache(layoutConfig) }
+        layouts.moveTo(state.chapterIndex)
+        suspend fun pagesFor(chapter: Int, text: String): List<PageData> = layouts.pagesFor(chapter, text)
 
         var bitmapPages by remember(state.loadToken, layouts, contentForMode) {
-            mutableStateOf(layouts.get(contentForMode).orEmpty())
+            mutableStateOf(layouts.get(state.chapterIndex, contentForMode).orEmpty())
         }
         var nextChapterFirstPage by remember(nextChapterPreview, layouts) { mutableStateOf<PageData?>(null) }
         var prevChapterLastPage by remember(prevChapterPreview, layouts) { mutableStateOf<PageData?>(null) }
@@ -924,19 +977,23 @@ private fun ReaderContent(
 
         LaunchedEffect(state.loadToken, contentForMode, layouts, isFullScreenCanvasMode) {
             if (isFullScreenCanvasMode && fullPageContentW > 1 && fullPageContentH > 1) {
-                bitmapPages = pagesFor(contentForMode)
+                bitmapPages = pagesFor(state.chapterIndex, contentForMode)
                 totalPagesInChapter = bitmapPages.size.coerceAtLeast(1)
             }
         }
 
-        LaunchedEffect(nextChapterPreview, layouts, isFullScreenCanvasMode) {
+        LaunchedEffect(state.loadToken, nextChapterPreview, layouts, isFullScreenCanvasMode) {
             if (isFullScreenCanvasMode && nextChapterPreview != null && fullPageContentW > 1 && fullPageContentH > 1) {
-                nextChapterFirstPage = pagesFor(nextChapterPreview.second).firstOrNull()
+                InlineGlyphStore.prefetchIllustrations(InlineGlyphStore.extractIllustrationPaths(nextChapterPreview.second), referer = bookReferer)
+                InlineGlyphStore.prefetchAll(InlineGlyphStore.extractUrls(nextChapterPreview.second), referer = bookReferer)
+                nextChapterFirstPage = pagesFor(state.chapterIndex + 1, nextChapterPreview.second).firstOrNull()
             }
         }
-        LaunchedEffect(prevChapterPreview, layouts, isFullScreenCanvasMode) {
+        LaunchedEffect(state.loadToken, prevChapterPreview, layouts, isFullScreenCanvasMode) {
             if (isFullScreenCanvasMode && prevChapterPreview != null && fullPageContentW > 1 && fullPageContentH > 1) {
-                prevChapterLastPage = pagesFor(prevChapterPreview.second).lastOrNull()
+                InlineGlyphStore.prefetchIllustrations(InlineGlyphStore.extractIllustrationPaths(prevChapterPreview.second), referer = bookReferer)
+                InlineGlyphStore.prefetchAll(InlineGlyphStore.extractUrls(prevChapterPreview.second), referer = bookReferer)
+                prevChapterLastPage = pagesFor(state.chapterIndex - 1, prevChapterPreview.second).lastOrNull()
             }
         }
 
@@ -986,6 +1043,8 @@ private fun ReaderContent(
 
                 else -> {
                     BitmapPagedReader(
+                        chapterIndex = state.chapterIndex,
+                        window = layouts,
                         enabled = !state.loading,
                         mode = settings.pageMode,
                         pages = bitmapPages,
@@ -1006,6 +1065,7 @@ private fun ReaderContent(
                         prevChapterTitle = prevChapterPreview?.first,
                         turnCommands = turnCommands,
                         onPageStateChanged = { pageIdx, total, offset ->
+                            onPositionChanged(ReaderPosition(state.chapterIndex, pageIdx), state.loadToken)
                             currentPageIndex = pageIdx
                             totalPagesInChapter = total.coerceAtLeast(1)
                             liveOffset = offset

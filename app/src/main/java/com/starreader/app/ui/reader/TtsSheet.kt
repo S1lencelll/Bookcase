@@ -103,12 +103,18 @@ fun TtsSheet(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val roleBadge = if (state.active) {
-                        if (state.currentRole == TtsRoleType.DIALOGUE) " · 对话" else " · 旁白"
+                    val roleCapsuleText = if (state.active) {
+                        buildString {
+                            append("🎙️ ").append(state.currentRoleSlot.label)
+                            if (state.currentEmotion.label.isNotEmpty()) {
+                                append(" · ").append(state.currentEmotion.label)
+                            }
+                        }
                     } else ""
                     Text(
                         text = if (state.chapterTitle.isBlank()) "尚未开始" else
-                            "${state.chapterTitle} · 第 ${state.currentIndex + 1}/${state.sentenceCount} 句$roleBadge",
+                            "${state.chapterTitle} · 第 ${state.currentIndex + 1}/${state.sentenceCount} 句" +
+                                if (roleCapsuleText.isNotEmpty()) "  $roleCapsuleText" else "",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -116,8 +122,9 @@ fun TtsSheet(
                     )
                 }
                 val engineLabel = when {
-                    state.offlineFallback -> "本地兜底"
+                    state.offlineFallback -> state.fallbackEngineLabel.ifBlank { "离线兜底" }
                     settings.engine == TtsEngineKind.SHERPA -> "Sherpa AI"
+                    settings.engine == TtsEngineKind.CUSTOM_HTTP -> "自定义云端"
                     settings.engine == TtsEngineKind.EDGE -> "Edge 在线"
                     else -> "本地系统"
                 }

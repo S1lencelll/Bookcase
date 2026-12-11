@@ -306,7 +306,14 @@ class LocalExpressiveTtsEngine(
         val init = initialize(config)
         if (init.isFailure) return@withContext init
         val engine = tts ?: return@withContext Result.failure(IllegalStateException("系统语音未就绪"))
-        val seg = TtsSegment(text, roleType, 1.0f, 1.0f, 0L, 0)
+        val seg = TtsSegment(
+            text = text,
+            roleType = roleType,
+            rateMultiplier = 1.0f,
+            pitchMultiplier = 1.0f,
+            pauseAfterMs = 0L,
+            paragraphIndex = 0
+        )
         applyVoiceAndProsody(engine, seg, config)
         val uid = "preview_${UUID.randomUUID()}"
         val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f) }

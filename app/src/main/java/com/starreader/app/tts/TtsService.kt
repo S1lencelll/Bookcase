@@ -16,6 +16,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.widget.Toast
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
@@ -61,8 +62,11 @@ data class TtsState(
     val sentenceCount: Int = 0,
     val currentSentence: Sentence? = null,
     val currentRole: TtsRoleType = TtsRoleType.NARRATION,
+    val currentRoleSlot: RoleSlot = RoleSlot.NARRATOR,
+    val currentEmotion: TtsEmotion = TtsEmotion.NEUTRAL,
     val engine: TtsEngineKind = TtsEngineKind.EDGE,
     val offlineFallback: Boolean = false,
+    val fallbackEngineLabel: String = "",
     val voice: String = "",
     val speed: Float = 1f,
     val pitchHz: Int = 0,
@@ -131,10 +135,14 @@ class TtsService : Service() {
     private lateinit var edgeEngine: EdgeExpressiveTtsEngine
     private lateinit var localEngine: LocalExpressiveTtsEngine
     private lateinit var sherpaEngine: SherpaOnnxExpressiveTtsEngine
+    private lateinit var customHttpEngine: CustomHttpTtsEngine
+    private lateinit var sherpaModelManager: SherpaModelManager
+    private val roleDirector = LocalRoleDirector()
 
     private var activeEngine: TtsPlaybackEngine? = null
     private var currentSettings: TtsSettings = TtsSettings()
     private var settingsInitialized = false
+    private var fallbackTarget: TtsEngineType? = null
 
     private var bookId = 0L
     private var bookTitle = ""
@@ -181,7 +189,9 @@ class TtsService : Service() {
         preferences = app.container.preferences
         edgeEngine = EdgeExpressiveTtsEngine(this)
         localEngine = LocalExpressiveTtsEngine(this)
-        sherpaEngine = SherpaOnnxExpressiveTtsEngine(app.container.sherpaModelManager)
+        sherpaModelManager = app.container.sherpaModelManager
+        sherpaEngine = SherpaOnnxExpressiveTtsEngine(sherpaModelManager)
+        customHttpEngine = CustomHttpTtsEngine(this)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
         createNotificationChannel()
@@ -208,13 +218,15 @@ class TtsService : Service() {
                 val changed = settingsInitialized && old != newSettings
                 val scriptChanged = changed && (
                     old.dualRoleEnabled != newSettings.dualRoleEnabled ||
+                        old.multiRoleEnabled != newSettings.multiRoleEnabled ||
                         old.expressiveProsodyEnabled != newSettings.expressiveProsodyEnabled
                     )
                 currentSettings = newSettings
                 settingsInitialized = true
 
-                if (changed && newSettings.engine == TtsEngineKind.EDGE) {
+                if (changed && (newSettings.engine == TtsEngineKind.EDGE || newSettings.engine == TtsEngineKind.CUSTOM_HTTP)) {
                     forceOffline = false
+                    fallbackTarget = null
                 }
 
                 _state.update {
@@ -283,6 +295,7 @@ class TtsService : Service() {
         edgeEngine.release()
         localEngine.release()
         sherpaEngine.release()
+        customHttpEngine.release()
         mediaSession?.isActive = false
         mediaSession?.release()
         mediaSession = null
@@ -298,6 +311,8 @@ class TtsService : Service() {
     private suspend fun beginReading(id: Long, chapter: Int, fromChar: Int) {
         bookId = id
         forceOffline = false
+        fallbackTarget = null
+        roleDirector.bindBook(id)
         val book = repository.getBook(id) ?: run {
             _state.update { it.copy(message = "找不到这本书") }
             return
@@ -335,16 +350,25 @@ class TtsService : Service() {
         segments = ExpressiveTtsScriptBuilder.buildForChapter(
             chapterText = chapterRawContent,
             dualRoleEnabled = currentSettings.dualRoleEnabled,
-            expressiveProsodyEnabled = currentSettings.expressiveProsodyEnabled
+            expressiveProsodyEnabled = currentSettings.expressiveProsodyEnabled,
+            multiRoleEnabled = currentSettings.multiRoleEnabled,
+            roleDirector = roleDirector
         )
         currentIndex = segments.indexOfFirst { it.endChar > fromChar }.coerceAtLeast(0)
     }
 
     private fun resolveTargetEngine(): TtsPlaybackEngine {
-        return when {
-            currentSettings.engine == TtsEngineKind.SHERPA -> sherpaEngine
-            currentSettings.engine == TtsEngineKind.SYSTEM || forceOffline -> localEngine
-            else -> edgeEngine
+        if (forceOffline) {
+            return when (fallbackTarget) {
+                TtsEngineType.SHERPA_ONNX -> sherpaEngine
+                else -> localEngine
+            }
+        }
+        return when (currentSettings.engine) {
+            TtsEngineKind.SHERPA -> sherpaEngine
+            TtsEngineKind.SYSTEM -> localEngine
+            TtsEngineKind.CUSTOM_HTTP -> customHttpEngine
+            TtsEngineKind.EDGE -> edgeEngine
         }
     }
 
@@ -369,7 +393,7 @@ class TtsService : Service() {
             config = config,
             onSegmentStarted = { idx, seg ->
                 currentIndex = idx
-                publish(playing = true, role = seg.roleType)
+                publish(playing = true, role = seg.roleType, slot = seg.roleSlot, emotion = seg.emotion)
                 syncProgress(seg)
             },
             onCompleted = {
@@ -377,13 +401,24 @@ class TtsService : Service() {
             },
             onError = { errMsg ->
                 if (!playing) return@playSegments
-                if (targetEngine.engineType == TtsEngineType.EDGE_ONLINE && !forceOffline) {
-                    // Edge 在线失败 → 无缝降级到本地系统声情引擎，继续从当前句播报
+                val isOnlineEngine = targetEngine.engineType == TtsEngineType.EDGE_ONLINE ||
+                    targetEngine.engineType == TtsEngineType.CUSTOM_HTTP
+                if (isOnlineEngine && !forceOffline) {
+                    // 优先无缝降级到已就绪的 Sherpa-ONNX 离线 AI，否则降级到本地系统 TTS
+                    val hasSherpaModel = sherpaModelManager.refreshInstalledModels().isNotEmpty()
                     forceOffline = true
+                    fallbackTarget = if (hasSherpaModel) TtsEngineType.SHERPA_ONNX else TtsEngineType.SYSTEM_LOCAL
+                    val targetLabel = if (hasSherpaModel) "Sherpa 离线 AI" else "本地系统语音"
+                    Toast.makeText(
+                        applicationContext,
+                        "Edge 在线接口暂不可用，已自动切换离线语音",
+                        Toast.LENGTH_SHORT
+                    ).show()
                     _state.update {
                         it.copy(
                             offlineFallback = true,
-                            message = "Edge 在线语音不可用（$errMsg），已自动切换本地系统语音"
+                            fallbackEngineLabel = targetLabel,
+                            message = "在线接口暂不可用（$errMsg），已自动切换「$targetLabel」"
                         )
                     }
                     startEngineFrom(currentIndex)
@@ -439,6 +474,7 @@ class TtsService : Service() {
         edgeEngine.stop()
         localEngine.stop()
         sherpaEngine.stop()
+        customHttpEngine.stop()
         activeEngine = null
     }
 
@@ -614,7 +650,12 @@ class TtsService : Service() {
         wakeLock = null
     }
 
-    private fun publish(playing: Boolean, role: TtsRoleType = segments.getOrNull(currentIndex)?.roleType ?: TtsRoleType.NARRATION) {
+    private fun publish(
+        playing: Boolean,
+        role: TtsRoleType = segments.getOrNull(currentIndex)?.roleType ?: TtsRoleType.NARRATION,
+        slot: RoleSlot = segments.getOrNull(currentIndex)?.roleSlot ?: RoleSlot.NARRATOR,
+        emotion: TtsEmotion = segments.getOrNull(currentIndex)?.emotion ?: TtsEmotion.NEUTRAL
+    ) {
         this.playing = playing
         if (playing && listenSegmentStartMs == 0L) {
             listenSegmentStartMs = System.currentTimeMillis()
@@ -633,6 +674,8 @@ class TtsService : Service() {
                 sentenceCount = segments.size,
                 currentSentence = sentence,
                 currentRole = role,
+                currentRoleSlot = slot,
+                currentEmotion = emotion,
                 engine = currentSettings.engine,
                 offlineFallback = forceOffline,
                 voice = currentSettings.voice,
