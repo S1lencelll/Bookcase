@@ -1,4 +1,4 @@
-# ✨ 星阅 · S1lence 的书屋（StarReader）
+# ✨ 星阅 （StarReader）
 
 一款纯原生 Android 小说阅读器（Kotlin + Jetpack Compose + Material 3），集 **本地 TXT / EPUB 阅读、真 3D 卷曲仿真翻页、Edge-TTS 云端/离线听书、AI 伴读、精装书封与多线路自动更新** 于一体。
 
