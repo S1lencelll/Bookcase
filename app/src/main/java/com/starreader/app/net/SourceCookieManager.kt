@@ -41,20 +41,16 @@ object SourceCookieManager {
 
         val merged = LinkedHashMap<String, String>()
         val rootDomain = rootDomainOf(bookSourceUrl)
+        val source = dao.find(bookSourceUrl) ?: return@withContext false
+        val login = source.loginUrl?.let { runCatching { URI(bookSourceUrl).resolve(it).toString() }.getOrNull() }
         val targets = buildList {
-            if (!currentUrl.isNullOrBlank()) add(currentUrl)
+            if (isWenku(bookSourceUrl)) addAll(wenkuHosts.map { "https://$it/" })
+            add("https://$rootDomain/")
             add(bookSourceUrl)
-            if (rootDomain.isNotBlank()) {
-                add("https://$rootDomain/")
-                add("https://www.$rootDomain/")
-                add("http://$rootDomain/")
-            }
-        }.distinct()
-
-        targets.forEach { target ->
-            val raw = runCatching { cm.getCookie(target) }.getOrNull().orEmpty()
-            parseCookiePairs(raw, merged)
+            login?.takeIf { trusted(bookSourceUrl, it) }?.let(::add)
+            currentUrl?.takeIf { trusted(bookSourceUrl, it) }?.let(::add)
         }
+        targets.forEach { target -> parseCookiePairs(cm.getCookie(target).orEmpty(), merged) }
 
         if (merged.isEmpty()) return@withContext false
 
@@ -63,9 +59,9 @@ object SourceCookieManager {
         val now = System.currentTimeMillis()
 
         // 1. 写入 Room 书源实体
-        runCatching { dao.updateAuth(bookSourceUrl, cookieHeader, cleanUa, now) }
+        dao.updateAuth(bookSourceUrl, cookieHeader, cleanUa, now)
         // 2. 同步写入轻量级域名存储供 WebPageFetcher / BookCoverManager / WebBookSniffer 即时读取
-        SourceCookieStore.saveFromWebView(context, bookSourceUrl, currentUrl)
+        SourceCookieStore.saveHeader(context, bookSourceUrl, cookieHeader)
         true
     }
 
@@ -75,36 +71,24 @@ object SourceCookieManager {
         dao: LegadoSourceDao,
         bookSourceUrl: String
     ) = withContext(Dispatchers.IO) {
-        runCatching { dao.updateAuth(bookSourceUrl, null, null, 0L) }
-        SourceCookieStore.clearCookies(context, bookSourceUrl)
+        dao.updateAuth(bookSourceUrl, null, null, 0L)
+        val targets = if (isWenku(bookSourceUrl)) wenkuHosts.map { "https://$it/" } else listOf(bookSourceUrl)
+        targets.forEach { SourceCookieStore.clearCookies(context, it) }
     }
 
-    /** 按 key 合并持久化 Cookie 与运行时新下发的 Cookie（后者优先覆盖同名 key） */
-    fun mergeCookieHeaders(savedCookie: String?, runtimeCookie: String?): String? {
-        val merged = LinkedHashMap<String, String>()
-        if (!savedCookie.isNullOrBlank()) parseCookiePairs(savedCookie, merged)
-        if (!runtimeCookie.isNullOrBlank()) parseCookiePairs(runtimeCookie, merged)
-        if (merged.isEmpty()) return null
-        return merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    private val wenkuHosts = setOf("wenku8.cc", "www.wenku8.cc", "wenku8.net", "www.wenku8.net")
+    fun isWenku(url: String) = runCatching { URI(url).host?.lowercase() in wenkuHosts }.getOrDefault(false)
+    fun trusted(source: String, target: String): Boolean {
+        val a = runCatching { URI(source) }.getOrNull() ?: return false
+        val b = runCatching { URI(target) }.getOrNull() ?: return false
+        if (a.host == null || b.host == null || !a.scheme.equals(b.scheme, true) || a.port != b.port) return false
+        return rootDomainOf(source) == rootDomainOf(target) || (a.scheme == "https" && isWenku(source) && isWenku(target))
     }
 
-    /** 为书源请求构造带 Cookie 与登录 UA 的完整请求头 */
-    fun buildAuthHeaders(
-        context: Context?,
-        source: LegadoSourceEntity,
-        targetUrl: String,
-        extraHeaders: Map<String, String> = emptyMap()
-    ): Map<String, String> {
-        val result = LinkedHashMap<String, String>(extraHeaders)
-        if (!source.savedUserAgent.isNullOrBlank() && result.keys.none { it.equals("User-Agent", true) }) {
-            result["User-Agent"] = source.savedUserAgent
-        }
-        val runtimeCookie = SourceCookieStore.getCookieHeader(context, targetUrl)
-        val mergedCookie = mergeCookieHeaders(source.savedCookie, runtimeCookie)
-        if (!mergedCookie.isNullOrBlank() && result.keys.none { it.equals("Cookie", true) }) {
-            result["Cookie"] = mergedCookie
-        }
-        return result
+    internal fun cookieValues(vararg headers: String?): MutableMap<String, String> {
+        val values = LinkedHashMap<String, String>()
+        headers.forEach { parseCookiePairs(it.orEmpty(), values) }
+        return values
     }
 
     fun isLoggedIn(context: Context, source: LegadoSourceEntity): Boolean {

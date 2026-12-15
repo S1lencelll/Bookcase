@@ -15,7 +15,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
-import java.util.Calendar
+import java.time.LocalDate
+import java.time.DayOfWeek
+import java.time.temporal.TemporalAdjusters
 import java.util.Date
 import java.util.Locale
 
@@ -24,7 +26,13 @@ import java.util.Locale
 // ============================================================================
 
 enum class StatsRange(val label: String) {
-    WEEK("本周"), MONTH("本月"), ALL("全部")
+    WEEK("本周"), MONTH("本月"), ALL("全部");
+
+    fun start(today:LocalDate,first:LocalDate?):LocalDate=when(this) {
+        WEEK -> today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        MONTH -> today.withDayOfMonth(1)
+        ALL -> first?.coerceAtMost(today) ?: today
+    }
 }
 
 /** 热力图单格 */
@@ -76,6 +84,8 @@ data class StatsUiState(
     // ---- 图表 ----
     val heatmap: List<DayCell> = emptyList(),
     val hours: List<HourBucket> = emptyList(),
+    val rangeWords:Long=0L,
+    val rangeBooks:Int=0,
     val rangeReadSeconds: Long = 0L,
     val rangeListenSeconds: Long = 0L,
     /** 眼读速度：字/分；0 表示数据不足 */
@@ -114,14 +124,15 @@ class StatsViewModel(application: Application) : AndroidViewModel(application) {
     private val _state = MutableStateFlow(StatsUiState())
     val state: StateFlow<StatsUiState> = _state.asStateFlow()
 
-    private val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    private var refreshJob:kotlinx.coroutines.Job?=null
 
     init {
         refresh()
     }
 
     fun setRange(range: StatsRange) {
-        _state.value = _state.value.copy(range = range)
+        if(range==_state.value.range) return
+        _state.value = _state.value.copy(range = range,loading=true)
         refresh()
     }
 
@@ -133,7 +144,8 @@ class StatsViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refresh() {
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        refreshJob=viewModelScope.launch {
             val range = _state.value.range
             val snapshot = withContext(Dispatchers.IO) { buildSnapshot(range) }
             _state.value = snapshot
@@ -151,7 +163,8 @@ class StatsViewModel(application: Application) : AndroidViewModel(application) {
         val reviews = runCatching { repository.getBookReviews() }.getOrDefault(emptyList())
         val achievementUpdate = runCatching { AchievementEngine.evaluate(repository) }.getOrNull()
 
-        val todayKey = dateFormat.format(Date())
+        val today=LocalDate.now()
+        val todayKey=today.toString()
         val todaySeconds = logs.filter { it.dateKey == todayKey }
             .sumOf { it.readDurationSec + it.listenDurationSec }
 
@@ -160,16 +173,11 @@ class StatsViewModel(application: Application) : AndroidViewModel(application) {
             .map { it.dateKey }
             .toSet()
 
-        // 热力图：最近 16 周（112 天），按天聚合
-        val heatmap = buildHeatmap(logs, activeDates)
-
-        // 时间范围过滤
-        val rangeStart = when (range) {
-            StatsRange.WEEK -> daysAgoKey(6)
-            StatsRange.MONTH -> daysAgoKey(29)
-            StatsRange.ALL -> "0000-00-00"
-        }
-        val ranged = logs.filter { it.dateKey >= rangeStart }
+        val first=logs.minOfOrNull { it.dateKey }?.let { runCatching {LocalDate.parse(it)}.getOrNull() }
+        val start=range.start(today,first)
+        val rangeStart=start.toString()
+        val ranged=logs.filter { it.dateKey in rangeStart..todayKey }
+        val heatmap=buildHeatmap(ranged,start,today)
 
         val rangeRead = ranged.sumOf { it.readDurationSec }
         val rangeListen = ranged.sumOf { it.listenDurationSec }
@@ -240,13 +248,15 @@ class StatsViewModel(application: Application) : AndroidViewModel(application) {
             range = range,
             dailyGoalMinutes = goalMinutes,
             todaySeconds = todaySeconds,
-            streakDays = streakDays(activeDates),
+            streakDays = StatsFormat.streakDays(activeDates),
             totalReadSeconds = logs.sumOf { it.readDurationSec },
             totalListenSeconds = logs.sumOf { it.listenDurationSec },
             totalWords = logs.sumOf { it.wordCountRead },
             finishedCount = reviews.count { it.rating > 0 },
             heatmap = heatmap,
             hours = hours,
+            rangeWords=rangeWords,
+            rangeBooks=ranged.map {it.bookId}.distinct().size,
             rangeReadSeconds = rangeRead,
             rangeListenSeconds = rangeListen,
             avgWordsPerMinute = speed,
@@ -256,53 +266,14 @@ class StatsViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    private fun buildHeatmap(logs: List<ReadingLogEntity>, activeDates: Set<String>): List<DayCell> {
-        val byDay = logs.groupBy { it.dateKey }
-        val calendar = Calendar.getInstance()
-        calendar.add(Calendar.DAY_OF_YEAR, -111)
-
-        val cells = ArrayList<DayCell>(112)
-        repeat(112) {
-            val key = dateFormat.format(calendar.time)
-            val dayLogs = byDay[key].orEmpty()
-            val seconds = dayLogs.sumOf { it.readDurationSec + it.listenDurationSec }
-            cells.add(
-                DayCell(
-                    dateKey = key,
-                    dateLabel = StatsFormat.displayDate(key),
-                    weekdayLabel = StatsFormat.weekdayLabel(key),
-                    seconds = seconds,
-                    level = StatsFormat.heatLevel(seconds),
-                    bookTitles = dayLogs.map { it.bookTitle }.distinct()
-                )
-            )
-            calendar.add(Calendar.DAY_OF_YEAR, 1)
-        }
-        return cells
-    }
-
-    private fun streakDays(activeDates: Set<String>): Long {
-        if (activeDates.isEmpty()) return 0L
-        val calendar = Calendar.getInstance()
-        if (dateFormat.format(calendar.time) !in activeDates) {
-            calendar.add(Calendar.DAY_OF_YEAR, -1)
-        }
-        var streak = 0L
-        while (streak < 3650) {
-            val key = dateFormat.format(calendar.time)
-            if (key in activeDates) {
-                streak++
-                calendar.add(Calendar.DAY_OF_YEAR, -1)
-            } else {
-                break
-            }
-        }
-        return streak
-    }
-
-    private fun daysAgoKey(days: Int): String {
-        val calendar = Calendar.getInstance()
-        calendar.add(Calendar.DAY_OF_YEAR, -days)
-        return dateFormat.format(calendar.time)
+    private fun buildHeatmap(logs:List<ReadingLogEntity>,start:LocalDate,end:LocalDate):List<DayCell> {
+        val byDay=logs.groupBy { it.dateKey }
+        return generateSequence(start) { it.plusDays(1) }.takeWhile { it<=end }.map { day ->
+            val key=day.toString()
+            val dayLogs=byDay[key].orEmpty()
+            val seconds=dayLogs.sumOf {it.readDurationSec+it.listenDurationSec}
+            DayCell(key,key,"星期"+"一二三四五六日"[day.dayOfWeek.value-1],seconds,
+                StatsFormat.heatLevel(seconds),dayLogs.map {it.bookTitle}.distinct())
+        }.toList()
     }
 }

@@ -61,10 +61,13 @@ class TxtImporter(private val context: Context) {
     }
 
     /** 将任意 Uri（content:// 或 file://）通过单次流安全拷贝到临时文件 */
-    fun copyUriToTemp(uri: Uri, temp: File, displayName: String) {
+    fun copyUriToTemp(uri: Uri, temp: File, displayName: String, external: Boolean = false) {
         if (uri.scheme.equals("file", ignoreCase = true)) {
             val path = uri.path ?: throw IOException("无法解析「$displayName」的路径")
-            val src = File(path)
+            val src = File(path).canonicalFile
+            if (external && (!src.path.startsWith("/storage/") || !src.isFile)) {
+                throw IOException("请从原应用分享可读取的文件附件")
+            }
             if (!src.exists()) throw IOException("文件不存在：$displayName")
             src.inputStream().use { input ->
                 temp.outputStream().use { out -> input.copyTo(out, 64 * 1024) }
@@ -93,6 +96,7 @@ class TxtImporter(private val context: Context) {
 
             if (!afdCopied) {
                 // 最后尝试从 raw: / primary: 路径直读（若已授权存储权限）
+                if (external) throw IOException("原应用未提供可读取的文件，请在原应用下载附件后重新分享或用其他应用打开")
                 val fallbackFile = tryResolveDirectFile(uri)
                 if (fallbackFile != null && fallbackFile.exists() && fallbackFile.canRead()) {
                     fallbackFile.inputStream().use { input ->
@@ -101,7 +105,7 @@ class TxtImporter(private val context: Context) {
                 } else {
                     val detail = lastError?.message?.take(60)?.let { "（$it）" } ?: ""
                     throw IOException(
-                        "无法直接读取「$displayName」$detail。若文件在 QQ/微信内，请点击文件 → 用其他应用打开 → 选择「S1lence 的书屋」导入"
+                        "无法直接读取「$displayName」$detail。若文件在 QQ/微信内，请点击文件 → 用其他应用打开 → 选择「星阅」导入"
                     )
                 }
             }
@@ -135,14 +139,14 @@ class TxtImporter(private val context: Context) {
         }
     }
 
-    /** 本地扫描到的文件导入（Android 11+ 需要 MANAGE_EXTERNAL_STORAGE） */
+    /** 导入应用可读的本地文件 */
     suspend fun importLocalFile(file: File): ImportResult? = withContext(Dispatchers.IO) {
         if (!file.exists()) throw IOException("文件不存在：${file.name}")
         if (file.length() == 0L) throw IOException("「${file.name}」是空文件")
         try {
             processSource(file, file.name)
         } catch (e: SecurityException) {
-            throw IOException("没有读取「${file.name}」的权限，请授予所有文件访问权限")
+            throw IOException("没有读取「${file.name}」的权限，请通过系统文件选择器重新导入")
         }
     }
 

@@ -1,12 +1,16 @@
 package com.starreader.app.ui.bookshelf
 
-import android.Manifest
+import com.starreader.app.ui.displayAuthor
+
+import com.starreader.app.ui.components.StarSectionCard
+import com.starreader.app.ui.theme.StarTokens
+
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
-import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import com.starreader.app.ui.anime.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -49,6 +53,8 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.Rule
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material3.pulltorefresh.*
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
@@ -71,7 +77,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -89,7 +94,6 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -98,6 +102,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -115,9 +120,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -136,12 +138,12 @@ import com.starreader.app.ui.theme.StarGradient
 import com.starreader.app.ui.theme.StarGradientHorizontal
 import com.starreader.app.ui.theme.StarIndigo
 import com.starreader.app.ui.theme.StarNight
-import com.starreader.app.ui.theme.StarPill
+import androidx.compose.ui.platform.LocalConfiguration
 import com.starreader.app.ui.theme.StarProgressBar
 import com.starreader.app.ui.theme.Starfield
 import com.starreader.app.ui.theme.bookCoverPalette
 import com.starreader.app.ui.theme.drawFourPointStar
-import com.starreader.app.util.StoragePermissions
+import com.starreader.app.data.repo.ScannedBook
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
@@ -158,7 +160,7 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
     val app = LocalContext.current.applicationContext as StarReaderApp
     val viewModel: BookshelfViewModel = viewModel(
         factory = viewModelFactory {
-            initializer { BookshelfViewModel(app.container.repository, app.container.legadoService) }
+            initializer { BookshelfViewModel(app.container.repository, app.container.legadoService, app.getSharedPreferences("shelf_display", 0)) }
         }
     )
     val ruleViewModel: RuleViewModel = viewModel(
@@ -171,16 +173,42 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val allBooks by viewModel.books.collectAsStateWithLifecycle()
     val groups by viewModel.groups.collectAsStateWithLifecycle()
-    val books by viewModel.visibleBooks.collectAsStateWithLifecycle()
-    val continueBook by viewModel.continueBook.collectAsStateWithLifecycle()
+    val filtered by viewModel.visibleBooks.collectAsStateWithLifecycle()
+    val books = remember(filtered, state.medium) { filtered.filter(state.medium::accepts) }
+    val continueBook = remember(books) {
+        books.filterNot { it.finished }.maxByOrNull { it.lastReadTimestamp } ?: books.firstOrNull()
+    }
+    val animeOnly = state.medium == ShelfMedium.ANIME
+    val watch = if (animeOnly || allBooks.isEmpty()) rememberShows(favoritesOnly = true) else emptyList()
+    val prefs = app.animePrefs()
+    val shows = if (animeOnly) watch.filter { show ->
+        show.name.contains(state.query.trim(), true)
+    } else emptyList()
+    val count = remember(allBooks, state.medium, watch.size) {
+        if (animeOnly) watch.size else allBooks.count(state.medium::accepts)
+    }
     val todayMinutes by viewModel.todayMinutes.collectAsStateWithLifecycle()
+    val goalSettings by app.container.statsPreferences.settings.collectAsStateWithLifecycle(
+        initialValue = com.starreader.app.data.prefs.StatsSettings()
+    )
     val streakDays by viewModel.streakDays.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var showRules by remember { mutableStateOf(false) }
+    var history by remember { mutableStateOf(false) }
+    var confirmBatchDelete by remember { mutableStateOf(false) }
+    if (history) HistorySheet { history = false }
+    if (confirmBatchDelete) AlertDialog(onDismissRequest = { confirmBatchDelete = false },
+        title = { Text("移出 ${state.selectedIds.size} 本书？") },
+        text = { Text("将删除所选书籍在应用内的副本和关联阅读进度，无法撤销。") },
+        confirmButton = { TextButton(onClick = {
+            confirmBatchDelete = false
+            viewModel.deleteSelected()
+        }) { Text("确认移出", color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton(onClick = { confirmBatchDelete = false }) { Text("取消") } })
+    androidx.activity.compose.BackHandler(enabled = state.batchMode && !history) { viewModel.toggleBatchMode(false) }
     var showMore by remember { mutableStateOf(false) }
     var showBatchGroupDialog by remember { mutableStateOf(false) }
-    var batchGroupInput by remember { mutableStateOf("") }
 
     LaunchedEffect(state.message) {
         val message = state.message
@@ -190,6 +218,9 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
         }
     }
 
+    val folderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) viewModel.importBooks(listOf(uri))
+    }
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetMultipleContents()
     ) { uris -> viewModel.importBooks(uris) }
@@ -207,62 +238,24 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
         }
     }
 
-    // ---- 本地目录扫描（Android 11+ 需要「所有文件访问权限」）----
+    // 仅扫描本次用户选择的目录
     val context = LocalContext.current
-    val scanning by viewModel.scanning.collectAsStateWithLifecycle()
     val scanFiles by viewModel.scanFiles.collectAsStateWithLifecycle()
-    var pendingScan by remember { mutableStateOf(false) }
-    var showStorageDialog by remember { mutableStateOf(false) }
+    val scanning by viewModel.scanning.collectAsStateWithLifecycle()
     var showWebDialog by remember { mutableStateOf(false) }
     var webUrl by remember { mutableStateOf("") }
     val webImporting by viewModel.webImporting.collectAsStateWithLifecycle()
     val sniffing by viewModel.sniffing.collectAsStateWithLifecycle()
     val sniffedLinks by viewModel.sniffedLinks.collectAsStateWithLifecycle()
 
-    val legacyPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            viewModel.scanLocal()
-        } else {
-            Toast.makeText(
-                context,
-                "需要读取存储权限才能扫描目录，也可以直接用「导入」手动选文件",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
+    val scanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        if (tree != null) viewModel.scanLocal(tree)
     }
-
     fun startScan() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (StoragePermissions.isAllFilesGranted()) {
-                viewModel.scanLocal()
-            } else {
-                showStorageDialog = true
-            }
-        } else if (StoragePermissions.legacyReadGranted(context)) {
-            viewModel.scanLocal()
-        } else {
-            legacyPermissionLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
-        }
+        if (!scanning) scanLauncher.launch(null)
     }
 
-    // 从系统设置页返回时自动续上扫描
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && pendingScan) {
-                if (StoragePermissions.isAllFilesGranted()) {
-                    pendingScan = false
-                    viewModel.scanLocal()
-                }
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    val isDark = isSystemInDarkTheme()
+    val isDark = com.starreader.app.ui.theme.LocalStarDarkTheme.current
 
     Box(
         modifier = Modifier
@@ -300,25 +293,34 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
             }
         }
 
-        if (allBooks.isEmpty() && !state.isSearching) {
+        if (allBooks.isEmpty() && watch.isEmpty() && !state.isSearching && state.medium == ShelfMedium.NOVELS) {
             EmptyShelf(
+                onMedium = viewModel::setMedium,
+                onHistory = { history = true },
                 onImport = { importLauncher.launch(BOOK_PICKER_MIME) },
                 onWebImport = { showWebDialog = true },
                 onScan = { startScan() },
                 onOpenRules = { showRules = true }
             )
         } else {
+            val refreshState=rememberPullToRefreshState()
+            val canRefresh=remember(allBooks) { allBooks.any { it.isWebNovel && !it.markedFinished && !it.tocUrl.isNullOrBlank() } }
+            Box(Modifier.fillMaxSize().statusBarsPadding().pullToRefresh(
+                isRefreshing=state.refreshing,state=refreshState,onRefresh=viewModel::checkUpdates,
+                enabled=state.medium == ShelfMedium.NOVELS && canRefresh && !state.batchMode && !state.refreshing)) {
             LazyVerticalGrid(
                 columns = if (state.isGridView) GridCells.Fixed(3) else GridCells.Fixed(1),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 28.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = if (state.batchMode) 118.dp else 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-                modifier = Modifier.fillMaxSize()
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize().clipToBounds()
             ) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    Column(modifier = Modifier.statusBarsPadding()) {
+                    Column {
                         ShelfTitleBar(
-                            count = allBooks.size,
+                            count = count,
+                            onHistory = { history = true },
+                            onImport = { importLauncher.launch(BOOK_PICKER_MIME) },
                             isGridView = state.isGridView,
                             isSearching = state.isSearching,
                             onSearch = viewModel::toggleSearch,
@@ -328,72 +330,37 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
                         if (state.isSearching) {
                             SearchField(query = state.query, onQueryChange = viewModel::setQuery)
                         }
+                        MediumTabs(state.medium, viewModel::setMedium)
                         Spacer(Modifier.height(10.dp))
-                        DashboardCard(
-                            todayMinutes = todayMinutes,
-                            streakDays = streakDays,
-                            scanning = scanning,
-                            onQuickImport = { importLauncher.launch(BOOK_PICKER_MIME) },
-                            onScan = { startScan() }
-                        )
-                        Spacer(Modifier.height(14.dp))
-                    }
-                }
-
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Column {
-                        FilterBar(
-                            filter = state.filter,
-                            sort = state.sort,
-                            onFilter = viewModel::setFilter,
-                            onToggleSort = viewModel::toggleSort
-                        )
-                        if (groups.isNotEmpty()) {
-                            Spacer(Modifier.height(8.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                item {
-                                    StarPill(
-                                        selected = state.selectedGroup.isEmpty(),
-                                        label = "全部分组",
-                                        onClick = { viewModel.setSelectedGroup("") }
-                                    )
-                                }
-                                items(groups) { g ->
-                                    StarPill(
-                                        selected = state.selectedGroup == g,
-                                        label = g,
-                                        onClick = {
-                                            viewModel.setSelectedGroup(if (state.selectedGroup == g) "" else g)
-                                        }
-                                    )
-                                }
+                        val recent = continueBook
+                        val lastShow = shows.firstOrNull { it.episodes.isNotEmpty() && prefs.contains("seenAt:" + it.id) }
+                        if (lastShow != null && !state.isSearching) {
+                            ShowTile(lastShow,true)
+                        } else if (recent != null && !animeOnly && !state.isSearching && !state.batchMode) {
+                            CompactReadingCard(recent, todayMinutes, streakDays, goalSettings.dailyGoalMinutes) {
+                                onOpenBook(recent.id)
                             }
                         }
-                        Spacer(Modifier.height(12.dp))
+                        if (!animeOnly) ShelfFilters(state, groups, viewModel)
                     }
                 }
-
-                val highlight = continueBook
-                if (highlight != null && state.filter == ShelfFilter.ALL && !state.isSearching) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        Column {
-                            ContinueReadingCard(
-                                book = highlight,
-                                onOpen = { onOpenBook(highlight.id) }
-                            )
-                            Spacer(Modifier.height(16.dp))
-                            SectionLabel("全部藏书")
-                        }
-                    }
-                }
-
                 if (state.importing) {
                     item(span = { GridItemSpan(maxLineSpan) }) { ImportingBanner() }
                 }
 
-                if (books.isEmpty()) {
+                if (animeOnly) gridItems(shows, key = {"anime:"+it.id}) { ShowTile(it,false,state.isGridView) }
+                if (books.isEmpty() && shows.isEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
-                        EmptyFilterHint(onReset = { viewModel.setFilter(ShelfFilter.ALL) })
+                        val canReset = state.query.isNotBlank() || (!animeOnly && (state.filter != ShelfFilter.ALL || state.selectedGroup.isNotEmpty()))
+                        EmptyFilterHint(when {
+                            state.query.isNotBlank() -> "没有匹配的${state.medium.label}"
+                            canReset -> "这个分类下还没有${state.medium.label}"
+                            animeOnly -> "还没有追番，在「发现 → 动漫」点追番即可加入书架"
+                            else -> "还没有${state.medium.label}，可从发现页添加或点上方 ＋ 导入"
+                        }, canReset) {
+                            viewModel.setQuery("")
+                            viewModel.setFilter(ShelfFilter.ALL)
+                        }
                     }
                 }
 
@@ -425,6 +392,11 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
                                 }
                             )
                         }
+                        if (!state.batchMode && state.isGridView && book.newChapters > 0) {
+                            Text("● +${book.newChapters}", Modifier.align(Alignment.TopEnd).padding(4.dp)
+                                .background(Color(0xFF7455E6), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 7.dp, vertical = 3.dp), color = Color.White, fontSize = 11.sp)
+                        }
                         if (state.batchMode) {
                             Icon(
                                 imageVector = Icons.Filled.CheckCircle,
@@ -441,51 +413,42 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
                     }
                 }
             }
+            if(canRefresh || state.refreshing) PullToRefreshDefaults.Indicator(
+                state=refreshState,isRefreshing=state.refreshing,modifier=Modifier.align(Alignment.TopCenter))
         }
 
+        }
         if (state.batchMode) {
-            val allVisibleSelected = books.isNotEmpty() && books.all { it.id in state.selectedIds }
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 8.dp,
+            val selected = allBooks.filter { it.id in state.selectedIds }
+            val allPinned = selected.isNotEmpty() && selected.all { it.isPinned }
+            val allDone = selected.isNotEmpty() && selected.all { it.markedFinished }
+            val allVisible = books.isNotEmpty() && books.all { it.id in state.selectedIds }
+            Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 8.dp,
                 shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(onClick = viewModel::toggleSelectAllVisible) {
-                        Text(if (allVisibleSelected) "取消全选" else "全选", fontSize = 12.sp)
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                Column(Modifier.padding(horizontal = 8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = viewModel::toggleSelectAllVisible) { Text(if (allVisible) "取消全选" else "全选") }
+                        Text("已选 ${selected.size} 本", Modifier.weight(1f), fontSize = 13.sp)
+                        TextButton(onClick = { viewModel.toggleBatchMode(false) }) { Text("完成") }
                     }
-                    Text(
-                        "${state.selectedIds.size}/${books.size}",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.weight(1f))
-                    TextButton(
-                        onClick = {
-                            batchGroupInput = ""
+                    LazyRow {
+                        item { TextButton(enabled = selected.isNotEmpty(), onClick = {
                             showBatchGroupDialog = true
-                        },
-                        enabled = state.selectedIds.isNotEmpty()
-                    ) { Text("分组", fontSize = 12.sp) }
-                    TextButton(
-                        onClick = { viewModel.deleteSelected() },
-                        enabled = state.selectedIds.isNotEmpty()
-                    ) { Text("删除", fontSize = 12.sp, color = MaterialTheme.colorScheme.error) }
-                    TextButton(onClick = { viewModel.toggleBatchMode(false) }) {
-                        Text("完成", fontSize = 12.sp)
+                        }) { Text("移至分组") } }
+                        item { TextButton(enabled = selected.isNotEmpty(), onClick = { viewModel.updateFlags(finish = !allDone) }) {
+                            Text(if (allDone) "取消完结" else "标为完结")
+                        } }
+                        item { TextButton(enabled = selected.isNotEmpty(), onClick = { viewModel.updateFlags(pin = !allPinned) }) {
+                            Text(if (allPinned) "取消置顶" else "置顶")
+                        } }
+                        item { TextButton(enabled = selected.isNotEmpty(), onClick = { confirmBatchDelete = true }) {
+                            Text("移出书架", color = MaterialTheme.colorScheme.error)
+                        } }
                     }
                 }
             }
         }
-
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -494,6 +457,8 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
 
     if (showMore) {
         MoreMenu(
+            animeOnly = animeOnly,
+            onFolder = { showMore = false; folderLauncher.launch(null) },
             onDismiss = { showMore = false },
             onImport = {
                 showMore = false
@@ -523,27 +488,10 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
     }
 
     if (showBatchGroupDialog) {
-        AlertDialog(
-            onDismissRequest = { showBatchGroupDialog = false },
-            title = { Text("移动到分组") },
-            text = {
-                TextField(
-                    value = batchGroupInput,
-                    onValueChange = { batchGroupInput = it },
-                    placeholder = { Text("输入分组名（留空则移出分组）") },
-                    singleLine = true
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showBatchGroupDialog = false
-                    viewModel.moveSelectedToGroup(batchGroupInput)
-                }) { Text("确定") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBatchGroupDialog = false }) { Text("取消") }
-            }
-        )
+        GroupPickerDialog(groups, onDismiss = { showBatchGroupDialog = false }) {
+            showBatchGroupDialog = false
+            viewModel.moveSelectedToGroup(it)
+        }
     }
 
     if (showWebDialog) {
@@ -553,7 +501,7 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
             text = {
                 Column {
                     Text(
-                        "支持小说目录页在线追更，也支持粘贴 Wenku8 书页或 TXT/EPUB 下载页自动嗅探直链下载进书架。",
+                        "粘贴目录页或单章链接，自动查找目录并定位该章。也可嗅探 TXT / EPUB 下载地址。",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -599,7 +547,6 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
                         androidx.compose.material3.Button(
                             onClick = {
                                 viewModel.importWebNovel(webUrl)
-                                webUrl = ""
                                 showWebDialog = false
                             },
                             enabled = webUrl.isNotBlank() && !webImporting && !sniffing,
@@ -666,33 +613,9 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
         )
     }
 
-    if (showStorageDialog) {
-        AlertDialog(
-            onDismissRequest = { showStorageDialog = false },
-            title = { Text("需要「所有文件访问权限」") },
-            text = {
-                Text(
-                    "Android 11 起，TXT 不属于系统媒体库，扫描 Download、QQ 接收目录必须获得该权限。\n\n" +
-                        "不授权也没关系，可以直接用「导入」从系统选择器手动挑文件。"
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showStorageDialog = false
-                    pendingScan = StoragePermissions.openAllFilesSettings(context)
-                    if (!pendingScan) {
-                        Toast.makeText(context, "无法打开设置页，请手动授权", Toast.LENGTH_SHORT).show()
-                    }
-                }) { Text("去授权") }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    showStorageDialog = false
-                    importLauncher.launch(BOOK_PICKER_MIME)
-                }) { Text("手动选择文件") }
-            }
-        )
-    }
+    if (scanning) AlertDialog(onDismissRequest = {}, confirmButton = {},
+        title = { Text("正在扫描所选目录") },
+        text = { androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth()) })
 
     val pendingFiles = scanFiles
     if (pendingFiles != null) {
@@ -711,6 +634,7 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
     if (actionTarget != null) {
         BookActionSheet(
             book = actionTarget,
+            groups = groups,
             onDismiss = { viewModel.showActions(null) },
             onOpen = {
                 viewModel.showActions(null)
@@ -821,43 +745,14 @@ fun BookshelfRoute(onOpenBook: (Long) -> Unit) {
 
 @Composable
 private fun ShelfTitleBar(
-    count: Int,
-    isGridView: Boolean,
-    isSearching: Boolean,
-    onSearch: () -> Unit,
-    onToggleView: () -> Unit,
-    onMore: () -> Unit
+    count: Int, onHistory: () -> Unit, onImport: () -> Unit,
+    isGridView: Boolean, isSearching: Boolean, onSearch: () -> Unit,
+    onToggleView: () -> Unit, onMore: () -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            SparkleIcon(modifier = Modifier.size(16.dp), color = StarGold)
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = "星阅书架",
-                fontSize = 25.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        Surface(
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-            shape = RoundedCornerShape(50)
-        ) {
-            Text(
-                text = "$count 本",
-                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-        Spacer(Modifier.weight(1f))
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("书架 · $count", Modifier.weight(1f), fontSize = 20.sp, maxLines = 1, fontWeight = FontWeight.Bold)
+        IconButton(onClick = onHistory) { Icon(Icons.Filled.History, "浏览记录") }
+        IconButton(onClick = onImport) { Icon(Icons.Filled.Add, "导入书籍") }
         IconButton(onClick = onSearch) {
             Icon(
                 imageVector = if (isSearching) Icons.Filled.Close else Icons.Filled.Search,
@@ -904,278 +799,27 @@ private fun SearchField(query: String, onQueryChange: (String) -> Unit) {
 }
 
 @Composable
-private fun DashboardCard(
-    todayMinutes: Int,
-    streakDays: Int,
-    scanning: Boolean,
-    onQuickImport: () -> Unit,
-    onScan: () -> Unit
-) {
-    Surface(
-        color = Color.Transparent,
-        shape = RoundedCornerShape(20.dp),
-        shadowElevation = 6.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(NightSkyBrush)
-            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(20.dp))
-    ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Starfield(
-                modifier = Modifier.matchParentSize(),
-                starCount = 28,
-                seed = 42,
-                density = 0.85f
-            )
-            Row(
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text(
-                            text = if (todayMinutes > 0) "$todayMinutes" else "0",
-                            fontSize = 30.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                        Text(
-                            text = " 分钟",
-                            fontSize = 12.sp,
-                            color = Color.White.copy(alpha = 0.78f),
-                            modifier = Modifier.padding(bottom = 5.dp)
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        val dailyGoalMinutes = 30
-                        val goalProgress = (todayMinutes.toFloat() / dailyGoalMinutes.toFloat()).coerceIn(0f, 1f)
-                        Surface(
-                            color = Color.White.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier.padding(bottom = 5.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    progress = { goalProgress },
-                                    modifier = Modifier.size(12.dp),
-                                    strokeWidth = 2.dp,
-                                    color = StarGold,
-                                    trackColor = Color.White.copy(alpha = 0.25f)
-                                )
-                                Text(
-                                    text = if (todayMinutes >= dailyGoalMinutes) "今日达标 ✓" else "今日阅读 · 目标${dailyGoalMinutes}分",
-                                    fontSize = 10.sp,
-                                    color = StarGold
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        SparkleIcon(modifier = Modifier.size(11.dp), color = StarGold)
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = if (streakDays > 0) "星光打卡已连续 $streakDays 天" else "今晚星河正好，翻开一页吧～",
-                            fontSize = 12.sp,
-                            color = Color.White.copy(alpha = 0.80f)
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.16f))
-                        .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                        .clickable(enabled = !scanning, onClick = onScan),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (scanning) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = Color.White
-                        )
-                    } else {
-                        Icon(
-                            Icons.Filled.FolderOpen,
-                            contentDescription = "扫描本地目录",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-                Spacer(Modifier.width(10.dp))
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(StarGradient)
-                        .clickable(onClick = onQuickImport),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Filled.Add,
-                        contentDescription = "快捷导入",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
+private fun CompactReadingCard(book: BookEntity, today: Int, streak: Int, goal: Int, open: () -> Unit) {
+    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(
+        Brush.horizontalGradient(listOf(Color(0xFF372869), Color(0xFF7450C0)))).clickable(onClick = open)) {
+        Starfield(Modifier.matchParentSize(), starCount = 20, seed = 11, density = .7f)
+        Row(Modifier.padding(horizontal=12.dp,vertical=7.dp), verticalAlignment = Alignment.CenterVertically) {
+            BookCover(book, compact = true, modifier = Modifier.width(45.dp).height(64.dp))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text("✦ 今日 $today / ${goal}分  ·  连续 ${streak}天", color = Color(0xFFFFE4AB), fontSize = 12.sp)
+                Text(book.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(book.progressLabel + if(book.isComic) " · ${(book.progressPercent*100).toInt()}%" else "", Modifier.weight(1f), color = Color.White.copy(alpha = .85f),
+                        fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("继续阅读 ›", Modifier.background(Color.White.copy(alpha = .17f), CircleShape)
+                        .padding(horizontal = 9.dp, vertical = 5.dp), color = Color.White, fontSize = 12.sp)
                 }
             }
         }
     }
 }
-
-@Composable
-private fun FilterBar(
-    filter: ShelfFilter,
-    sort: ShelfSort,
-    onFilter: (ShelfFilter) -> Unit,
-    onToggleSort: () -> Unit
-) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Row(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            ShelfFilter.entries.forEach { item ->
-                StarPill(
-                    selected = filter == item,
-                    label = item.label,
-                    onClick = { onFilter(item) }
-                )
-            }
-        }
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(50),
-            modifier = Modifier
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(50))
-                .clip(RoundedCornerShape(50))
-                .clickable(onClick = onToggleSort)
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    Icons.AutoMirrored.Filled.Sort,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = MaterialTheme.colorScheme.primary
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    sort.label,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SectionLabel(text: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            Modifier
-                .size(width = 3.5.dp, height = 14.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(StarGradient)
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = text,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onBackground
-        )
-    }
-}
-
-@Composable
-private fun ContinueReadingCard(book: BookEntity, onOpen: () -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(18.dp),
-        shadowElevation = 3.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onOpen)
-    ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            BookCover(
-                book = book,
-                compact = true,
-                modifier = Modifier
-                    .width(58.dp)
-                    .height(80.dp)
-            )
-            Spacer(Modifier.width(13.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = book.title,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "读到第 ${(book.lastReadChapterIndex + 1).coerceAtMost(book.chapterCount.coerceAtLeast(1))} 章",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(9.dp))
-                StarProgressBar(
-                    progress = book.progressPercent,
-                    modifier = Modifier.fillMaxWidth(),
-                    height = 4.dp
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = String.format(Locale.US, "%.1f%%", book.progressPercent * 100f),
-                    fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-            Spacer(Modifier.width(10.dp))
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(StarGradientHorizontal)
-                    .clickable(onClick = onOpen)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "继续阅读",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-        }
-    }
-}
-
-// ---------------- 书籍 ----------------
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -1196,12 +840,12 @@ private fun BookGridItem(
                 book = book,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(0.72f)
+                    .height(((LocalConfiguration.current.screenHeightDp - 432) / 2).coerceIn(86, 148).dp)
             )
         }
         Spacer(Modifier.height(7.dp))
         Text(
-            text = book.title,
+            text = displayBookText(book.title),
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -1215,7 +859,7 @@ private fun BookGridItem(
         )
         Spacer(Modifier.height(2.dp))
         Text(
-            text = book.progressLabel,
+            text = if (book.markedFinished) "已完结" else book.progressLabel,
             fontSize = 10.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
@@ -1264,16 +908,18 @@ private fun BookListRow(
                         Spacer(Modifier.width(4.dp))
                     }
                     Text(
-                        book.title,
+                        book.title, modifier = Modifier.weight(1f),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                if (book.newChapters > 0) Text("● ${book.newChapters} 章未读 · ${book.latestTitle}",
+                    color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    book.progressLabel,
+                    if (book.markedFinished) "已完结" else book.progressLabel,
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1312,9 +958,10 @@ private fun BookCover(
         }.getOrNull()
     }
     val hasVisualCover = coverBitmap != null || isRemoteCover
-    val isEpub = book.fileName.endsWith(".epub", ignoreCase = true)
+    val isEpub = book.isEpub || book.fileName.endsWith(".epub", ignoreCase = true)
     val formatTag = when {
-        book.isWebNovel -> "WEB"
+        book.isComic -> "漫画"
+        book.isWebNovel -> "网文"
         isEpub -> "EPUB"
         else -> "TXT"
     }
@@ -1365,7 +1012,8 @@ private fun BookCover(
                         .crossfade(true)
                         .build()
                 }
-                coil.compose.AsyncImage(
+                coil.compose.SubcomposeAsyncImage(
+                    loading = { PulseCover() },
                     model = req,
                     contentDescription = book.title,
                     contentScale = ContentScale.Crop,
@@ -1389,24 +1037,6 @@ private fun BookCover(
                         )
                     )
             )
-            if (!compact) {
-                Surface(
-                    color = Color.Black.copy(alpha = 0.48f),
-                    shape = RoundedCornerShape(4.dp),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(6.dp)
-                ) {
-                    Text(
-                        text = formatTag,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
-                        color = Color.White.copy(alpha = 0.92f),
-                        fontSize = 8.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.5.sp
-                    )
-                }
-            }
         } else {
             // 典藏书封艺术底纹 + 书脊折痕 + 内框装饰
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1565,7 +1195,7 @@ private fun BookCover(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = book.title,
+                        text = displayBookText(book.title),
                         color = palette.titleColor,
                         fontFamily = FontFamily.Serif,
                         fontSize = 9.5.sp,
@@ -1575,13 +1205,6 @@ private fun BookCover(
                         lineHeight = 12.5.sp
                     )
                     Spacer(Modifier.weight(1f))
-                    Text(
-                        text = formatTag,
-                        color = palette.subtitleColor.copy(alpha = 0.82f),
-                        fontSize = 7.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.5.sp
-                    )
                 }
             } else {
                 Column(
@@ -1607,7 +1230,7 @@ private fun BookCover(
                     }
                     Spacer(Modifier.height(9.dp))
                     Text(
-                        text = book.title,
+                        text = displayBookText(book.title),
                         color = palette.titleColor,
                         fontFamily = FontFamily.Serif,
                         fontSize = 13.5.sp,
@@ -1617,45 +1240,25 @@ private fun BookCover(
                         lineHeight = 18.5.sp,
                         letterSpacing = 0.3.sp
                     )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = if (book.author.isNotBlank()) book.author else "星阅典藏",
-                        color = palette.subtitleColor.copy(alpha = 0.88f),
-                        fontSize = 9.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        letterSpacing = 0.4.sp
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .border(
-                                    width = 0.7.dp,
-                                    color = palette.accent.copy(alpha = 0.45f),
-                                    shape = RoundedCornerShape(3.dp)
-                                )
-                                .background(
-                                    palette.accent.copy(alpha = if (palette.isLight) 0.10f else 0.14f),
-                                    RoundedCornerShape(3.dp)
-                                )
-                                .padding(horizontal = 5.dp, vertical = 1.5.dp)
-                        ) {
-                            Text(
-                                text = formatTag,
-                                color = if (palette.isLight) palette.titleColor.copy(alpha = 0.82f) else palette.accent,
-                                fontSize = 7.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.6.sp
-                            )
-                        }
+                    book.author.displayAuthor()?.let { author ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = displayBookText(author),
+                            color = palette.subtitleColor.copy(alpha = 0.88f),
+                            fontSize = 9.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            letterSpacing = 0.4.sp
+                        )
                     }
+                    Spacer(Modifier.weight(1f))
+
                 }
             }
+        }
+
+        if (!compact) {
+            BookFormatBadge(formatTag, Modifier.align(Alignment.BottomEnd).padding(6.dp))
         }
 
         // 统一柔和内高光描边，提升精装书边缘锐度
@@ -1679,6 +1282,8 @@ private fun BookCover(
 
 @Composable
 private fun EmptyShelf(
+    onMedium: (ShelfMedium) -> Unit,
+    onHistory: () -> Unit,
     onImport: () -> Unit,
     onWebImport: () -> Unit,
     onScan: () -> Unit,
@@ -1701,6 +1306,8 @@ private fun EmptyShelf(
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(18.dp))
+        MediumTabs(ShelfMedium.NOVELS, onMedium)
+        TextButton(onClick = onHistory) { Text("浏览记录 ›") }
         EmptyIllustration()
         Spacer(Modifier.height(20.dp))
         Text("书架还是空的", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
@@ -1756,7 +1363,7 @@ private fun EmptyShelf(
         QuickEntry(
             icon = Icons.Filled.FolderOpen,
             title = "扫描本地目录",
-            subtitle = "自动寻找 Download / QQ 接收的 TXT",
+            subtitle = "选择文件夹，批量导入小说和漫画",
             onClick = onScan
         )
         Spacer(Modifier.height(10.dp))
@@ -1926,7 +1533,15 @@ private fun ImportingBanner() {
 }
 
 @Composable
-private fun EmptyFilterHint(onReset: () -> Unit) {
+private fun MediumTabs(current: ShelfMedium, select: (ShelfMedium) -> Unit) {
+    com.starreader.app.ui.components.StarSegmentedPill(
+        ShelfMedium.entries.map { it.label }, current.ordinal,
+        { select(ShelfMedium.entries[it]) }, Modifier.fillMaxWidth()
+    )
+}
+
+@Composable
+private fun EmptyFilterHint(message: String, canReset: Boolean, onReset: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1934,17 +1549,19 @@ private fun EmptyFilterHint(onReset: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
-            "这个分类下还没有书",
+            message,
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        TextButton(onClick = onReset) { Text("看全部") }
+        if (canReset) TextButton(onClick = onReset) { Text("看全部") }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MoreMenu(
+    animeOnly: Boolean,
+    onFolder: () -> Unit,
     onDismiss: () -> Unit,
     onImport: () -> Unit,
     onScan: () -> Unit,
@@ -1965,11 +1582,12 @@ private fun MoreMenu(
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.padding(vertical = 10.dp)
             )
-            ActionRow(Icons.Filled.Add, "导入 TXT / EPUB", onImport)
+            ActionRow(Icons.Filled.Add, "导入 TXT / EPUB / CBZ / ZIP / PDF", onImport)
+            ActionRow(Icons.Filled.Image, "导入漫画图片文件夹", onFolder)
             ActionRow(Icons.Filled.FolderOpen, "扫描本地目录", onScan)
             ActionRow(Icons.Filled.Language, "粘贴网页链接读小说", onWebImport)
-            ActionRow(Icons.Filled.Checklist, "批量管理书架", onBatchManage)
-            ActionRow(Icons.AutoMirrored.Filled.Sort, "切换排序方式", onToggleSort)
+            if (!animeOnly) ActionRow(Icons.Filled.Checklist, "批量管理书架", onBatchManage)
+            if (!animeOnly) ActionRow(Icons.AutoMirrored.Filled.Sort, "切换排序方式", onToggleSort)
             ActionRow(Icons.AutoMirrored.Filled.Rule, "分章规则", onOpenRules)
             Spacer(Modifier.height(20.dp))
         }
@@ -1980,12 +1598,12 @@ private fun MoreMenu(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ScanResultSheet(
-    files: List<File>,
+    files: List<ScannedBook>,
     onDismiss: () -> Unit,
-    onImportSelected: (List<File>) -> Unit
+    onImportSelected: (List<ScannedBook>) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedPaths by remember(files) { mutableStateOf(files.map { it.absolutePath }.toSet()) }
+    var selectedPaths by remember(files) { mutableStateOf(files.map { it.uri }.toSet()) }
     val allSelected = files.isNotEmpty() && selectedPaths.size == files.size
 
     ModalBottomSheet(
@@ -2008,29 +1626,29 @@ private fun ScanResultSheet(
                 TextButton(
                     onClick = {
                         selectedPaths = if (allSelected) emptySet()
-                        else files.map { it.absolutePath }.toSet()
+                        else files.map { it.uri }.toSet()
                     }
                 ) {
                     Text(if (allSelected) "取消全选" else "全选")
                 }
             }
             Text(
-                "扫描范围：Download、Documents、QQ / 微信接收目录（已跳过 Android/data）",
+                "仅扫描已选择的目录和子目录，可勾选需要导入的文件",
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(10.dp))
             LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                items(count = files.size, key = { files[it].absolutePath }) { index ->
+                items(count = files.size, key = { files[it].uri }) { index ->
                     val file = files[index]
-                    val checked = file.absolutePath in selectedPaths
+                    val checked = file.uri in selectedPaths
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
                             .clickable {
-                                selectedPaths = if (checked) selectedPaths - file.absolutePath
-                                else selectedPaths + file.absolutePath
+                                selectedPaths = if (checked) selectedPaths - file.uri
+                                else selectedPaths + file.uri
                             }
                             .padding(vertical = 9.dp, horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -2052,7 +1670,7 @@ private fun ScanResultSheet(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                file.parent ?: "",
+                                file.parent.ifBlank { "所选目录" },
                                 fontSize = 10.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -2061,7 +1679,7 @@ private fun ScanResultSheet(
                         }
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            formatSize(file.length()),
+                            if (file.size < 0) "大小未知" else formatSize(file.size),
                             fontSize = 10.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2082,7 +1700,7 @@ private fun ScanResultSheet(
                 Surface(
                     onClick = {
                         if (canImport) {
-                            onImportSelected(files.filter { it.absolutePath in selectedPaths })
+                            onImportSelected(files.filter { it.uri in selectedPaths })
                         }
                     },
                     enabled = canImport,
@@ -2117,6 +1735,7 @@ private fun ScanResultSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BookActionSheet(
+    groups: List<String>,
     book: BookEntity,
     onDismiss: () -> Unit,
     onOpen: () -> Unit,
@@ -2131,7 +1750,10 @@ private fun BookActionSheet(
     var renaming by remember { mutableStateOf(false) }
     var newTitle by remember { mutableStateOf(book.title) }
     var editingGroup by remember { mutableStateOf(false) }
-    var newGroup by remember { mutableStateOf(book.groupName) }
+    if (editingGroup) {
+        GroupPickerDialog(groups, book.groupName, { editingGroup = false }, onSetGroup)
+        return
+    }
     var confirmDelete by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
@@ -2141,7 +1763,7 @@ private fun BookActionSheet(
     ) {
         Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
             Text(
-                text = book.title,
+                text = displayBookText(book.title),
                 style = MaterialTheme.typography.titleLarge,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -2170,23 +1792,6 @@ private fun BookActionSheet(
                 ) {
                     TextButton(onClick = { renaming = false }) { Text("取消") }
                     TextButton(onClick = { onRename(newTitle) }) { Text("保存") }
-                }
-            } else if (editingGroup) {
-                TextField(
-                    value = newGroup,
-                    onValueChange = { newGroup = it },
-                    placeholder = { Text("输入分组名称（留空则清除分组）") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 12.dp)
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    TextButton(onClick = { editingGroup = false }) { Text("取消") }
-                    TextButton(onClick = { onSetGroup(newGroup) }) { Text("保存") }
                 }
             } else {
                 ActionRow(Icons.AutoMirrored.Filled.MenuBook, "继续阅读", onOpen)
@@ -2261,7 +1866,6 @@ private fun CoverCandidateDialog(
     onDismiss: () -> Unit,
     onSelect: (CoverCandidate) -> Unit
 ) {
-    val ctx = LocalContext.current
     AlertDialog(
         onDismissRequest = { if (!state.saving) onDismiss() },
         title = {
@@ -2323,19 +1927,8 @@ private fun CoverCandidateDialog(
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .background(MaterialTheme.colorScheme.surfaceVariant)
                                         ) {
-                                            val req = remember(item.coverUrl, item.sourceUrl) {
-                                                coil.request.ImageRequest.Builder(ctx)
-                                                    .data(item.coverUrl)
-                                                    .addHeader(
-                                                        "User-Agent",
-                                                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-                                                    )
-                                                    .addHeader("Referer", item.sourceUrl)
-                                                    .crossfade(true)
-                                                    .build()
-                                            }
                                             coil.compose.AsyncImage(
-                                                model = req,
+                                                model = item.preview.thumbnail,
                                                 contentDescription = item.bookTitle,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier.fillMaxSize()
@@ -2371,4 +1964,36 @@ private fun formatSize(bytes: Long): String = when {
     bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / 1024f / 1024f)
     bytes >= 1024L -> String.format(Locale.US, "%.0f KB", bytes / 1024f)
     else -> "$bytes B"
+}
+
+@Composable
+private fun displayBookText(raw: String): String {
+    val app = LocalContext.current.applicationContext as StarReaderApp
+    val settings by app.container.preferences.settings.collectAsStateWithLifecycle(initialValue = com.starreader.app.data.prefs.ReaderSettings())
+    val shown = androidx.compose.runtime.remember(raw, settings.chineseConvertMode, settings.convertTaiwanPhrases) { androidx.compose.runtime.mutableStateOf(raw) }
+    androidx.compose.runtime.LaunchedEffect(raw, settings.chineseConvertMode, settings.convertTaiwanPhrases) {
+        if (settings.chineseConvertMode == com.starreader.app.data.prefs.ChineseConvertMode.T2S) {
+            com.starreader.app.data.prefs.ChineseTextConverter.warmUp(settings.chineseConvertMode, settings.convertTaiwanPhrases)
+            shown.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                com.starreader.app.data.prefs.ChineseTextConverter.convert(raw, settings.chineseConvertMode, settings.convertTaiwanPhrases)
+            }
+        } else shown.value = raw
+    }
+    return shown.value
+}
+
+@Composable
+internal fun BookFormatBadge(format: String, modifier: Modifier) {
+    val dot = when (format) {
+        "EPUB" -> Color(0xFFA78BFA)
+        "WEB" -> Color(0xFFF472B6)
+        else -> Color(0xFF5EEAD4)
+    }
+    Surface(modifier = modifier, shape = RoundedCornerShape(6.dp), color = Color(0xCC1E1638)) {
+        Row(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(4.dp).clip(CircleShape).background(dot))
+            Spacer(Modifier.width(4.dp))
+            Text(format, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
 }

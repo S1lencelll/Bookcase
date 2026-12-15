@@ -42,12 +42,12 @@ object AiWebSearch {
     private const val UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
-    suspend fun searchForPrompt(userMessage: String): WebSearchBundle? = withContext(Dispatchers.IO) {
+    suspend fun searchForPrompt(userMessage: String, allowDirectUrl: Boolean = true): WebSearchBundle? = withContext(Dispatchers.IO) {
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
         // 1. 优先识别消息里的直链网页并抓取正文
         val urlMatch = URL_REGEX.find(userMessage)?.value?.trimEnd('.', ',', ')', ']', '，', '。', '！', '？')
-        if (!urlMatch.isNullOrBlank()) {
+        if (allowDirectUrl && !urlMatch.isNullOrBlank()) {
             val pageText = fetchUrlSummary(urlMatch)
             if (!pageText.isNullOrBlank()) {
                 val prompt = buildString {

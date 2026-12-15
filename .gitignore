@@ -5,17 +5,54 @@ app/build/
 captures/
 .cxx/
 local.properties
+*.local.properties
+.env
+.env.*
 
 # ---------- 签名与密钥（绝对不要提交） ----------
 keystore.properties
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.kdbx
+google-services.json
 StarReader.jks
 
 # ---------- 发版产物（由 tools/release.ps1 生成） ----------
 releases/
 tools/release-config.json
 tools/.release-log.txt
+tools/release-notes.txt
+tools/release-config*.json*
+*.apk
+*.aab
+
+# 本地运维、需求草稿和个人开发环境
+/AGENTS.md
+/docs/CIRCLE_REVIEW.md
+/docs/GEMINI_UI_TASKS.md
+/docs/HANDOVER.md
+/pb_schema*.json
+**/pb_data/
+**/pb_hooks/
+**/pb_migrations/
+/tools/*.js
+/tools/*.json
+/tools/*.sh
+/tools/*circle*.py
+/tools/art/
+/tools/make_icons.*
+*.db
+*.sqlite*
+*.bak
+*.har
+*.log.*
+*.dmp
+*.zip
+**/__pycache__/
 
 # ---------- IDE / 系统 ----------
 .idea/

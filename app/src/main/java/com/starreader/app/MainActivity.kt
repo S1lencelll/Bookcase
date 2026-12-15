@@ -6,6 +6,9 @@ import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.starreader.app.ui.StarReaderNavHost
@@ -16,13 +19,19 @@ import com.starreader.app.util.VolumeKeyBus
 
 class MainActivity : ComponentActivity() {
 
+    private val incoming by viewModels<IncomingBookBus> {
+        viewModelFactory {
+            initializer { IncomingBookBus((application as StarReaderApp).container.repository) }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        handleIncomingIntent(intent)
+        if (savedInstanceState == null) handleIncomingIntent(intent)
         setContent {
             StarReaderTheme {
-                StarReaderNavHost()
+                StarReaderNavHost(incoming)
             }
         }
     }
@@ -34,7 +43,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent == null) return
+        if (intent == null || intent.action !in setOf(Intent.ACTION_VIEW, Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) return
         val uris = LinkedHashSet<Uri>()
         when (intent.action) {
             Intent.ACTION_VIEW -> {
@@ -71,9 +80,12 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        if (uris.isNotEmpty()) {
-            IncomingBookBus.enqueue(uris.toList())
+        val files = uris.filter { it.scheme == "content" || it.scheme == "file" }
+        if (files.isEmpty()) {
+            android.widget.Toast.makeText(this, "请分享 TXT、EPUB、CBZ、ZIP 或 PDF 文件附件", android.widget.Toast.LENGTH_SHORT).show()
+            return
         }
+        incoming.enqueue(files)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {

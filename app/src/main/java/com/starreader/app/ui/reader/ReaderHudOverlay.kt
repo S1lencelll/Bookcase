@@ -785,6 +785,7 @@ fun DualColorTocSheet(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .padding(start = (chapter.tocLevel.coerceIn(0, 4) * 16).dp)
                                         .padding(vertical = 3.dp)
                                         .clip(pillShape)
                                         .background(currentBgLight)
@@ -844,6 +845,7 @@ fun DualColorTocSheet(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .padding(start = (chapter.tocLevel.coerceIn(0, 4) * 16).dp)
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable { onSelect(chapter.chapterIndex) }
                                         .padding(horizontal = 12.dp, vertical = 12.dp),

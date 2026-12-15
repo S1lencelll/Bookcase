@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Legacy third-party book sources, LAN libraries and user WebDAV may still require HTTP. -->
+    <base-config cleartextTrafficPermitted="true" />
+    <domain-config cleartextTrafficPermitted="false">
+        <!-- CIRCLE_HOST -->
+        <domain includeSubdomains="true">github.com</domain>
+        <domain includeSubdomains="true">githubusercontent.com</domain>
+        <domain includeSubdomains="true">agedm.io</domain>
+        <domain includeSubdomains="true">cycani.org</domain>
+        <domain includeSubdomains="false">opds.wol.moe</domain>
+    </domain-config>
+</network-security-config>

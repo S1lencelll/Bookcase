@@ -1,6 +1,8 @@
 package com.starreader.app.ui.downloads
 
 import android.widget.Toast
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,7 +18,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -104,6 +105,26 @@ fun DownloadCenterSheet(
             Spacer(Modifier.height(10.dp))
             HorizontalDivider()
 
+            val comics = com.starreader.app.ui.comic.ComicDownloads.tasks
+            if(comics.isNotEmpty()) {
+                androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().heightIn(max=210.dp)) {
+                    comics.toMap().forEach { (id,task) ->
+                        item(key=id) {
+                            Row(verticalAlignment=Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("漫画 · "+task.title,maxLines=1)
+                                    Text(task.status,fontSize=12.sp)
+                                    LinearProgressIndicator(progress={task.progress},modifier=Modifier.fillMaxWidth())
+                                }
+                                TextButton(onClick={ if(task.running) task.job?.cancel() else comics.remove(id) }) {
+                                    Text(if(task.running) "停止" else "关闭")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (progress.bookId == 0L && !progress.running && comics.isNotEmpty()) return@Column
             if (progress.bookId == 0L && !progress.running) {
                 Box(
                     modifier = Modifier

@@ -1,5 +1,12 @@
 package com.starreader.app.ui.stats
 
+import androidx.compose.foundation.layout.widthIn
+import com.starreader.app.ui.theme.StarTokens
+import com.starreader.app.ui.components.StarLightPage
+import com.starreader.app.ui.components.StarSectionCard
+import com.starreader.app.ui.components.StarSettingRow
+import com.starreader.app.ui.components.StarIndentedDivider
+
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
@@ -99,9 +106,14 @@ private enum class StatsSubPage { NOTES, SHELF_WALL, FOOTPRINTS, AI_REPORTS }
 
 @Composable
 fun StatsRoute(onOpenBookmark: (bookId: Long, chapterIndex: Int, charOffset: Int) -> Unit) {
+    StarLightPage { StatsPage(onOpenBookmark) }
+}
+
+@Composable
+private fun StatsPage(onOpenBookmark: (Long, Int, Int) -> Unit) {
     val context = LocalContext.current
     val application = context.applicationContext as com.starreader.app.StarReaderApp
-    val scope = rememberCoroutineScope()
+    var cardOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
 
     val viewModel: StatsViewModel = viewModel(
         factory = viewModelFactory {
@@ -109,7 +121,7 @@ fun StatsRoute(onOpenBookmark: (bookId: Long, chapterIndex: Int, charOffset: Int
         }
     )
     val state by viewModel.state.collectAsStateWithLifecycle()
-    var subPage by remember { mutableStateOf<StatsSubPage?>(null) }
+    var subPage by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<StatsSubPage?>(null) }
 
     // 每次回到阅历页自动刷新最新统计与徽章进度
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -127,11 +139,13 @@ fun StatsRoute(onOpenBookmark: (bookId: Long, chapterIndex: Int, charOffset: Int
         subPage = null
     }
 
+    if (cardOpen) ReadingCardDialog(state) { cardOpen = false }
+    val pages = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    pages.SaveableStateProvider(subPage?.name ?: "overview") {
     when (subPage) {
         StatsSubPage.NOTES -> NoteLibraryRoute(
             onBack = { subPage = null },
             onJumpToReader = { bookId, chapterIndex, charOffset ->
-                subPage = null
                 onOpenBookmark(bookId, chapterIndex, charOffset)
             }
         )
@@ -143,7 +157,6 @@ fun StatsRoute(onOpenBookmark: (bookId: Long, chapterIndex: Int, charOffset: Int
         StatsSubPage.FOOTPRINTS -> FootprintRoute(
             onBack = { subPage = null },
             onOpenBook = { bookId ->
-                subPage = null
                 onOpenBookmark(bookId, -1, -1)
             }
         )
@@ -156,41 +169,14 @@ fun StatsRoute(onOpenBookmark: (bookId: Long, chapterIndex: Int, charOffset: Int
             state = state,
             onRangeChange = viewModel::setRange,
             onSetDailyGoal = viewModel::setDailyGoal,
-            onGenerateCard = {
-                scope.launch {
-                    val saved = withContext(Dispatchers.IO) {
-                        val totalDur = StatsFormat.formatDuration(state.totalReadSeconds + state.totalListenSeconds)
-                        val quote = buildString {
-                            appendLine("累计阅读 $totalDur · 共读 ${StatsFormat.formatWords(state.totalWords)}")
-                            appendLine("连续打卡 ${state.streakDays} 天 · 完结 ${state.finishedCount} 本书")
-                            if (state.persona.isNotBlank()) append("阅读作息：${state.persona}")
-                        }
-                        val bmp = PosterRenderer.render(
-                            PosterSpec(
-                                quote = quote,
-                                bookTitle = "我的星阅手账",
-                                chapterTitle = "今日阅读 ${StatsFormat.formatDuration(state.todaySeconds)}",
-                                noteText = "已解锁 ${state.badges.count { it.tier > 0 }} / ${state.badges.size} 枚星光徽章",
-                                showNote = true,
-                                dateLabel = StatsFormat.formatDateKey(System.currentTimeMillis()),
-                                template = PosterTemplate.STAR_PURPLE
-                            )
-                        ) ?: return@withContext false
-                        saveBitmapToGallery(context, bmp, "StarReader_Card_${System.currentTimeMillis()}.png")
-                    }
-                    Toast.makeText(
-                        context,
-                        if (saved) "阅历名片已保存到相册 Pictures/StarReader" else "生成名片失败",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            },
+            onGenerateCard = { cardOpen = true },
             onOpenNotes = { subPage = StatsSubPage.NOTES },
             onOpenShelfWall = { subPage = StatsSubPage.SHELF_WALL },
             onOpenFootprints = { subPage = StatsSubPage.FOOTPRINTS },
             onOpenAiReports = { subPage = StatsSubPage.AI_REPORTS },
             onOpenBook = { bookId -> onOpenBookmark(bookId, -1, -1) }
         )
+    }
     }
 }
 
@@ -209,6 +195,7 @@ fun StatsContent(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .background(StarTokens.PageBg)
             .statusBarsPadding()
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -250,7 +237,7 @@ fun StatsContent(
         item { RangeSelector(current = state.range, onSelect = onRangeChange) }
 
         // ③ 16 周热力图
-        item { HeatmapCard(cells = state.heatmap) }
+        item { androidx.compose.runtime.key(state.range) { HeatmapCard(state.heatmap,state.range) } }
 
         // ④ 双轨环形图 + 24 小时曲线
         item {
@@ -266,7 +253,10 @@ fun StatsContent(
         item { TopBooksCard(rows = state.topBooks, onOpenBook = onOpenBook) }
 
         // ⑥ 10 枚徽章墙
-        item { BadgeWallCard(badges = state.badges) }
+        item {
+            BadgeWallCard(badges = state.badges)
+            com.starreader.app.ui.circle.ShowcaseActions(state)
+        }
 
         // ⑦ 内容沉淀入口
         item {
@@ -298,7 +288,7 @@ fun GoalHeaderCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(24.dp))
-            .background(StarGradient)
+            .background(StarTokens.AccentGradient)
     ) {
         Starfield(
             modifier = Modifier.matchParentSize(),
@@ -355,7 +345,7 @@ fun GoalHeaderCard(
                 // 左侧发光目标圆环
                 Box(
                     modifier = Modifier
-                        .size(124.dp)
+                        .size(100.dp)
                         .clip(CircleShape)
                         .clickable { showGoalDialog = true },
                     contentAlignment = Alignment.Center
@@ -408,49 +398,50 @@ fun GoalHeaderCard(
 
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = StatsFormat.formatDuration(state.todaySeconds),
-                            fontSize = 17.sp,
+                            text = if(state.todaySeconds>=3600) "%d时%02d分".format(state.todaySeconds/3600,state.todaySeconds/60%60)
+                                else StatsFormat.formatDuration(state.todaySeconds),
+                            fontSize = if(state.todaySeconds>=3600) 13.sp else 15.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
                             maxLines = 1
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "/ 目标 ${state.dailyGoalMinutes} 分钟",
+                            text = "目标 ${state.dailyGoalMinutes} 分",
                             fontSize = 10.sp,
                             color = Color.White.copy(alpha = 0.74f)
                         )
                     }
                 }
 
-                Spacer(Modifier.width(18.dp))
+                Spacer(Modifier.width(12.dp))
 
                 // 右侧 2×2 数据格
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         GoalStatCell(
                             value = "${state.streakDays} 天",
                             label = "连续打卡",
                             modifier = Modifier.weight(1f)
                         )
                         GoalStatCell(
-                            value = StatsFormat.formatDuration(state.totalReadSeconds + state.totalListenSeconds),
-                            label = "累计时长",
+                            value = StatsFormat.formatDuration(state.rangeTotalSeconds),
+                            label = state.range.label+"时长",
                             modifier = Modifier.weight(1f)
                         )
                     }
-                    Row(modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         GoalStatCell(
-                            value = StatsFormat.formatWords(state.totalWords),
-                            label = "阅读总字数",
+                            value = StatsFormat.formatWords(state.rangeWords),
+                            label = state.range.label+"字数",
                             modifier = Modifier.weight(1f)
                         )
                         GoalStatCell(
-                            value = "${state.finishedCount} 本",
-                            label = "完结本数",
+                            value = (if(state.range==StatsRange.ALL) state.finishedCount else state.rangeBooks).toString()+" 本",
+                            label = if(state.range==StatsRange.ALL) "完结本数" else state.range.label+"读过",
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -460,49 +451,7 @@ fun GoalHeaderCard(
     }
 
     if (showGoalDialog) {
-        val options = listOf(15, 30, 45, 60, 90)
-        AlertDialog(
-            onDismissRequest = { showGoalDialog = false },
-            title = { Text("设置每日阅读目标", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "选择每天想坚持阅读的时长：",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        options.forEach { mins ->
-                            val selected = mins == state.dailyGoalMinutes
-                            Surface(
-                                onClick = {
-                                    onSetDailyGoal(mins)
-                                    showGoalDialog = false
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (selected) StarViolet else MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(
-                                    text = "${mins}分",
-                                    fontSize = 12.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(vertical = 10.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showGoalDialog = false }) { Text("关闭") }
-            }
-        )
+        ReadingGoalDialog(state.dailyGoalMinutes, onSetDailyGoal) { showGoalDialog = false }
     }
 }
 
@@ -511,7 +460,7 @@ private fun GoalStatCell(value: String, label: String, modifier: Modifier = Modi
     Column(modifier = modifier) {
         Text(
             text = value,
-            fontSize = 15.sp,
+            fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
             color = Color.White,
             maxLines = 1,
@@ -521,7 +470,7 @@ private fun GoalStatCell(value: String, label: String, modifier: Modifier = Modi
         Text(
             text = label,
             fontSize = 11.sp,
-            color = Color.White.copy(alpha = 0.72f)
+            color = Color.White.copy(alpha = 0.75f)
         )
     }
 }
@@ -557,13 +506,18 @@ fun RangeSelector(current: StatsRange, onSelect: (StatsRange) -> Unit) {
 // ============================================================================
 
 @Composable
-fun HeatmapCard(cells: List<DayCell>) {
+fun HeatmapCard(cells: List<DayCell>, range:StatsRange) {
     var selectedCell by remember { mutableStateOf<DayCell?>(null) }
-    val columns = remember(cells) { cells.chunked(7) }
+    val columns = remember(cells) {
+        val pad=cells.firstOrNull()?.let {java.time.LocalDate.parse(it.dateKey).dayOfWeek.value-1} ?: 0
+        (List<DayCell?>(pad) {null}+cells).chunked(7)
+    }
     val rowState = rememberLazyListState()
 
+    var positioned by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(columns.size) {
-        if (columns.isNotEmpty()) {
+        if (!positioned && columns.isNotEmpty()) {
+            positioned=true
             rowState.scrollToItem(columns.lastIndex)
         }
     }
@@ -587,7 +541,8 @@ fun HeatmapCard(cells: List<DayCell>) {
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("近 16 周", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                val dates=if(cells.isEmpty()) "" else cells.first().dateKey.takeLast(5)+" 至 "+cells.last().dateKey.takeLast(5)
+                Text(range.label+"  "+dates, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.weight(1f))
                 val activeDays = cells.count { it.seconds > 0 }
                 Text(
@@ -598,7 +553,28 @@ fun HeatmapCard(cells: List<DayCell>) {
             }
             Spacer(Modifier.height(10.dp))
 
-            Row(verticalAlignment = Alignment.Top) {
+            if(range!=StatsRange.ALL) {
+                Row(Modifier.fillMaxWidth()) {
+                    "一二三四五六日".forEach { label ->
+                        Box(Modifier.weight(1f),contentAlignment=Alignment.Center) {
+                            Text(label.toString(),fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                columns.forEach { week ->
+                    Row(Modifier.fillMaxWidth().padding(top=5.dp)) {
+                        repeat(7) { i ->
+                            val cell=week.getOrNull(i)
+                            Box(Modifier.weight(1f),contentAlignment=Alignment.Center) {
+                                if(cell!=null) Box(Modifier.size(30.dp).clip(RoundedCornerShape(10.dp))
+                                    .background(colorForLevel(cell.level)).clickable {selectedCell=cell},contentAlignment=Alignment.Center) {
+                                    Text(cell.dateKey.takeLast(2),fontSize=12.sp,color=if(cell.level>=3) Color.White else MaterialTheme.colorScheme.onSurface)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else Row(verticalAlignment = Alignment.Top) {
                 // 左侧星期标签
                 Column(
                     modifier = Modifier.padding(end = 6.dp),
@@ -621,7 +597,7 @@ fun HeatmapCard(cells: List<DayCell>) {
                     }
                 }
 
-                // 16 列 × 7 行，支持横向滚动
+                // 按周排列，支持横向滚动
                 LazyRow(
                     state = rowState,
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -631,7 +607,7 @@ fun HeatmapCard(cells: List<DayCell>) {
                         val col = columns[colIdx]
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             col.forEach { cell ->
-                                Box(
+                                if(cell==null) Spacer(Modifier.size(14.dp)) else Box(
                                     modifier = Modifier
                                         .size(14.dp)
                                         .clip(RoundedCornerShape(3.dp))
@@ -992,7 +968,7 @@ fun HourCurveCard(hours: List<HourBucket>) {
 
 @Composable
 fun TopBooksCard(rows: List<TopBookRow>, onOpenBook: (Long) -> Unit = {}) {
-    val maxSec = rows.maxOfOrNull { it.readSeconds + it.listenSeconds }?.coerceAtLeast(1L) ?: 1L
+
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -1014,7 +990,7 @@ fun TopBooksCard(rows: List<TopBookRow>, onOpenBook: (Long) -> Unit = {}) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     rows.forEachIndexed { idx, row ->
                         val sec = row.readSeconds + row.listenSeconds
-                        val ratio = (sec.toFloat() / maxSec.toFloat()).coerceIn(0.06f, 1f)
+                        val ratio = row.progress.coerceIn(0f, 1f)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1023,13 +999,12 @@ fun TopBooksCard(rows: List<TopBookRow>, onOpenBook: (Long) -> Unit = {}) {
                                 .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "${idx + 1}",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (idx == 0) StarGold else StarViolet,
-                                modifier = Modifier.width(24.dp)
-                            )
+                            Box(Modifier.size(24.dp).clip(RoundedCornerShape(8.dp))
+                                .background(StarTokens.TintPurple.background), contentAlignment = Alignment.Center) {
+                                Text((idx + 1).toString(), fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold, color = StarTokens.PrimaryDeep)
+                            }
+                            Spacer(Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = row.title,
@@ -1056,17 +1031,19 @@ fun TopBooksCard(rows: List<TopBookRow>, onOpenBook: (Long) -> Unit = {}) {
                                 }
                                 Spacer(Modifier.height(3.dp))
                                 Text(
-                                    text = StatsFormat.formatDuration(sec),
+                                    text = StatsFormat.formatDuration(sec) +
+                                        (row.etaHours?.let { " · 约 ${it} 小时读完" } ?: ""),
                                     fontSize = 10.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                text = if (row.etaHours != null) "约 ${row.etaHours} 小时读完"
-                                else StatsFormat.percent(row.progress),
+                                text = StatsFormat.percent(row.progress),
+                                modifier = Modifier.padding(end = 8.dp).widthIn(min = 34.dp),
+                                textAlign = TextAlign.End,
                                 fontSize = 10.sp,
-                                color = StarViolet,
+                                color = StarTokens.PrimaryDeep,
                                 fontWeight = FontWeight.Medium
                             )
                         }
@@ -1083,179 +1060,7 @@ fun TopBooksCard(rows: List<TopBookRow>, onOpenBook: (Long) -> Unit = {}) {
 
 @Composable
 fun BadgeWallCard(badges: List<BadgeProgress>) {
-    var selectedBadge by remember { mutableStateOf<BadgeProgress?>(null) }
-    val unlocked = badges.count { it.tier > 0 }
-
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("星光徽章 ${badges.size} 枚", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.weight(1f))
-                Text(
-                    "已解锁 $unlocked / ${badges.size}",
-                    fontSize = 11.sp,
-                    color = StarViolet
-                )
-            }
-            Spacer(Modifier.height(14.dp))
-
-            val rows = remember(badges) { badges.chunked(5) }
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                rows.forEach { rowBadges ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        rowBadges.forEach { badge ->
-                            BadgeItemCell(
-                                badge = badge,
-                                onClick = { selectedBadge = badge },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        repeat((5 - rowBadges.size).coerceAtLeast(0)) {
-                            Spacer(Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    selectedBadge?.let { b ->
-        val progress = if (b.nextTarget > 0L) (b.value.toFloat() / b.nextTarget.toFloat()).coerceIn(0f, 1f) else 1f
-        AlertDialog(
-            onDismissRequest = { selectedBadge = null },
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(b.def.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.width(8.dp))
-                    Surface(
-                        color = if (b.tier > 0) StarViolet.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(50)
-                    ) {
-                        Text(
-                            b.tierName,
-                            fontSize = 10.sp,
-                            color = if (b.tier > 0) StarViolet else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(b.def.description, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp)),
-                        color = if (b.tier >= 3) StarGold else StarViolet
-                    )
-                    Text(
-                        text = if (b.tier >= 4) {
-                            "当前 ${b.value} ${b.def.unit} · 已达最高阶「星耀」"
-                        } else {
-                            "当前进度：${b.value} / ${b.nextTarget} ${b.def.unit}"
-                        },
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { selectedBadge = null }) { Text("知道了") }
-            }
-        )
-    }
-}
-
-@Composable
-private fun BadgeItemCell(
-    badge: BadgeProgress,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val unlocked = badge.tier > 0
-    val badgeBrush = when (badge.tier) {
-        1 -> Brush.linearGradient(listOf(Color(0xFFB87333), Color(0xFF8C5320)))
-        2 -> Brush.linearGradient(listOf(Color(0xFF9EA7B8), Color(0xFF646E82)))
-        3 -> Brush.linearGradient(listOf(StarGold, Color(0xFFD49B38)))
-        4 -> Brush.linearGradient(listOf(StarViolet, StarPink, StarGold))
-        else -> null
-    }
-    val icon = when (badge.tier) {
-        4 -> Icons.Filled.WorkspacePremium
-        3 -> Icons.Filled.EmojiEvents
-        2 -> Icons.Filled.MilitaryTech
-        else -> Icons.Filled.Star
-    }
-
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box(
-            modifier = Modifier.size(52.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            if (unlocked) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawCircle(
-                        color = (if (badge.tier >= 3) StarGold else StarViolet).copy(alpha = 0.32f),
-                        radius = size.minDimension / 2f,
-                        style = Stroke(width = 1.5.dp.toPx())
-                    )
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .then(
-                        if (badgeBrush != null) Modifier.background(badgeBrush)
-                        else Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = badge.def.name,
-                    tint = if (unlocked) Color.White else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-        }
-        Spacer(Modifier.height(5.dp))
-        Text(
-            text = badge.def.name,
-            fontSize = 10.sp,
-            fontWeight = if (unlocked) FontWeight.SemiBold else FontWeight.Normal,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            lineHeight = 13.sp
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = if (unlocked) badge.tierName else "${badge.value}/${badge.nextTarget}",
-            fontSize = 9.sp,
-            color = if (unlocked) StarViolet else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1
-        )
-    }
+    StarBadgeWallCard(badges = badges)
 }
 
 // ============================================================================
@@ -1269,87 +1074,18 @@ fun ContentEntriesCard(
     onOpenFootprints: () -> Unit,
     onOpenAiReports: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(vertical = 6.dp)) {
-            EntryRow(
-                icon = Icons.Filled.FormatQuote,
-                title = "金句笔记",
-                subtitle = "查看划线摘抄与读书批注，支持导出 Markdown",
-                onClick = onOpenNotes
-            )
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 16.dp),
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
-            )
-            EntryRow(
-                icon = Icons.Filled.EmojiEvents,
-                title = "完结书墙",
-                subtitle = "年度已读完作品、五星封神与书封拼图",
-                onClick = onOpenShelfWall
-            )
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 16.dp),
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
-            )
-            EntryRow(
-                icon = Icons.Filled.Timeline,
-                title = "阅读足迹",
-                subtitle = "按天回顾你的阅读时间轴",
-                onClick = onOpenFootprints
-            )
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 16.dp),
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
-            )
-            EntryRow(
-                icon = Icons.Filled.AutoAwesome,
-                title = "AI 阅读报告",
-                subtitle = "流式生成专属周报 / 月报与阅读基因",
-                onClick = onOpenAiReports
-            )
-        }
-    }
-}
-
-@Composable
-private fun EntryRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(StarViolet.copy(alpha = 0.12f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(icon, contentDescription = null, tint = StarViolet, modifier = Modifier.size(18.dp))
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(2.dp))
-            Text(subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Icon(
-            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp)
-        )
+    StarSectionCard {
+        StarSettingRow(Icons.Filled.FormatQuote, "金句笔记", onOpenNotes,
+            subtitle = "查看划线摘抄与读书批注，支持导出 Markdown", tint = StarTokens.TintPink)
+        StarIndentedDivider()
+        StarSettingRow(Icons.Filled.EmojiEvents, "完结书墙", onOpenShelfWall,
+            subtitle = "年度已读完作品、五星封神与书封拼图", tint = StarTokens.TintAmber)
+        StarIndentedDivider()
+        StarSettingRow(Icons.Filled.Timeline, "阅读足迹", onOpenFootprints,
+            subtitle = "按天回顾你的阅读时间轴", tint = StarTokens.TintMint)
+        StarIndentedDivider()
+        StarSettingRow(Icons.Filled.AutoAwesome, "AI 阅读报告", onOpenAiReports,
+            subtitle = "流式生成专属周报与月报", tint = StarTokens.TintPurple)
     }
 }
 

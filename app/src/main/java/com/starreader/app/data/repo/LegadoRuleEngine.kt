@@ -143,6 +143,11 @@ object LegadoRuleEngine {
         if (rule.isNullOrBlank()) return ""
         val clean = stripJsBlocks(rule).trim()
         if (clean.isEmpty()) return ""
+        if (clean.contains("{{") && clean.contains("}}")) {
+            return Regex("""\{\{([^}]+)\}\}""").replace(clean) { m ->
+                evaluateJsonString(m.groupValues[1].trim(), node, baseUrl)
+            }
+        }
 
         val orParts = splitTopLevel(clean, "||")
         if (orParts.size > 1) {
@@ -244,8 +249,8 @@ object LegadoRuleEngine {
             return applyRegex(evaluateJsonString(trimmed, JSONTokener(text).nextValue() ?: return "", baseUrl), regexPart)
         }
 
-        // 纯属性：@text / @href / @src / @attr:xxx / @data-original
-        if (trimmed.startsWith("@") && !trimmed.startsWith("@css:")) {
+        // 纯属性：@text / @href / @src / @attr:xxx / @data-original，以及社区书源常见的裸属性写法 text / href / src
+        if ((trimmed.startsWith("@") && !trimmed.startsWith("@css:")) || isAttributeToken(trimmed)) {
             val attrName = trimmed.removePrefix("@").trim()
             val value = extractAttribute(root, attrName, baseUrl)
             return applyRegex(value, regexPart)

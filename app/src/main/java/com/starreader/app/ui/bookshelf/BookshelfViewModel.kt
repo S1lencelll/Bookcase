@@ -13,6 +13,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -24,13 +26,23 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import java.io.File
+import com.starreader.app.data.repo.ScannedBook
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
 /** 分类筛选 */
+enum class ShelfMedium(val label: String) {
+    NOVELS("小说"), COMICS("漫画"), ANIME("动漫");
+
+    fun accepts(book: BookEntity) = when (this) {
+        NOVELS -> !book.isComic
+        COMICS -> book.isComic
+        ANIME -> false
+    }
+}
+
 enum class ShelfFilter(val label: String) {
     ALL("全部"),
     READING("在读"),
@@ -50,9 +62,11 @@ data class BookshelfUiState(
     val importing: Boolean = false,
     val message: String? = null,
     val actionTarget: BookEntity? = null,
+    val medium: ShelfMedium = ShelfMedium.NOVELS,
     val filter: ShelfFilter = ShelfFilter.ALL,
     val sort: ShelfSort = ShelfSort.RECENT,
     val selectedGroup: String = "",
+    val refreshing: Boolean = false,
     val batchMode: Boolean = false,
     val selectedIds: Set<Long> = emptySet()
 )
@@ -62,7 +76,8 @@ data class CoverCandidate(
     val sourceName: String,
     val sourceUrl: String,
     val coverUrl: String,
-    val bookTitle: String
+    val bookTitle: String,
+    val preview: com.starreader.app.data.repo.CoverPreview
 )
 
 data class CoverSearchState(
@@ -74,10 +89,13 @@ data class CoverSearchState(
 
 class BookshelfViewModel(
     private val repository: LibraryRepository,
-    private val legadoService: LegadoService? = null
+    private val legadoService: LegadoService? = null,
+    private val preferences: android.content.SharedPreferences? = null
 ) : ViewModel() {
 
-    private val uiStateInternal = MutableStateFlow(BookshelfUiState())
+    private val uiStateInternal = MutableStateFlow(BookshelfUiState(
+        medium = ShelfMedium.entries.find { it.name == preferences?.getString("medium", null) } ?: ShelfMedium.NOVELS
+    ))
     val uiState: StateFlow<BookshelfUiState> = uiStateInternal.asStateFlow()
 
     private val allBooks: StateFlow<List<BookEntity>> = repository.books
@@ -99,22 +117,21 @@ class BookshelfViewModel(
                 }
             }
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val books: StateFlow<List<BookEntity>> = allBooks
 
-    val groups: StateFlow<List<String>> = allBooks
-        .map { list -> list.map { it.groupName.trim() }.filter { it.isNotEmpty() }.distinct().sorted() }
+    val groups: StateFlow<List<String>> = combine(allBooks, repository.shelfDao.groups()) { list, saved ->
+        (saved + list.map { it.groupName }).filter { it.isNotBlank() }.distinct().sorted()
+    }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val visibleBooks: StateFlow<List<BookEntity>> =
-        combine(allBooks, uiState) { books, state -> applyFilters(books, state) }
+        combine(allBooks, uiState.distinctUntilChanged { old,new ->
+            old.medium == new.medium && old.query==new.query && old.selectedGroup==new.selectedGroup && old.sort==new.sort && old.filter==new.filter
+        }) { books, state -> applyFilters(books, state) }.flowOn(Dispatchers.Default)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
-    /** 最近在读的一本（用于「继续阅读」卡片） */
-    val continueBook: StateFlow<BookEntity?> = combine(allBooks, visibleBooks) { all, visible ->
-        visible.firstOrNull { it.progressPercent < 0.999f } ?: all.firstOrNull()
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     private val stats: StateFlow<List<ReadingStatEntity>> = repository.observeStats()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -129,7 +146,7 @@ class BookshelfViewModel(
 
     private fun applyFilters(books: List<BookEntity>, state: BookshelfUiState): List<BookEntity> {
         val query = state.query.trim()
-        var list = books
+        var list = books.filter(state.medium::accepts)
         if (query.isNotEmpty()) {
             list = list.filter {
                 it.title.contains(query, ignoreCase = true) ||
@@ -141,8 +158,8 @@ class BookshelfViewModel(
         }
         list = when (state.filter) {
             ShelfFilter.ALL -> list
-            ShelfFilter.READING -> list.filter { it.progressPercent < 0.999f }
-            ShelfFilter.FINISHED -> list.filter { it.progressPercent >= 0.999f }
+            ShelfFilter.READING -> list.filterNot { it.finished }
+            ShelfFilter.FINISHED -> list.filter { it.finished }
         }
         list = when (state.sort) {
             ShelfSort.RECENT -> list.sortedWith(
@@ -174,12 +191,21 @@ class BookshelfViewModel(
         uiStateInternal.value = uiStateInternal.value.copy(isGridView = !uiStateInternal.value.isGridView)
     }
 
+    fun setMedium(medium: ShelfMedium) {
+        if (medium == uiStateInternal.value.medium) return
+        uiStateInternal.value = uiStateInternal.value.copy(
+            medium = medium, selectedGroup = "", filter = ShelfFilter.ALL, actionTarget = null,
+            selectedIds = emptySet(), batchMode = false
+        )
+        preferences?.edit()?.putString("medium", medium.name)?.apply()
+    }
+
     fun setFilter(filter: ShelfFilter) {
-        uiStateInternal.value = uiStateInternal.value.copy(filter = filter)
+        uiStateInternal.value = uiStateInternal.value.copy(filter = filter, selectedGroup = "")
     }
 
     fun setSelectedGroup(group: String) {
-        uiStateInternal.value = uiStateInternal.value.copy(selectedGroup = group)
+        uiStateInternal.value = uiStateInternal.value.copy(selectedGroup = group, filter = ShelfFilter.ALL)
     }
 
     fun toggleBatchMode(enabled: Boolean) {
@@ -197,7 +223,7 @@ class BookshelfViewModel(
     }
 
     fun toggleSelectAllVisible() {
-        val visibleIds = visibleBooks.value.map { it.id }.toSet()
+        val visibleIds = visibleBooks.value.filter(uiStateInternal.value.medium::accepts).map { it.id }.toSet()
         val current = uiStateInternal.value.selectedIds
         val allSelected = visibleIds.isNotEmpty() && visibleIds.all { it in current }
         uiStateInternal.value = uiStateInternal.value.copy(
@@ -241,6 +267,62 @@ class BookshelfViewModel(
         }
     }
 
+    fun editGroup(old: String, new: String) {
+        val name = new.trim().take(24)
+        if (old == name) return
+        viewModelScope.launch {
+            runCatching { repository.changeGroup(old, name) }
+                .onSuccess { setSelectedGroup(name) }
+                .onFailure { uiStateInternal.value = uiState.value.copy(message = it.message ?: "分组修改失败") }
+        }
+    }
+
+    fun updateFlags(pin: Boolean? = null, finish: Boolean? = null) {
+        val ids = uiState.value.selectedIds.toList()
+        viewModelScope.launch {
+            repository.batchFlags(ids, finish, pin)
+            toggleBatchMode(false)
+        }
+    }
+
+    fun checkUpdates() {
+        if (uiState.value.refreshing) return
+        val targets = books.value.filter { it.isWebNovel && !it.markedFinished && !it.tocUrl.isNullOrBlank() }
+        val missing = books.value.filter { it.originSourceUrl == com.starreader.app.data.repo.JmComic.SITE &&
+            it.isComic && it.displayCoverPath.isNullOrBlank() }
+        if (targets.isEmpty() && missing.isEmpty()) return
+        uiStateInternal.value = uiState.value.copy(refreshing = true)
+        viewModelScope.launch {
+            try {
+                val gate = Semaphore(3)
+                val covers = missing.map { book -> async(Dispatchers.IO) {
+                    gate.withPermit { kotlinx.coroutines.withTimeoutOrNull(20000) { repository.repairJmCover(book) } == true }
+                } }
+                val counts = kotlinx.coroutines.supervisorScope {
+                    targets.map { book ->
+                        async(Dispatchers.IO) {
+                            gate.withPermit {
+                                try {
+                                    kotlinx.coroutines.withTimeoutOrNull(20000) { repository.refreshWebToc(book.id) }
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (_: Exception) { null }
+                            }
+                        }
+                    }.awaitAll()
+                }
+                val failed = counts.count { it == null }
+                val repaired = covers.awaitAll().count { it }
+                val label = listOfNotNull(
+                    if (targets.isNotEmpty()) "检查 ${targets.size} 本 · 新增 ${counts.filterNotNull().sum()} 章" else null,
+                    if (failed > 0) "$failed 本失败" else null,
+                    if (missing.isNotEmpty()) "补全封面 $repaired/${missing.size}" else null
+                ).joinToString(" · ")
+                uiStateInternal.value = uiState.value.copy(message = label)
+            } finally { uiStateInternal.value = uiState.value.copy(refreshing = false) }
+        }
+    }
+
     fun toggleSort() {
         val next = if (uiStateInternal.value.sort == ShelfSort.RECENT) ShelfSort.TITLE else ShelfSort.RECENT
         uiStateInternal.value = uiStateInternal.value.copy(sort = next)
@@ -274,7 +356,7 @@ class BookshelfViewModel(
             val message = when {
                 success > 0 && failed == 0 -> "已导入 $success 本书"
                 success > 0 -> "导入 $success 本，失败 $failed 本（${firstError ?: "原因未知"}）"
-                else -> firstError ?: "导入失败，请确认文件是 TXT 文本"
+                else -> firstError ?: "导入失败，请检查文件格式和读取权限"
             }
             uiStateInternal.value = uiStateInternal.value.copy(importing = false, message = message)
         }
@@ -312,7 +394,10 @@ class BookshelfViewModel(
     private val _coverSearch = MutableStateFlow(CoverSearchState())
     val coverSearch: StateFlow<CoverSearchState> = _coverSearch.asStateFlow()
 
+    private var coverSearchJob: kotlinx.coroutines.Job? = null
+
     fun dismissCoverSearch() {
+        coverSearchJob?.cancel()
         _coverSearch.value = CoverSearchState()
     }
 
@@ -328,63 +413,47 @@ class BookshelfViewModel(
         uiStateInternal.value = uiStateInternal.value.copy(actionTarget = null)
         _coverSearch.value = CoverSearchState(book = book, loading = true)
 
-        viewModelScope.launch {
-            // 1) 若来自在线书源，优先重拉详情页（含 og:image / 通用封面容器兜底）并直接落盘
-            val originUrl = book.originSourceUrl
-            val detailUrl = book.bookInfoUrl?.takeIf { it.isNotBlank() } ?: book.tocUrl
-            if (!originUrl.isNullOrBlank() && !detailUrl.isNullOrBlank()) {
-                val directOk = withContext(Dispatchers.IO) {
-                    val source = repository.getLegadoSource(originUrl) ?: return@withContext false
-                    val info = runCatching { legado.loadBookInfo(source, detailUrl) }.getOrNull()
-                    val coverUrl = info?.coverUrl?.takeIf { LegadoRuleEngine.isValidCoverUrl(it) }
-                        ?: return@withContext false
-                    repository.updateBookCoverFromUrl(book.id, coverUrl, source.bookSourceUrl, source)
-                }
-                if (directOk) {
-                    _coverSearch.value = CoverSearchState()
-                    uiStateInternal.value = uiStateInternal.value.copy(
-                        message = "已自动补拉并缓存《${book.title}》封面"
-                    )
-                    return@launch
-                }
-            }
-
-            // 2) 详情页无封面或为本地书：用清洗后的书名并发聚合搜索启用书源，列出候选封面供点选
+        coverSearchJob?.cancel()
+        coverSearchJob = viewModelScope.launch {
             val query = BookTitleNormalizer.normalize(book.title).title.ifBlank { book.title }
             val candidates = withContext(Dispatchers.IO) {
                 val enabled = repository.getEnabledLegadoSources()
-                if (enabled.isEmpty()) return@withContext emptyList()
+                val origin = book.originSourceUrl?.let { repository.getLegadoSource(it) }
+                val sources = (listOfNotNull(origin) + enabled).distinctBy { it.bookSourceUrl }
                 val semaphore = Semaphore(4)
-                val allBooks = coroutineScope {
-                    enabled.map { src ->
-                        async {
-                            semaphore.withPermit {
-                                runCatching { legado.search(src, query) }.getOrDefault(emptyList())
+                coroutineScope {
+                    sources.map { source -> async {
+                        semaphore.withPermit {
+                            val results = ArrayList<CoverCandidate>()
+                            val seen = HashSet<String>()
+                            suspend fun offer(title: String, urls: List<String>): Boolean {
+                                for (url in urls.distinct()) {
+                                    if (!LegadoRuleEngine.isValidCoverUrl(url)) continue
+                                    if (results.any { it.coverUrl == url }) return true
+                                    if (!seen.add(url)) continue
+                                    val preview = repository.previewCover(url, source.bookSourceUrl) ?: continue
+                                    results.add(CoverCandidate(source.bookSourceName, source.bookSourceUrl, url, title, preview))
+                                    return true
+                                }
+                                return false
                             }
+                            suspend fun detail(title: String, url: String) {
+                                val info = runCatching { legado.loadBookInfo(source, url) }.getOrNull() ?: return
+                                offer(title, listOfNotNull(info.coverUrl) + info.alternativeCoverUrls)
+                            }
+                            if (origin == source) (book.bookInfoUrl ?: book.tocUrl)?.let { detail(book.title, it) }
+                            if (source.enabled) {
+                                val hits = runCatching { legado.search(source, query) }.getOrDefault(emptyList())
+                                for (hit in hits) {
+                                    if (!offer(hit.name, listOfNotNull(hit.coverUrl)) && hit.name.equals(query, true)) {
+                                        detail(hit.name, hit.bookUrl)
+                                    }
+                                }
+                            }
+                            results
                         }
-                    }.awaitAll().flatten()
+                    } }.awaitAll().flatten().distinctBy { it.coverUrl }
                 }
-                val seenUrls = HashSet<String>()
-                allBooks.asSequence()
-                    .filter { !it.coverUrl.isNullOrBlank() && LegadoRuleEngine.isValidCoverUrl(it.coverUrl) }
-                    .sortedByDescending { sb ->
-                        when {
-                            sb.name.equals(query, ignoreCase = true) -> 2
-                            sb.name.contains(query, ignoreCase = true) || query.contains(sb.name, ignoreCase = true) -> 1
-                            else -> 0
-                        }
-                    }
-                    .filter { seenUrls.add(it.coverUrl!!) }
-                    .take(12)
-                    .map { sb ->
-                        CoverCandidate(
-                            sourceName = sb.sourceName,
-                            sourceUrl = sb.sourceUrl,
-                            coverUrl = sb.coverUrl!!,
-                            bookTitle = sb.name
-                        )
-                    }
-                    .toList()
             }
 
             if (candidates.isEmpty()) {
@@ -408,13 +477,7 @@ class BookshelfViewModel(
         _coverSearch.value = _coverSearch.value.copy(saving = true)
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {
-                val source = repository.getLegadoSource(candidate.sourceUrl)
-                repository.updateBookCoverFromUrl(
-                    bookId = book.id,
-                    coverUrl = candidate.coverUrl,
-                    referer = candidate.sourceUrl,
-                    source = source
-                )
+                repository.updateBookCoverFromUrl(book.id, candidate.coverUrl, candidate.sourceUrl, candidate.preview.digest)
             }
             _coverSearch.value = CoverSearchState()
             uiStateInternal.value = uiStateInternal.value.copy(
@@ -531,54 +594,34 @@ class BookshelfViewModel(
     private val _scanning = MutableStateFlow(false)
     val scanning: StateFlow<Boolean> = _scanning.asStateFlow()
 
-    private val _scanFiles = MutableStateFlow<List<File>?>(null)
-    val scanFiles: StateFlow<List<File>?> = _scanFiles.asStateFlow()
+    private val _scanFiles = MutableStateFlow<List<ScannedBook>?>(null)
+    val scanFiles = _scanFiles.asStateFlow()
 
-    fun scanLocal() {
+    fun scanLocal(tree: Uri) {
+        if (_scanning.value) return
         viewModelScope.launch {
             _scanning.value = true
-            val files = runCatching { repository.scanLocalTxt() }.getOrDefault(emptyList())
-            _scanning.value = false
-            if (files.isEmpty()) {
-                uiStateInternal.value = uiStateInternal.value.copy(
-                    message = "没在常见目录找到 TXT，试试「导入」手动选择文件"
-                )
-            } else {
-                _scanFiles.value = files
+            try {
+                val files = repository.scanBookTree(tree)
+                if (files.isEmpty()) {
+                    uiStateInternal.value = uiStateInternal.value.copy(message = "所选目录中没有找到支持的书籍")
+                } else _scanFiles.value = files
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                uiStateInternal.value = uiStateInternal.value.copy(message =
+                    if (e is java.io.IOException) e.message else "无法读取目录，请重新选择或直接导入文件")
+            } finally {
+                _scanning.value = false
             }
         }
     }
 
-    fun dismissScan() {
-        _scanFiles.value = null
-    }
+    fun dismissScan() { _scanFiles.value = null }
 
-    fun importScanned(selectedFiles: List<File>? = null) {
-        val files = selectedFiles ?: _scanFiles.value ?: return
-        if (files.isEmpty()) return
-        _scanFiles.value = null
-        viewModelScope.launch {
-            uiStateInternal.value = uiStateInternal.value.copy(importing = true)
-            var success = 0
-            var failed = 0
-            var firstError: String? = null
-
-            files.forEach { file ->
-                runCatching { repository.importLocalFile(file) }
-                    .onSuccess { success++ }
-                    .onFailure { error ->
-                        failed++
-                        if (firstError == null) firstError = error.message
-                    }
-            }
-
-            val message = when {
-                success > 0 && failed == 0 -> "已从本地导入 $success 本"
-                success > 0 -> "已导入 $success 本，$failed 本失败（${firstError ?: "原因未知"}）"
-                else -> firstError ?: "导入失败，请检查文件权限"
-            }
-            uiStateInternal.value = uiStateInternal.value.copy(importing = false, message = message)
-        }
+    fun importScanned(files: List<ScannedBook>) {
+        dismissScan()
+        importBooks(files.map { it.uri })
     }
 
     private fun todayKey(): String =

@@ -575,6 +575,21 @@ fun ExpressiveTtsConfigPanel(
         }
 
         TtsEngineKind.SHERPA -> {
+            val runtime = modelManager.runtime
+            val runtimeStatus by runtime.status.collectAsStateWithLifecycle()
+            val installedRuntime by runtime.installed.collectAsStateWithLifecycle()
+            val installing by runtime.busy.collectAsStateWithLifecycle()
+            val pickRuntime = androidx.activity.compose.rememberLauncherForActivityResult(
+                androidx.activity.result.contract.ActivityResultContracts.GetContent()
+            ) { uri -> if (uri != null) runtime.install(uri) }
+            Spacer(Modifier.height(12.dp))
+            Text(runtimeStatus, style = MaterialTheme.typography.bodyMedium)
+            if (!installing && !installedRuntime) {
+                Row {
+                    TextButton(onClick = { runtime.install() }) { Text("下载引擎") }
+                    TextButton(onClick = { pickRuntime.launch("*/*") }) { Text("导入 AAR") }
+                }
+            }
             val activeModel = installedModels.firstOrNull { it.id == settings.sherpaModelId }
                 ?: installedModels.firstOrNull()
 

@@ -92,6 +92,7 @@ class AiReportViewModel(application: Application) : AndroidViewModel(application
             val builder = StringBuilder()
             aiClient.streamChat(profile, messages).collect { event ->
                 when (event) {
+                    is AiStreamEvent.Tools, is AiStreamEvent.Usage -> Unit
                     is AiStreamEvent.Delta -> {
                         builder.append(event.text)
                         _streamText.value = builder.toString()

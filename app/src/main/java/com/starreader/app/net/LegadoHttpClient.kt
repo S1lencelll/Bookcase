@@ -13,10 +13,13 @@ internal class LegadoSession(val sourceUrl: String, val configuredCookie: String
 }
 
 internal object LegadoHttpClient {
-    fun create(context: Context?, base: OkHttpClient): OkHttpClient = base.newBuilder()
+    fun create(context: Context?, base: OkHttpClient, images: Boolean = false): OkHttpClient = base.newBuilder()
+        .apply { if (context != null) addInterceptor(RouteInterceptor(context.applicationContext, images)) }
         .cookieJar(CookieJar.NO_COOKIES)
         .addNetworkInterceptor { chain ->
             val request = chain.request()
+            if (request.tag(SourceRoutes.Mirror::class.java) != null)
+                return@addNetworkInterceptor chain.proceed(request)
             val session = requireNotNull(request.tag(LegadoSession::class.java))
             val url = request.url.toString()
             val builder = request.newBuilder().removeHeader("Cookie")

@@ -27,6 +27,7 @@ import androidx.media.app.NotificationCompat as MediaNotificationCompat
 import com.starreader.app.MainActivity
 import com.starreader.app.StarReaderApp
 import com.starreader.app.data.prefs.ReaderPreferences
+import kotlinx.coroutines.flow.first
 import com.starreader.app.data.prefs.TtsEngineKind
 import com.starreader.app.data.prefs.TtsSettings
 import com.starreader.app.data.repo.LibraryRepository
@@ -64,7 +65,7 @@ data class TtsState(
     val currentRole: TtsRoleType = TtsRoleType.NARRATION,
     val currentRoleSlot: RoleSlot = RoleSlot.NARRATOR,
     val currentEmotion: TtsEmotion = TtsEmotion.NEUTRAL,
-    val engine: TtsEngineKind = TtsEngineKind.EDGE,
+    val engine: TtsEngineKind = TtsEngineKind.default,
     val offlineFallback: Boolean = false,
     val fallbackEngineLabel: String = "",
     val voice: String = "",
@@ -150,6 +151,7 @@ class TtsService : Service() {
     private var chapterTitle = ""
     private var chapterRawContent = ""
     private var chapterCharCount = 0
+    private var ttsCharCount = 0
     private var segments: List<TtsSegment> = emptyList()
     private var currentIndex = 0
 
@@ -335,9 +337,16 @@ class TtsService : Service() {
         }
         chapterIndex = index
         chapterTitle = chapter?.title ?: "第 ${index + 1} 章"
-        chapterRawContent = clean
+        val reading = preferences.settingsForBook(bookId).first()
+        com.starreader.app.data.prefs.ChineseTextConverter.warmUp(reading.chineseConvertMode, reading.convertTaiwanPhrases)
+        chapterRawContent = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            com.starreader.app.data.prefs.ChineseTextConverter.convertReaderText(clean, reading.chineseConvertMode, reading.convertTaiwanPhrases)
+        }
         chapterCharCount = clean.length
-        rebuildSegments(fromChar)
+        ttsCharCount = chapterRawContent.length
+        val mappedFrom = if (chapterCharCount == 0) 0 else
+            ((fromChar.toLong() * ttsCharCount) / chapterCharCount).toInt()
+        rebuildSegments(mappedFrom)
         if (segments.isEmpty()) {
             stopEverything("本章没有可朗读的文本")
             return
@@ -405,7 +414,8 @@ class TtsService : Service() {
                     targetEngine.engineType == TtsEngineType.CUSTOM_HTTP
                 if (isOnlineEngine && !forceOffline) {
                     // 优先无缝降级到已就绪的 Sherpa-ONNX 离线 AI，否则降级到本地系统 TTS
-                    val hasSherpaModel = sherpaModelManager.refreshInstalledModels().isNotEmpty()
+                    val hasSherpaModel = sherpaModelManager.runtime.installed.value &&
+                        sherpaModelManager.refreshInstalledModels().isNotEmpty()
                     forceOffline = true
                     fallbackTarget = if (hasSherpaModel) TtsEngineType.SHERPA_ONNX else TtsEngineType.SYSTEM_LOCAL
                     val targetLabel = if (hasSherpaModel) "Sherpa 离线 AI" else "本地系统语音"
@@ -526,7 +536,8 @@ class TtsService : Service() {
                 repository.saveProgress(
                     bookId = bookId,
                     chapterIndex = chapterIndex,
-                    charOffset = seg.startChar,
+                    charOffset = if (ttsCharCount == 0) 0 else
+                        ((seg.startChar.toLong() * chapterCharCount) / ttsCharCount).toInt(),
                     chapterCharCount = chapterCharCount
                 )
             }
@@ -594,7 +605,7 @@ class TtsService : Service() {
 
         val metadata = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, chapterTitle.ifBlank { "星阅听书" })
-            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, bookTitle.ifBlank { "S1lence 的书屋" })
+            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, bookTitle.ifBlank { "星阅" })
             .build()
         session.setMetadata(metadata)
     }

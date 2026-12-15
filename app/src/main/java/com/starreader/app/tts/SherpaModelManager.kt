@@ -75,6 +75,7 @@ data class SherpaInstallProgress(
 class SherpaModelManager(context: Context) {
 
     private val appContext = context.applicationContext
+    val runtime = SherpaRuntime(appContext)
     val modelsRootDir: File = File(appContext.filesDir, "sherpa_tts_models").apply { mkdirs() }
 
     private val _installedModels = MutableStateFlow<List<InstalledSherpaModel>>(emptyList())

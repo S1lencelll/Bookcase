@@ -1,6 +1,7 @@
 package com.starreader.app.data.repo
 
 import android.content.Context
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import android.net.Uri
 import com.starreader.app.data.local.LegadoSourceEntity
 import com.starreader.app.net.WebPageFetcher
@@ -55,6 +56,8 @@ class LegadoService(
     private val repository: LibraryRepository
 ) {
 
+    private val linovelibFetcher by lazy { LinovelibChapterFetcher(context) }
+
     data class ImportResult(
         val added: Int,
         val updated: Int,
@@ -103,6 +106,27 @@ class LegadoService(
                 changed = true
             }
 
+            if (saved.bookSourceGroup == "内置精选" &&
+                updated.header.isNullOrBlank() &&
+                !builtin.header.isNullOrBlank()
+            ) {
+                val raw = runCatching { JSONObject(updated.rawJson) }.getOrNull()
+                if (raw != null) {
+                    raw.put("header", builtin.header)
+                    updated = updated.copy(header = builtin.header, rawJson = raw.toString())
+                } else {
+                    updated = updated.copy(header = builtin.header)
+                }
+                changed = true
+            }
+
+            if (saved.bookSourceUrl == "https://www.linovelib.com" &&
+                saved.searchUrl == "https://www.linovelib.com/S6/,{\"method\":\"POST\",\"body\":\"searchkey={{key}}\"}") {
+                val raw = JSONObject(updated.rawJson).put("searchUrl", builtin.searchUrl)
+                updated = updated.copy(searchUrl = builtin.searchUrl, rawJson = raw.toString())
+                changed = true
+            }
+
             // 自动同步内置书源升级后的 ruleSearch（例如哔哩轻小说移动端搜索选择器）
             if (saved.bookSourceGroup == "内置精选" &&
                 builtin.ruleSearchJson.isNotBlank() &&
@@ -128,6 +152,12 @@ class LegadoService(
                     updated = updated.copy(rawJson = raw.toString())
                     changed = true
                 }
+            }
+            if(saved.bookSourceUrl==JmComic.SITE && saved.bookSourceGroup=="内置精选" &&
+                saved.exploreUrl.isBlank() && saved.searchUrl==builtin.searchUrl) {
+                val raw=JSONObject(updated.rawJson).put("exploreUrl",builtin.exploreUrl)
+                updated=updated.copy(exploreUrl=builtin.exploreUrl,rawJson=raw.toString())
+                changed=true
             }
             val prevPair = BuiltInLegadoSources.previousExplore[saved.bookSourceUrl]
             if (prevPair != null && saved.exploreUrl == prevPair.first) {
@@ -278,7 +308,11 @@ class LegadoService(
         val encodedKey = runCatching { URLEncoder.encode(keyword, encName) }
             .getOrElse { URLEncoder.encode(keyword, "UTF-8") }
 
-        val resolvedUrl = LegadoRuleEngine.resolveUrl(
+        if(source.bookSourceType==2 && source.bookSourceUrl==MangaDex.SITE)
+            return@withContext SearchSourceResult.Books(MangaDex.books(dex(MangaDex.listUrl(keyword,page)),source.bookSourceName))
+        val jm = source.bookSourceType == 2 && source.bookSourceUrl == JmComic.SITE
+        val albumUrl = if (jm) JmComic.albumUrl(keyword) else null
+        val resolvedUrl = albumUrl ?: LegadoRuleEngine.resolveUrl(
             source.bookSourceUrl,
             urlTemplate
                 .replace("{{key}}", encodedKey)
@@ -293,6 +327,8 @@ class LegadoService(
             ?.replace("{{key}}", encodedKey)
             ?.replace("{{page}}", page.toString())
 
+        if (jm && android.os.SystemClock.elapsedRealtime() < jmRetryAt) return@withContext SearchSourceResult.NeedVerify(
+            source, JmComic.SITE, "站点限流，请稍后再试")
         val meta = fetcher.fetchRawWithMeta(
             url = resolvedUrl,
             method = options.method,
@@ -302,11 +338,40 @@ class LegadoService(
             sourceUrl = source.bookSourceUrl
         ).getOrElse { return@withContext SearchSourceResult.Books(emptyList()) }
 
+        if (jm) {
+            if (meta.statusCode == 429) {
+                jmRetryAt = android.os.SystemClock.elapsedRealtime() + 60_000
+                return@withContext SearchSourceResult.NeedVerify(source, JmComic.SITE, "站点限流，已暂停搜索一分钟")
+            }
+            if (meta.statusCode == 403 || JmComic.challenge(meta.body))
+                return@withContext SearchSourceResult.NeedVerify(source, resolvedUrl, "请在网页完成站点验证后返回。仅限成年人使用。")
+            if (meta.statusCode !in 200..299) return@withContext SearchSourceResult.Books(emptyList())
+            if (albumUrl != null) return@withContext SearchSourceResult.Books(
+                if (JmComic.albumUrl(meta.finalUrl.ifBlank { resolvedUrl }) == albumUrl)
+                    JmComic.detail(meta.body,albumUrl,source.bookSourceName) else emptyList()
+            )
+            return@withContext SearchSourceResult.Books(JmComic.books(meta.body,resolvedUrl,source.bookSourceName))
+        }
         val rawResponse = meta.body
         val effectiveUrl = meta.finalUrl.ifBlank { resolvedUrl }
+        if (isSearchChallenge(rawResponse)) {
+            return@withContext SearchSourceResult.NeedVerify(
+                source, resolvedUrl, "在原站输入图中验证码，提交后返回当前搜索",
+                if (options.method.equals("POST", true)) body else null
+            )
+        }
+        if (source.bookSourceUrl == LinovelibSearch.SITE &&
+            (rawResponse.contains("相关结果") || rawResponse.contains("相關結果"))) {
+            val found=LinovelibSearch.parse(source,effectiveUrl,rawResponse)
+            if (found.isNotEmpty()) return@withContext SearchSourceResult.Books(found)
+        }
         val rule = runCatching { JSONObject(source.ruleSearchJson) }.getOrNull()
             ?: return@withContext SearchSourceResult.Books(emptyList())
         val parsed = parseBookList(rawResponse, effectiveUrl, rule, source, fallbackKind = null)
+        if (source.bookSourceType == 2 && source.bookSourceUrl == KuaikanComic.SITE)
+            return@withContext SearchSourceResult.Books(parsed.filter { it.name.contains(keyword,true) }.distinctBy { it.bookUrl })
+        if (source.bookSourceUrl == "https://xkcd.com" && source.bookSourceType == 2)
+            return@withContext SearchSourceResult.Books(parsed.filter { it.name.contains(keyword,true) || it.bookUrl.trimEnd('/').endsWith("/$keyword") || keyword.equals("xkcd",true) }.take(80))
         if (parsed.isNotEmpty()) {
             return@withContext SearchSourceResult.Books(parsed)
         }
@@ -319,19 +384,7 @@ class LegadoService(
             }
         }
 
-        // 识别站点搜索验证码（如哔哩轻小说「搜索验证」）或需登录搜索（如 Wenku8）
-        if (rawResponse.contains("<title>搜索验证</title>", ignoreCase = true) ||
-            rawResponse.contains("请输入图片中的验证码") ||
-            rawResponse.contains("checkcode.php", ignoreCase = true)
-        ) {
-            return@withContext SearchSourceResult.NeedVerify(
-                source = source,
-                verifyUrl = resolvedUrl,
-                reason = "「${source.bookSourceName}」需要输入 4 位搜索验证码（点「去验证」输入验证码并提交，看到结果后点右上角保存，30 分钟免验证）",
-                verifyPostBody = if (options.method.equals("POST", ignoreCase = true)) body else null
-            )
-        }
-        if (looksLikeLoginRequired(meta.finalUrl.ifBlank { resolvedUrl }, rawResponse)) {
+        if (meta.statusCode == 401 || looksLikeLoginRequired(effectiveUrl, rawResponse)) {
             return@withContext SearchSourceResult.NeedVerify(
                 source = source,
                 verifyUrl = source.loginUrl?.takeIf { it.isNotBlank() } ?: source.bookSourceUrl,
@@ -395,6 +448,9 @@ class LegadoService(
     suspend fun loadBookInfo(source: LegadoSourceEntity, bookUrl: String): SourceBook? =
         withContext(Dispatchers.IO) {
             val resolved = LegadoRuleEngine.resolveUrl(source.bookSourceUrl, bookUrl)
+            if(source.bookSourceType==2 && source.bookSourceUrl==MangaDex.SITE) return@withContext null
+            if (source.bookSourceType == 2 && source.bookSourceUrl == JmComic.SITE)
+                return@withContext JmComic.detail(jmPage(source, resolved), resolved, source.bookSourceName).firstOrNull()
             val html = fetchPage(source, resolved) ?: return@withContext null
             val rule = runCatching { JSONObject(source.ruleBookInfoJson) }.getOrNull()
                 ?: return@withContext SourceBook("", "", resolved, null, null, null, null, source.bookSourceUrl, source.bookSourceName)
@@ -440,7 +496,34 @@ class LegadoService(
     suspend fun loadToc(source: LegadoSourceEntity, tocUrl: String): List<SourceChapter> =
         withContext(Dispatchers.IO) {
             val resolved = LegadoRuleEngine.resolveUrl(source.bookSourceUrl, tocUrl)
+            if(source.bookSourceType==2 && source.bookSourceUrl==MangaDex.SITE)
+                return@withContext MangaDex.toc(resolved,::dex)
+            if (source.bookSourceType == 2 && source.bookSourceUrl == CopyMangaComic.SITE) {
+                val rendered = com.starreader.app.net.WebViewFetcher(context).comicPage(source.bookSourceUrl,resolved,false).getOrThrow()
+                return@withContext CopyMangaComic.tocFromRenderedHtml(rendered, resolved)
+            }
+            if (source.bookSourceType == 2 && source.bookSourceUrl == JmComic.SITE)
+                return@withContext JmComic.chapters(jmPage(source,resolved),resolved)
             val html = fetchPage(source, resolved) ?: return@withContext emptyList()
+            if (source.bookSourceType == 2 && source.bookSourceUrl == KuaikanComic.SITE)
+                return@withContext KuaikanComic.toc(html)
+            if (source.bookSourceType == 2 && source.bookSourceUrl == "https://www.baozimh.org") {
+                val rendered = runCatching { com.starreader.app.net.WebViewFetcher(context).comicPage(source.bookSourceUrl,resolved).getOrNull() }.getOrNull() ?: html
+                val doc = Jsoup.parse(rendered, resolved)
+                val slugPath = runCatching { java.net.URI(resolved).path.trimEnd('/') }.getOrDefault("")
+                return@withContext doc.select("a[href]")
+                    .mapNotNull { a ->
+                        val href = a.attr("href").trim()
+                        if (slugPath.isBlank() || !href.startsWith("$slugPath/") || href == "$slugPath/") return@mapNotNull null
+                        val title = a.text().trim()
+                        if (title.isBlank()) return@mapNotNull null
+                        SourceChapter(title, LegadoRuleEngine.resolveUrl(resolved, href))
+                    }.distinctBy { it.url }
+            }
+            if (source.bookSourceType == 2 && source.bookSourceUrl == "https://xkcd.com") {
+                val title = Jsoup.parse(html).selectFirst("#ctitle")?.text() ?: return@withContext emptyList()
+                return@withContext listOf(SourceChapter(title, resolved))
+            }
             val rule = runCatching { JSONObject(source.ruleTocJson) }.getOrNull()
 
             if (rule != null && LegadoRuleEngine.looksLikeJson(html)) {
@@ -448,7 +531,8 @@ class LegadoService(
                 return@withContext list.mapNotNull { node ->
                     val title = LegadoRuleEngine.evaluateJsonString(rule.optString("chapterName"), node, resolved).trim()
                     val rawUrl = LegadoRuleEngine.evaluateJsonString(rule.optString("chapterUrl"), node, resolved).trim()
-                    val url = LegadoRuleEngine.resolveUrl(resolved, rawUrl)
+                    val url = if (ChapterLinkRepair.placeholder(rawUrl)) ChapterLinkRepair.pending(title)
+                        else LegadoRuleEngine.resolveUrl(resolved, rawUrl)
                     if (title.isBlank() || url.isBlank()) null else SourceChapter(title, url)
                 }
             }
@@ -472,15 +556,17 @@ class LegadoService(
                         element,
                         baseUrl
                     ).ifBlank { element.absUrl("href").ifBlank { element.attr("href") } }
-                    val url = LegadoRuleEngine.resolveUrl(baseUrl, rawUrl)
-                    if (rawTitle.isBlank() || url.isBlank()) return@mapNotNull null
+                    if (rawTitle.isBlank()) return@mapNotNull null
+                    val missing = ChapterLinkRepair.placeholder(rawUrl) ||
+                        (element.attr("href").trim().startsWith("#") && rawUrl.substringBefore('#') == baseUrl.substringBefore('#'))
                     val vol = extractVolumeTitleFor(element)
                     val title = if (!vol.isNullOrBlank() && !rawTitle.startsWith("【") && !rawTitle.startsWith(vol)) {
                         "【$vol】$rawTitle"
                     } else {
                         rawTitle
                     }
-                    SourceChapter(title, url)
+                    SourceChapter(title, if (missing) ChapterLinkRepair.pending(title)
+                        else LegadoRuleEngine.resolveUrl(baseUrl, rawUrl))
                 }
             }
 
@@ -536,17 +622,57 @@ class LegadoService(
             WebNovelParser.parseToc(activeHtml, activeUrl, null).entries.map { SourceChapter(it.title, it.url) }
         }
 
+    suspend fun loadComicImages(source: LegadoSourceEntity, chapterUrl: String): List<String> = withContext(Dispatchers.IO) {
+        val rule = runCatching { JSONObject(source.ruleContentJson) }.getOrNull() ?: JSONObject()
+        val render = rule.optBoolean("useWebView") || runCatching { JSONObject(source.rawJson).optBoolean("useWebView") }.getOrDefault(false)
+        val seen = mutableSetOf<String>()
+        val pages = linkedSetOf<String>()
+        var url = LegadoRuleEngine.resolveUrl(source.bookSourceUrl,chapterUrl)
+        while (url.isNotBlank() && seen.add(url)) {
+            require(seen.size <= 100) { "分片超过 100 页，已停止加载" }
+            require(url.startsWith("http://") || url.startsWith("https://"))
+            if(source.bookSourceUrl==MangaDex.SITE) return@withContext MangaDex.pages(url,::dex)
+            if (source.bookSourceUrl == JmComic.SITE) return@withContext JmComic.pages(jmPage(source,url),url)
+            val raw = if (render) null else fetchPage(source,url)
+            if (source.bookSourceUrl == KuaikanComic.SITE) {
+                val images = KuaikanComic.images(requireNotNull(raw) { "快看页面加载失败" })
+                check(images.isNotEmpty()) { "本话未提供公开图片" }
+                return@withContext images
+            }
+            if (source.bookSourceUrl == CopyMangaComic.SITE) {
+                val rendered = com.starreader.app.net.WebViewFetcher(context).comicPage(source.bookSourceUrl,url,true).getOrThrow()
+                val images = CopyMangaComic.imagesFromRenderedHtml(rendered, url)
+                check(images.isNotEmpty()) { "拷贝漫画本话未加载出图片，请检查线路或重试" }
+                return@withContext images
+            }
+            var result = raw?.let { ComicParser.parse(it,url,rule) }
+            if (result == null || result.first.isEmpty()) {
+                result = ComicParser.parse(com.starreader.app.net.WebViewFetcher(context).comicPage(source.bookSourceUrl,url).getOrThrow(),url,rule)
+            }
+            check(result.first.isNotEmpty()) { "第 ${seen.size} 个分片未找到漫画图片，请检查图源或登录" }
+            pages.addAll(result.first)
+            url = result.second
+        }
+        pages.toList()
+    }
+
     suspend fun loadContent(
         source: LegadoSourceEntity,
         chapterUrl: String,
-        maxPages: Int = 25
+        maxPages: Int = LinovelibChapter.MAX_PAGES
     ): String = withContext(Dispatchers.IO) {
+        val resolved = LegadoRuleEngine.resolveUrl(source.bookSourceUrl, chapterUrl)
+        if (LinovelibChapter.isChapter(resolved, source.bookSourceUrl)) {
+            return@withContext linovelibFetcher.fetch(resolved, maxPages).orEmpty()
+        }
         val rule = runCatching { JSONObject(source.ruleContentJson) }.getOrNull()
         val builder = StringBuilder()
         var currentUrl = LegadoRuleEngine.resolveUrl(source.bookSourceUrl, chapterUrl)
         var page = 0
+        val visited = HashSet<String>()
+        var reachedEnd = false
 
-        while (page < maxPages && currentUrl.isNotBlank()) {
+        while (page < maxPages && currentUrl.isNotBlank() && visited.add(currentUrl)) {
             page++
             val html = fetchPage(source, currentUrl) ?: break
 
@@ -560,25 +686,22 @@ class LegadoService(
                 cleanAntiScrapeDecoys(decodeBase64ScriptContent(rawBody, doc, rule?.optString("content")))
             }
 
-            if (text.isNotBlank()) {
-                if (builder.isNotEmpty()) builder.append("\n\n")
-                builder.append(text.trim())
-            }
+            if (isPlaceholderContent(text)) break
+            if (builder.isNotEmpty()) builder.append("\n\n")
+            builder.append(text.trim())
 
-            if (LegadoRuleEngine.looksLikeJson(html)) break
-            val doc = Jsoup.parse(html, currentUrl)
-            val nextRule = rule?.optString("nextContentUrl").orEmpty()
-            val next = if (nextRule.isNotBlank()) {
-                val nextRaw = LegadoRuleEngine.evaluateString(nextRule, doc, currentUrl)
-                val resolvedNext = if (nextRaw.isBlank()) "" else LegadoRuleEngine.resolveUrl(currentUrl, nextRaw)
-                if (isSameChapterSubPage(chapterUrl, resolvedNext)) resolvedNext else ""
-            } else {
-                findSameChapterNextPageUrl(doc, currentUrl, chapterUrl)
+            val next = if (LegadoRuleEngine.looksLikeJson(html)) "" else {
+                val doc = Jsoup.parse(html, currentUrl)
+                resolveContentNextPage(doc, currentUrl, resolved, visited, rule?.optString("nextContentUrl").orEmpty())
             }
-            if (next.isBlank() || next == currentUrl) break
+            if (next == null) break
+            if (next.isBlank()) {
+                reachedEnd = true
+                break
+            }
             currentUrl = next
         }
-        builder.toString()
+        if (reachedEnd) builder.toString() else ""
     }
 
     /** 测活：优先测书源主页可达性（避免对 POST 搜索接口发空 GET 导致大面积假失败），返回耗时（毫秒） */
@@ -684,12 +807,22 @@ class LegadoService(
         }
     }
 
+    private fun exploreFailure(e:Throwable)=when(e) {
+        is java.net.UnknownHostException -> "域名解析失败，请检查网络或切换线路"
+        is java.io.InterruptedIOException -> "连接超时，请稍后重试或切换线路"
+        is javax.net.ssl.SSLException -> "安全连接失败，请检查站点线路"
+        is java.net.SocketException -> "连接中断，请检查网络或切换线路"
+        else -> "书单请求失败"
+    }
+
     private suspend fun loadExploreUrlChecked(
         source: LegadoSourceEntity,
         title: String,
         rawUrl: String,
         page: Int
     ): ExploreLoadResult {
+        if(source.bookSourceType==2 && source.bookSourceUrl==MangaDex.SITE)
+            return ExploreLoadResult.Success(MangaDex.books(dex(MangaDex.listUrl("",page)),source.bookSourceName))
         val (urlTemplate, options) = splitUrlOptions(rawUrl)
         val cleanUrl = LegadoRuleEngine.resolveUrl(
             source.bookSourceUrl,
@@ -699,6 +832,19 @@ class LegadoService(
         )
         if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) {
             return ExploreLoadResult.Success(emptyList())
+        }
+
+        if(source.bookSourceType==2 && source.bookSourceUrl==JmComic.SITE && cleanUrl.startsWith(JmComic.SITE+"/")) {
+            return try {
+                val html=jmPage(source,cleanUrl)
+                val books=JmComic.books(html,cleanUrl,source.bookSourceName)
+                if(books.isEmpty()) ExploreLoadResult.EmptyParsed("此页未找到公开作品")
+                else ExploreLoadResult.Success(books)
+            } catch(e:kotlinx.coroutines.CancellationException) {throw e}
+              catch(e:IllegalStateException) {
+                if(e.message?.contains("验证")==true) ExploreLoadResult.NeedLogin("站点要求验证",source,"请打开站内网页完成验证，再返回刷新")
+                else ExploreLoadResult.Error(e.message.orEmpty())
+            } catch(e:java.io.IOException) {ExploreLoadResult.Error(exploreFailure(e))}
         }
 
         val headers = parseHeaders(source.header) + options.headers + mapOf("Referer" to source.bookSourceUrl)
@@ -711,7 +857,7 @@ class LegadoService(
             forceEncoding = options.charset,
             sourceUrl = source.bookSourceUrl
         ).getOrElse { e ->
-            return ExploreLoadResult.Error(e.message ?: "网络请求失败")
+            return ExploreLoadResult.Error(exploreFailure(e))
         }
 
         val html = meta.body
@@ -729,20 +875,31 @@ class LegadoService(
         }
 
         var matches = 0
-        val books = if (rule != null) {
+        val books = if (source.bookSourceType == 2 && source.bookSourceUrl == CopyMangaComic.SITE) {
+            CopyMangaComic.parseExplore(html, source, fallbackKind = title).also { matches = it.size }
+        } else if (rule != null) {
             parseBookList(html, meta.finalUrl.ifBlank { cleanUrl }, rule, source, fallbackKind = title) { matches = it }
         } else {
             emptyList()
         }
 
+        if (source.bookSourceType == 2 && source.bookSourceUrl == "https://xkcd.com")
+            return ExploreLoadResult.Success(books.drop((page-1).coerceAtLeast(0)*40).take(40))
         if (books.isNotEmpty()) return ExploreLoadResult.Success(books)
-        val host = java.net.URI(meta.finalUrl).host.orEmpty()
+        val host = runCatching { java.net.URI(meta.finalUrl).host.orEmpty() }.getOrDefault("")
         val debug = "Cookie长度: ${meta.cookieLength} | HTTP状态: ${meta.statusCode} | 最终域名: $host | HTML长度: ${html.length} | 原始匹配: ${matches}条"
-        if (looksLikeLoginRequired(meta.finalUrl, html)) {
+        if (meta.statusCode == 401 || looksLikeLoginRequired(
+                finalUrl = meta.finalUrl,
+                html = html,
+                hasLoginUrl = !source.loginUrl.isNullOrBlank(),
+                cookieLength = meta.cookieLength,
+                bookListEmpty = books.isEmpty()
+            )
+        ) {
             return ExploreLoadResult.NeedLogin(
                 source = source,
                 debugInfo = debug,
-                reason = "「${source.bookSourceName}」需要登录后才能获取书单/搜索"
+                reason = "登录一次「${source.bookSourceName}」即可自动记住状态，正常浏览榜单与搜索书籍"
             )
         }
         if (meta.statusCode !in 200..299 && !loggedIn(html)) {
@@ -770,7 +927,11 @@ class LegadoService(
             return nodes.mapNotNull { node ->
                 val name = LegadoRuleEngine.evaluateJsonString(rule.optString("name"), node, pageUrl).trim()
                 if (name.isBlank()) return@mapNotNull null
-                val rawBookUrl = LegadoRuleEngine.evaluateJsonString(rule.optString("bookUrl"), node, pageUrl).trim()
+                val rawBookUrl = if (source.bookSourceType == 2 && source.bookSourceUrl == CopyMangaComic.SITE) {
+                    val slug = LegadoRuleEngine.evaluateJsonString("$.path_word",node,pageUrl).trim()
+                    if (slug.isBlank()) return@mapNotNull null
+                    "/comic/$slug"
+                } else LegadoRuleEngine.evaluateJsonString(rule.optString("bookUrl"), node, pageUrl).trim()
                 val bookUrl = LegadoRuleEngine.resolveUrl(pageUrl, rawBookUrl)
                 if (bookUrl.isBlank()) return@mapNotNull null
                 val rawCover = LegadoRuleEngine.evaluateJsonString(rule.optString("coverUrl"), node, pageUrl).trim()
@@ -794,7 +955,9 @@ class LegadoService(
         val elements = LegadoRuleEngine.evaluateElements(listRule, doc, pageUrl)
         onMatches(elements.size)
         return elements.mapNotNull { element ->
-            val name = LegadoRuleEngine.evaluateStringFrom(rule.optString("name"), element, pageUrl).trim()
+            val heading = if (source.bookSourceType == 2 && source.bookSourceUrl == "https://www.baozimh.org")
+                element.selectFirst(".cardtitle, h3")?.text()?.trim().orEmpty() else ""
+            val name = heading.ifBlank { LegadoRuleEngine.evaluateStringFrom(rule.optString("name"), element, pageUrl).trim() }
             if (name.isBlank()) return@mapNotNull null
 
             val rawBookUrl = LegadoRuleEngine.evaluateStringFrom(rule.optString("bookUrl"), element, pageUrl)
@@ -863,6 +1026,21 @@ class LegadoService(
         }.getOrDefault(emptyMap())
     }
 
+    private suspend fun dex(url:String):String = fetcher.fetchRaw(url,
+        headers=mapOf("User-Agent" to "StarReader/2.3.9 (Android)"),sourceUrl=MangaDex.SITE).getOrThrow()
+
+    private suspend fun jmPage(source: LegadoSourceEntity, url: String): String {
+        require(url.startsWith(JmComic.SITE + "/"))
+        check(android.os.SystemClock.elapsedRealtime() >= jmRetryAt) { "站点限流，请稍后再试" }
+        val res = fetcher.fetchRawWithMeta(url, headers = mapOf("Referer" to JmComic.MAINLAND), sourceUrl = source.bookSourceUrl).getOrThrow()
+        if (res.statusCode == 429) {
+            jmRetryAt = android.os.SystemClock.elapsedRealtime() + 60_000
+            error("站点限流，请一分钟后再试")
+        }
+        check(res.statusCode in 200..299 && !JmComic.challenge(res.body)) { "请在图源管理中完成网页验证后再试" }
+        return res.body
+    }
+
     private suspend fun fetchPage(source: LegadoSourceEntity, url: String): String? {
         val headers = parseHeaders(source.header) + mapOf("Referer" to source.bookSourceUrl)
         return fetcher.fetchRaw(url, headers = headers, sourceUrl = source.bookSourceUrl).getOrNull()
@@ -870,19 +1048,53 @@ class LegadoService(
     }
 
     companion object {
+        @Volatile private var jmRetryAt = 0L
         private val BASE64_WRITELN_REGEX = Regex("""document\.writeln\([^'"]*['"]([A-Za-z0-9+/=]{12,})['"]\s*\)""")
         private val PLACEHOLDER_REGEX = Regex("""^(?:正在)?(?:努力)?加载中[.。…]*$|^loading[.。…]*$|^请稍[候后][.。…]*$""", RegexOption.IGNORE_CASE)
         private val SUBPAGE_SUFFIX_REGEX = Regex("""([_\-]\d+)(?=\.[^./?]+$|$)""")
         private val DECOY_NOTICE_REGEX = Regex("""[（(]\s*(?:內容加載失敗|内容加载失败)[^）)]*[）)]""")
         private val WENKU8_WATERMARK_REGEX = Regex("""(?:最新最全的日本动漫轻小说\s*轻小说文库\s*[（(]https?://www\.wenku8\.[a-z]+[)）]\s*为你一网打尽[！!]?|本文来自\s*轻小说文库\s*[（(]https?://www\.wenku8\.[a-z]+[)）])""")
+        private val LOGIN_WALL_HINTS = listOf(
+            "您还没有登录",
+            "您還沒有登錄",
+            "请先登录",
+            "請先登錄",
+            "登录才能",
+            "登錄才能",
+            "出现错误",
+            "出現錯誤",
+            "用户登录",
+            "用戶登錄",
+            "action=\"/login.php\"",
+            "action='/login.php'",
+            "login.php?do=submit"
+        )
+
         private fun loggedIn(html: String) = listOf("退出登录", "歡迎您", "欢迎您", "登出", "logout.php")
             .any { html.contains(it, ignoreCase = true) }
 
-        fun looksLikeLoginRequired(finalUrl: String, html: String): Boolean {
+        internal fun isSearchChallenge(html: String): Boolean {
+            val page = html.take(64000)
+            return page.contains("请输入图片中的验证码") || page.contains("請輸入圖片中的驗證碼") ||
+                Regex("""(?i)<title[^>]*>\s*(搜索验证|搜索驗證|搜尋驗證)""").containsMatchIn(page) ||
+                (page.contains("checkcode.php",true) && page.contains("search_code",true))
+        }
+
+        fun looksLikeLoginRequired(
+            finalUrl: String,
+            html: String,
+            hasLoginUrl: Boolean = false,
+            cookieLength: Int = -1,
+            bookListEmpty: Boolean = true
+        ): Boolean {
             if (loggedIn(html)) return false
             val path = runCatching { java.net.URI(finalUrl).path }.getOrNull().orEmpty()
-            return path.split('/').any { it.equals("login", true) || it.equals("login.php", true) } ||
-                listOf("您还没有登录", "请先登录", "登录才能", "您還沒有登錄", "請先登錄", "登錄才能").any { it in html }
+            val isLoginPath = path.split('/').any {
+                it.equals("login", ignoreCase = true) || it.equals("login.php", ignoreCase = true)
+            }
+            val hasLoginKeyword = LOGIN_WALL_HINTS.any { html.contains(it, ignoreCase = true) }
+            val unloggedFallback = hasLoginUrl && cookieLength == 0 && bookListEmpty
+            return isLoginPath || hasLoginKeyword || unloggedFallback
         }
 
         /**
@@ -985,71 +1197,82 @@ class LegadoService(
          * 判断候选下一页链接是否属于「同一章的分页」（如 212031.html -> 212031_1.html -> 212031_2.html），
          * 避免误把「下一章」（如 1.html -> 2.html）拼进当前章。
          */
-        fun isSameChapterSubPage(originChapterUrl: String, candidateUrl: String): Boolean {
-            if (candidateUrl.isBlank() || candidateUrl == originChapterUrl) return false
-            val originClean = originChapterUrl.substringBefore('#').substringBefore('?')
-            val candClean = candidateUrl.substringBefore('#').substringBefore('?')
-
-            if (originClean == candClean && candidateUrl.contains("page=", ignoreCase = true)) {
-                return true
+        private fun pageNumber(origin: String, candidate: String): Int? {
+            val a = origin.toHttpUrlOrNull() ?: return null
+            val b = candidate.toHttpUrlOrNull() ?: return null
+            if (a.scheme != b.scheme || a.host != b.host || a.port != b.port) return null
+            fun identity(url: okhttp3.HttpUrl) = url.queryParameterNames
+                .filterNot { it.equals("page", true) }
+                .associateWith { url.queryParameterValues(it) }
+            if (identity(a) != identity(b)) return null
+            if (a.encodedPath == b.encodedPath) {
+                val key = b.queryParameterNames.singleOrNull { it.equals("page", true) } ?: return null
+                return b.queryParameterValues(key).singleOrNull()?.toIntOrNull()?.takeIf { it > 0 }
             }
-
-            val originStem = originClean.substringAfterLast('/').substringBeforeLast('.')
-            val candStem = candClean.substringAfterLast('/').substringBeforeLast('.')
-            val originDir = originClean.substringBeforeLast('/')
-            val candDir = candClean.substringBeforeLast('/')
-            if (originDir != candDir || originStem.isBlank()) return false
-
-            val baseStem = originStem.replace(SUBPAGE_SUFFIX_REGEX, "")
-            val candBaseStem = candStem.replace(SUBPAGE_SUFFIX_REGEX, "")
-            return baseStem.isNotBlank() && baseStem == candBaseStem && candStem != originStem
+            if(a.encodedPath.substringAfterLast('/').matches(Regex("""yuedu-\d+\.html"""))) {
+                val folder=a.encodedPath.removeSuffix(".html")+"/"
+                if(!b.encodedPath.startsWith(folder)) return null
+                val part=b.encodedPath.removePrefix(folder)
+                return part.removeSuffix(".html").toIntOrNull()?.takeIf {it>0 && part.endsWith(".html")}
+            }
+            if (a.encodedQuery != b.encodedQuery ||
+                a.encodedPath.substringBeforeLast('/') != b.encodedPath.substringBeforeLast('/')) return null
+            val original = a.encodedPath.substringAfterLast('/')
+            val target = b.encodedPath.substringAfterLast('/')
+            if (original.substringAfterLast('.', "") != target.substringAfterLast('.', "")) return null
+            val stem = original.substringBeforeLast('.')
+            val nextStem = target.substringBeforeLast('.')
+            val suffix = SUBPAGE_SUFFIX_REGEX.find(nextStem) ?: return null
+            val base = nextStem.removeSuffix(suffix.value)
+            if (base.isEmpty() || (base != stem && base != stem.replace(SUBPAGE_SUFFIX_REGEX, ""))) return null
+            return suffix.value.drop(1).toIntOrNull()?.takeIf { it > 0 }
         }
 
-        /**
-         * 启发式查找同章分页的「下一页」链接（支持「下一页」顺序翻页，也支持 `【1】【2】【3】` 页码栏，
-         * 即使书源未配置 nextContentUrl 也能自动拼全整章）。
-         */
-        fun findSameChapterNextPageUrl(
+        fun isSameChapterSubPage(originChapterUrl: String, candidateUrl: String): Boolean =
+            originChapterUrl != candidateUrl && pageNumber(originChapterUrl, candidateUrl) != null
+
+        // null 表示发现断页或循环，空字符串表示正常章末。
+        fun resolveContentNextPage(
             doc: org.jsoup.nodes.Document,
             currentUrl: String,
-            originChapterUrl: String,
-            visited: Set<String> = emptySet()
-        ): String {
-            // 1) 优先找「下一页 / 下页 / 继续阅读」
-            val nextLinks = doc.select("a:contains(下一页), a:contains(下页), a:contains(继续阅读)")
-            for (el in nextLinks) {
-                val raw = el.attr("href").trim()
-                if (raw.isBlank() || raw.startsWith("javascript", ignoreCase = true)) continue
-                val resolved = LegadoRuleEngine.resolveUrl(currentUrl, raw)
-                if (resolved !in visited && isSameChapterSubPage(originChapterUrl, resolved)) {
-                    return resolved
+            chapterUrl: String,
+            visited: Set<String>,
+            nextRule: String
+        ): String? {
+            val current = pageNumber(chapterUrl, currentUrl) ?: 1
+            val candidates = linkedMapOf<String, Boolean>()
+            fun add(raw: String, explicit: Boolean) {
+                if (raw.isBlank() || raw.startsWith("javascript", true) || raw.startsWith('#')) return
+                val url = currentUrl.toHttpUrlOrNull()?.resolve(raw.trim())?.newBuilder()?.fragment(null)?.build()
+                    ?.toString() ?: return
+                candidates[url] = explicit || candidates[url] == true
+            }
+            if (nextRule.isNotBlank()) add(LegadoRuleEngine.evaluateString(nextRule, doc, currentUrl), true)
+            for (link in doc.select("a[href]")) {
+                val label = link.text().trim()
+                if(label.contains("下一章") && chapterUrl.substringAfterLast('/').startsWith("yuedu-")) {
+                    add(link.attr("href"),true)
+                    continue
+                }
+                if (label.contains("下一章") || label.contains("上一章")) continue
+                val explicit = link.attr("rel").split(' ').contains("next") ||
+                    Regex("下[一]?[页頁]|继续阅读|繼續閱讀").containsMatchIn(label + link.attr("title"))
+                if (explicit || label.trim('【', '】', '[', ']').toIntOrNull() != null) {
+                    add(link.attr("href"), explicit)
                 }
             }
-
-            // 2) 兼容 `【1】【2】【3】【4】` 等数字分页栏（如 14071.html -> 14071_2.html .. 14071_5.html）
-            val candidates = doc.select("a[href]").mapNotNull { el ->
-                val raw = el.attr("href").trim()
-                if (raw.isBlank() || raw.startsWith("javascript", ignoreCase = true)) return@mapNotNull null
-                if (el.hasClass("curr") || el.hasClass("current") || el.hasClass("active")) return@mapNotNull null
-                val resolved = LegadoRuleEngine.resolveUrl(currentUrl, raw)
-                if (resolved in visited || !isSameChapterSubPage(originChapterUrl, resolved)) return@mapNotNull null
-                val num = extractSubPageNumber(resolved)
-                // 如果原始页是不带后缀的 14071.html，跳过等价第 1 页的 14071_1.html（除非它就是下一个）
-                val originHasSuffix = SUBPAGE_SUFFIX_REGEX.containsMatchIn(originChapterUrl.substringBefore('?'))
-                if (!originHasSuffix && num == 1 && el.text().contains("1")) return@mapNotNull null
-                num to resolved
-            }.sortedBy { it.first }
-
-            return candidates.firstOrNull()?.second.orEmpty()
-        }
-
-        private fun extractSubPageNumber(url: String): Int {
-            val clean = url.substringBefore('#')
-            val queryPage = Regex("""[?&]page=(\d+)""", RegexOption.IGNORE_CASE).find(clean)?.groupValues?.get(1)?.toIntOrNull()
-            if (queryPage != null) return queryPage
-            val stem = clean.substringBefore('?').substringAfterLast('/').substringBeforeLast('.')
-            val m = SUBPAGE_SUFFIX_REGEX.find(stem) ?: return Int.MAX_VALUE
-            return m.groupValues[1].trimStart('_', '-').toIntOrNull() ?: Int.MAX_VALUE
+            var broken = false
+            for ((url, explicit) in candidates) {
+                val number = pageNumber(chapterUrl, url) ?: continue
+                if (url in visited || url == currentUrl) {
+                    if (explicit) broken = true
+                    continue
+                }
+                if (number == current + 1 || (explicit && currentUrl == chapterUrl && number == 1 &&
+                        pageNumber(chapterUrl, chapterUrl) == null)) return url
+                if (number > current || explicit) broken = true
+            }
+            return if (broken) null else ""
         }
 
         /**

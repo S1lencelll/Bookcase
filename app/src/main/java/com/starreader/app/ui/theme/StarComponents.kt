@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -169,7 +170,8 @@ fun StarProgressBar(
     progress: Float,
     modifier: Modifier = Modifier,
     height: Dp = 4.dp,
-    trackColor: Color = StarViolet.copy(alpha = 0.14f)
+    trackColor: Color = StarViolet.copy(alpha = 0.14f),
+    progressBrush: Brush = StarGradientHorizontal
 ) {
     val p = progress.coerceIn(0f, 1f)
     Box(
@@ -184,7 +186,7 @@ fun StarProgressBar(
                     .fillMaxHeight()
                     .fillMaxWidth(p)
                     .clip(RoundedCornerShape(50))
-                    .background(StarGradientHorizontal)
+                    .background(progressBrush)
             )
         }
     }

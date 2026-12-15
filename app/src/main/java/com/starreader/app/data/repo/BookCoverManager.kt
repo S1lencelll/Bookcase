@@ -1,108 +1,99 @@
 package com.starreader.app.data.repo
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import com.starreader.app.net.SourceCookieStore
+import com.starreader.app.net.LegadoHttpClient
+import com.starreader.app.net.LegadoSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
-/**
- * 书籍封面本地缓存管理器：
- * - 在线书入架或补拉封面时，携带浏览器 UA / Referer / 登录 Cookie 下载封面图片并保存到
- *   `context.filesDir/covers/cover_{bookId}.jpg`；
- * - 支持从相册 Uri 裁剪/拷贝保存封面，以及一键删除本地封面恢复星光虚拟封面。
- */
+data class CoverPreview(val thumbnail: ByteArray, val digest: ByteArray)
+
 object BookCoverManager {
+    private const val MAX_BYTES = 12L * 1024 * 1024
+    private val base = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS).build()
+    @Volatile private var client: OkHttpClient? = null
 
-    private const val UA =
-        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
-
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
-
-    private fun coverFileFor(context: Context, bookId: Long): File {
-        val dir = File(context.applicationContext.filesDir, "covers").apply { mkdirs() }
-        return File(dir, "cover_$bookId.jpg")
+    private fun client(context: Context): OkHttpClient = client ?: synchronized(this) {
+        client ?: LegadoHttpClient.create(context.applicationContext, base, images = true).also { client = it }
     }
 
-    /**
-     * 下载网络封面并持久化到本地 `filesDir/covers/cover_{bookId}.jpg`。
-     * @return 本地封面绝对路径；下载或解码失败返回 null
-     */
-    suspend fun downloadAndCacheCover(
-        context: Context,
-        bookId: Long,
-        coverUrl: String?,
-        referer: String? = null,
-        cookie: String? = null,
-        userAgent: String? = null
-    ): String? = withContext(Dispatchers.IO) {
-        val url = coverUrl?.trim().orEmpty()
-        if (!LegadoRuleEngine.isValidCoverUrl(url)) return@withContext null
+    internal fun validNetworkDimensions(width: Int, height: Int) =
+        width >= 100 && height >= 120 && width * 100L <= height * 105L
 
+    private fun download(context: Context, url: String, source: String): ByteArray? {
+        if (!LegadoRuleEngine.isValidCoverUrl(url)) return null
+        val request = Request.Builder().url(url).header("Referer", source)
+            .header("User-Agent", com.starreader.app.net.WebPageFetcher.MOBILE_UA)
+            .tag(LegadoSession::class.java, LegadoSession(source, null)).build()
+        return client(context).newCall(request).execute().use { response ->
+            if (!response.isSuccessful || !LegadoRuleEngine.isValidCoverUrl(response.request.url.toString())) return@use null
+            val stream = response.body?.source() ?: return@use null
+            if (stream.request(MAX_BYTES + 1)) return@use null
+            val bytes = stream.readByteArray()
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            bytes.takeIf { validNetworkDimensions(bounds.outWidth, bounds.outHeight) }
+        }
+    }
+
+    suspend fun preview(context: Context, url: String, source: String): CoverPreview? = withContext(Dispatchers.IO) {
         runCatching {
-            val reqBuilder = Request.Builder()
-                .url(url)
-                .header("User-Agent", userAgent?.takeIf { it.isNotBlank() } ?: UA)
-            val effectiveReferer = referer?.takeIf { it.isNotBlank() }
-                ?: runCatching {
-                    val u = java.net.URI(url)
-                    "${u.scheme}://${u.host}/"
-                }.getOrNull()
-            if (!effectiveReferer.isNullOrBlank()) {
-                reqBuilder.header("Referer", effectiveReferer)
-            }
-            val effectiveCookie = cookie?.takeIf { it.isNotBlank() }
-                ?: SourceCookieStore.getCookieHeader(context, url)
-            if (!effectiveCookie.isNullOrBlank()) {
-                reqBuilder.header("Cookie", effectiveCookie)
-            }
-
-            client.newCall(reqBuilder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val bytes = resp.body?.bytes() ?: return@use null
-                if (bytes.size < 256) return@use null
-
-                // 校验是否为合法图片，防止把 HTML 404/防盗链页存成坏图
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@use null
-
-                val dest = coverFileFor(context, bookId)
-                dest.writeBytes(bytes)
-                dest.absolutePath
+            val bytes = download(context, url, source) ?: return@runCatching null
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            options.inJustDecodeBounds = false
+            options.inSampleSize = 1
+            while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 320) options.inSampleSize *= 2
+            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return@runCatching null
+            try {
+                val output = ByteArrayOutputStream()
+                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 82, output)) return@runCatching null
+                CoverPreview(output.toByteArray(), MessageDigest.getInstance("SHA-256").digest(bytes))
+            } finally {
+                bitmap.recycle()
             }
         }.getOrNull()
     }
 
-    /** 从手机相册 Uri 保存封面至 `filesDir/covers/cover_{bookId}.jpg` */
-    suspend fun saveCoverFromUri(context: Context, bookId: Long, uri: Uri): String? =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: return@runCatching null
-                if (bytes.isEmpty()) return@runCatching null
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-
-                val dest = coverFileFor(context, bookId)
-                dest.writeBytes(bytes)
-                dest.absolutePath
-            }.getOrNull()
+    private fun save(context: Context, bookId: Long, bytes: ByteArray): String {
+        val dir = File(context.filesDir, "covers").apply { mkdirs() }
+        val dest = File.createTempFile("cover_${bookId}_${System.currentTimeMillis()}_", ".jpg", dir)
+        try {
+            dest.writeBytes(bytes)
+            return dest.absolutePath
+        } catch (e: Exception) {
+            dest.delete()
+            throw e
         }
+    }
 
-    /** 清除本地封面文件 */
-    fun deleteCachedCover(context: Context, bookId: Long) {
-        runCatching { coverFileFor(context, bookId).delete() }
+    suspend fun downloadAndCacheCover(context: Context, bookId: Long, coverUrl: String, source: String,
+                                      expectedDigest: ByteArray? = null): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = download(context, coverUrl, source) ?: return@runCatching null
+            if (expectedDigest != null && !MessageDigest.isEqual(expectedDigest,
+                    MessageDigest.getInstance("SHA-256").digest(bytes))) return@runCatching null
+            save(context, bookId, bytes)
+        }.getOrNull()
+    }
+
+    suspend fun saveCoverFromUri(context: Context, bookId: Long, uri: Uri): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+            save(context, bookId, bytes)
+        }.getOrNull()
     }
 }

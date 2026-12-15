@@ -9,9 +9,7 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PointF
-import android.graphics.Region
 import android.graphics.Shader
-import android.os.Build
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
@@ -23,11 +21,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.ui.viewinterop.AndroidView
 import com.starreader.app.data.local.HighlightNoteEntity
 import com.starreader.app.data.prefs.PageMode
@@ -50,10 +52,15 @@ import kotlin.math.min
  *    所有 `LinearGradient` 均以单位空间成员预创建并通过 `Matrix.setLocalMatrix()` 变换，`onDraw()` 内部零对象分配。
  */
 class SmoothPageCurlView(context: Context) : View(context) {
+    var renderedPosition: ReaderPosition? = null
+    var renderConfigHash: Int = 0
+
 
     interface Listener {
         fun onTurnNext()
         fun onTurnPrev()
+        fun onLongPressLine(y: Float): Boolean
+        fun onContentTap(x: Float, y: Float): Boolean
         fun onCenterTap()
         fun onViewportReady(widthPx: Int, heightPx: Int)
     }
@@ -143,6 +150,8 @@ class SmoothPageCurlView(context: Context) : View(context) {
     )
 
     init {
+        isClickable = true
+        contentDescription = "阅读菜单"
         setWillNotDraw(false)
         setLayerType(LAYER_TYPE_HARDWARE, null)
         outerShadowPaint.shader = outerShadowShader
@@ -175,6 +184,7 @@ class SmoothPageCurlView(context: Context) : View(context) {
 
     /** 程序化翻下一页（音量键 / 右侧轻点） */
     fun triggerTurnNext() {
+        if (!isEnabled) return
         val pool = bitmapPool ?: return
         if (!pool.hasNext || width <= 0 || height <= 0) return
         if (pageMode == PageMode.NONE) {
@@ -202,6 +212,7 @@ class SmoothPageCurlView(context: Context) : View(context) {
 
     /** 程序化翻上一页（音量键 / 左侧轻点） */
     fun triggerTurnPrev() {
+        if (!isEnabled) return
         val pool = bitmapPool ?: return
         if (!pool.hasPrev || width <= 0 || height <= 0) return
         if (pageMode == PageMode.NONE) {
@@ -287,7 +298,27 @@ class SmoothPageCurlView(context: Context) : View(context) {
         postInvalidateOnAnimation()
     }
 
+    override fun performClick(): Boolean {
+        super.performClick()
+        listener?.onCenterTap()
+        return true
+    }
+
+    private var consumedPress = false
+    private val longPress = Runnable {
+        if (!isHorizontalDrag && isEnabled && listener?.onLongPressLine(downY) == true) {
+            consumedPress = true
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(longPress)
+        super.onDetachedFromWindow()
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!isEnabled) return false
         if (width <= 0 || height <= 0) return false
         val pool = bitmapPool ?: return false
 
@@ -298,6 +329,9 @@ class SmoothPageCurlView(context: Context) : View(context) {
                 downX = event.x
                 downY = event.y
                 downTimeMs = event.eventTime
+                removeCallbacks(longPress)
+                consumedPress = false
+                postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
                 isHorizontalDrag = false
                 turnDirection = 0
                 pendingCommit = false
@@ -309,7 +343,9 @@ class SmoothPageCurlView(context: Context) : View(context) {
             MotionEvent.ACTION_MOVE -> {
                 velocityTracker?.addMovement(event)
                 val rawDx = downX - event.x   // 左滑翻下一页时 rawDx > 0
+                if (consumedPress) return true
                 val rawDy = event.y - downY
+                if (hypot(rawDx, rawDy) > touchSlop) removeCallbacks(longPress)
 
                 if (!isHorizontalDrag) {
                     if (abs(rawDx) > touchSlop && abs(rawDx) > abs(rawDy) * 0.55f) {
@@ -342,6 +378,8 @@ class SmoothPageCurlView(context: Context) : View(context) {
                 velocityTracker?.recycle()
                 velocityTracker = null
 
+                removeCallbacks(longPress)
+                if (consumedPress) return true
                 val dx = downX - event.x      // 左滑为正
                 val dy = event.y - downY
                 val totalDist = hypot(dx, dy)
@@ -356,9 +394,10 @@ class SmoothPageCurlView(context: Context) : View(context) {
                     if (event.actionMasked == MotionEvent.ACTION_UP) {
                         val edgeZone = width * 0.32f
                         when {
+                            listener?.onContentTap(downX, downY) == true -> Unit
                             downX < edgeZone -> triggerTurnPrev()
                             downX > width - edgeZone -> triggerTurnNext()
-                            else -> listener?.onCenterTap()
+                            else -> performClick()
                         }
                     }
                     return true
@@ -366,7 +405,7 @@ class SmoothPageCurlView(context: Context) : View(context) {
 
                 // 轻量化触发门槛：有效位移 > 8% 屏宽 或 瞬时速度 > 350 px/s
                 val distThreshold = width * 0.08f
-                val shouldCommit = when {
+                val shouldCommit = event.actionMasked == MotionEvent.ACTION_UP && when {
                     turnDirection > 0 -> (dx > distThreshold || vx < -350f) && vx < 600f
                     turnDirection < 0 -> (-dx > distThreshold || vx > 350f) && vx > -600f
                     else -> false
@@ -545,7 +584,7 @@ class SmoothPageCurlView(context: Context) : View(context) {
 
         // -------- 区域 A：正面可见区（绘 topBitmap）--------
         canvas.save()
-        clipOutPathCompat(canvas, pathCurl)
+        canvas.clipOutPath(pathCurl)
         canvas.drawBitmap(topBitmap, 0f, 0f, bitmapPaint)
         canvas.restore()
 
@@ -568,7 +607,7 @@ class SmoothPageCurlView(context: Context) : View(context) {
         // -------- 区域 C：亮白纸背卷起区（纯主题亮底 + 镜像透印 + 弧顶高光 + 11dp 内侧细暗边）--------
         canvas.save()
         canvas.clipPath(pathCurl)
-        clipOutPathCompat(canvas, pathNext)
+        canvas.clipOutPath(pathNext)
 
         // C1. 纯主题亮底色实心铺底（严禁灰暗蒙版）
         canvas.drawPath(pathCurl, backSolidPaint)
@@ -690,14 +729,7 @@ class SmoothPageCurlView(context: Context) : View(context) {
         canvas.drawPaint(paint)
     }
 
-    @Suppress("DEPRECATION")
-    private fun clipOutPathCompat(canvas: Canvas, path: Path) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            canvas.clipOutPath(path)
-        } else {
-            canvas.clipPath(path, Region.Op.DIFFERENCE)
-        }
-    }
+
 }
 
 /**
@@ -707,6 +739,9 @@ class SmoothPageCurlView(context: Context) : View(context) {
  */
 @Composable
 fun BitmapPagedReader(
+    chapterIndex: Int,
+    window: ChapterWindowCache,
+    conversionKey: Int,
     mode: PageMode,
     pages: List<PageData>,
     chapterTitle: String,
@@ -727,6 +762,7 @@ fun BitmapPagedReader(
     prevChapterTitle: String?,
     turnCommands: Flow<TurnCommand>,
     onPageStateChanged: (pageIndex: Int, totalPages: Int, charOffset: Int) -> Unit,
+    onLongPressLine: (PageLine) -> Unit,
     onMenuToggle: () -> Unit,
     onPreviousChapter: () -> Unit,
     onNextChapter: () -> Unit
@@ -738,14 +774,28 @@ fun BitmapPagedReader(
         else pages.indexOfLast { it.startChar <= initialCharOffset }.coerceAtLeast(0)
     }
 
-    var currentPage by remember(loadToken, pages) { mutableIntStateOf(initialPage) }
+    val layoutKey = loadToken to conversionKey
+    var cursor by remember { mutableStateOf(layoutKey to ReaderPosition(chapterIndex, initialPage)) }
+    val position = if (cursor.first == layoutKey && cursor.second.chapterIndex == chapterIndex)
+        cursor.second else ReaderPosition(chapterIndex, initialPage)
+    val currentPage = position.pageIndex.coerceIn(0, pages.lastIndex)
+    val latestPosition by rememberUpdatedState(position.copy(pageIndex = currentPage))
+    val latestLayoutKey by rememberUpdatedState(layoutKey)
+    val latestWindow by rememberUpdatedState(window)
+    fun setPage(page: Int) { cursor = latestLayoutKey to latestPosition.copy(pageIndex = page) }
+
     var viewportWidth by remember { mutableIntStateOf(0) }
     var viewportHeight by remember { mutableIntStateOf(0) }
 
+    var notePopup by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    var imagePopup by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
     val bitmapPool = remember { PageBitmapPool() }
     var curlViewRef by remember { mutableIntStateOf(0) }
     val viewHolder = remember { arrayOfNulls<SmoothPageCurlView>(1) }
 
+    val configHash = listOf(renderStyle, viewportWidth, viewportHeight, mode, isDark, conversionKey).hashCode()
+    val latestConfigHash by rememberUpdatedState(configHash)
+    val latestEnabled by rememberUpdatedState(enabled)
     val latestPages by rememberUpdatedState(pages)
     val latestChapterTitle by rememberUpdatedState(chapterTitle)
     val latestRenderStyle by rememberUpdatedState(renderStyle)
@@ -760,9 +810,11 @@ fun BitmapPagedReader(
     val latestGlyphVersion by rememberUpdatedState(glyphVersion)
     val latestOnNextChapter by rememberUpdatedState(onNextChapter)
     val latestOnPrevChapter by rememberUpdatedState(onPreviousChapter)
+    val latestLongPress by rememberUpdatedState(onLongPressLine)
     val latestOnMenuToggle by rememberUpdatedState(onMenuToggle)
 
     fun syncPool(targetPage: Int, w: Int, h: Int) {
+        if (!latestEnabled) return
         val list = latestPages
         if (list.isEmpty() || w <= 0 || h <= 0) return
         val safeIdx = targetPage.coerceIn(0, list.lastIndex)
@@ -772,6 +824,8 @@ fun BitmapPagedReader(
         val notes = latestHighlights
         val mv = latestGlyphVersion
 
+        val requestedPosition = latestPosition.copy(pageIndex = safeIdx)
+        val requestedConfigHash = latestConfigHash
         val currentImg = PageImage(list[safeIdx], title, style, tts, notes, mv)
         val prevImg = when {
             safeIdx > 0 -> PageImage(list[safeIdx - 1], title, style, tts, notes, mv)
@@ -785,11 +839,16 @@ fun BitmapPagedReader(
             latestCanTurnNextChapter -> PageImage(null, "下一章", style, null, emptyList(), mv)
             else -> null
         }
-        val previewImg = latestNextFirst?.let {
-            PageImage(it, latestNextTitle ?: title, style, null, emptyList(), mv)
-        }
-        bitmapPool.display(w, h, currentImg, prevImg, nextImg, previewImg) {
-            viewHolder[0]?.notifyBitmapsUpdated()
+        val previews = listOfNotNull(
+            latestPrevLast?.let { PageImage(it, latestPrevTitle ?: title, style, null, emptyList(), mv) },
+            latestNextFirst?.let { PageImage(it, latestNextTitle ?: title, style, null, emptyList(), mv) }
+        )
+        bitmapPool.display(w, h, currentImg, prevImg, nextImg, previews) {
+            viewHolder[0]?.let {
+                it.renderedPosition = requestedPosition
+                it.renderConfigHash = requestedConfigHash
+                it.notifyBitmapsUpdated()
+            }
         }
     }
 
@@ -800,18 +859,19 @@ fun BitmapPagedReader(
         }
     }
 
-    LaunchedEffect(currentPage, pages) {
+    LaunchedEffect(position, pages, enabled, loadToken) {
         val page = pages.getOrNull(currentPage)
-        if (page != null) {
+        if (page != null && enabled) {
             onPageStateChanged(currentPage, pages.size, page.startChar)
         }
     }
 
     LaunchedEffect(ttsHighlightRange, pages) {
+        if (!enabled) return@LaunchedEffect
         val range = ttsHighlightRange ?: return@LaunchedEffect
         val target = pages.indexOfLast { it.startChar <= range.first }.coerceAtLeast(0)
         if (target != currentPage) {
-            currentPage = target
+            setPage(target)
             syncPool(target, viewportWidth, viewportHeight)
         }
     }
@@ -820,7 +880,7 @@ fun BitmapPagedReader(
         val target = externalJumpRequest?.second ?: return@LaunchedEffect
         val safeTarget = target.coerceIn(0, pages.lastIndex)
         if (safeTarget != currentPage) {
-            currentPage = safeTarget
+            setPage(safeTarget)
             syncPool(safeTarget, viewportWidth, viewportHeight)
         }
     }
@@ -831,6 +891,7 @@ fun BitmapPagedReader(
         viewportHeight,
         curlViewRef,
         loadToken,
+        enabled,
         pages,
         chapterTitle,
         renderStyle,
@@ -870,7 +931,36 @@ fun BitmapPagedReader(
                     override fun onViewportReady(widthPx: Int, heightPx: Int) {
                         viewportWidth = widthPx
                         viewportHeight = heightPx
-                        syncPool(currentPage, widthPx, heightPx)
+                        syncPool(latestPosition.pageIndex, widthPx, heightPx)
+                    }
+
+                    override fun onLongPressLine(y: Float): Boolean {
+                        val page = latestPages.getOrNull(renderedPosition?.pageIndex ?: latestPosition.pageIndex) ?: return false
+                        val bodyY = y - latestRenderStyle.contentTopPx
+                        val line = page.lines.firstOrNull { bodyY in it.topY..it.bottomY } ?: return false
+                        latestLongPress(line)
+                        return true
+                    }
+
+                    override fun onContentTap(x: Float, y: Float): Boolean {
+                        val page = latestPages.getOrNull(renderedPosition?.pageIndex ?: latestPosition.pageIndex) ?: return false
+                        page.illustrationUrl?.let { imagePopup = it; return true }
+                        val style = latestRenderStyle
+                        val line = page.lines.firstOrNull {
+                            y >= style.contentTopPx + it.topY && y <= style.contentTopPx + it.bottomY
+                        } ?: return false
+                        val paint = android.graphics.Paint().apply {
+                            textSize = style.textSizePx
+                            typeface = style.typeface
+                        }
+                        for (note in line.footnotes) {
+                            val start = (note.startChar - line.startChar).coerceIn(0, line.text.length)
+                            val end = (note.endChar - line.startChar).coerceIn(start, line.text.length)
+                            val left = style.paddingLeftPx + paint.measureText(line.text, 0, start)
+                            val right = style.paddingLeftPx + paint.measureText(line.text, 0, end)
+                            if (x in left..right) { notePopup = note.text; return true }
+                        }
+                        return false
                     }
 
                     override fun onCenterTap() {
@@ -878,27 +968,43 @@ fun BitmapPagedReader(
                     }
 
                     override fun onTurnNext() {
+                        if (!latestEnabled) return
                         val list = latestPages
-                        if (currentPage < list.lastIndex) {
-                            val nextIdx = currentPage + 1
-                            currentPage = nextIdx
+                        val from = renderedPosition ?: latestPosition
+                        val target = latestWindow.resolveNext(from)
+                        if (from.pageIndex < list.lastIndex) {
+                            val nextIdx = target?.pageIndex ?: (from.pageIndex + 1)
+                            setPage(nextIdx)
+                            renderedPosition = from.copy(pageIndex = nextIdx)
                             bitmapPool.rotate(forward = true)
                             notifyBitmapsUpdated()
                             syncPool(nextIdx, viewportWidth.takeIf { it > 0 } ?: width, viewportHeight.takeIf { it > 0 } ?: height)
                         } else {
+                            renderedPosition = target ?: ReaderPosition(from.chapterIndex + 1, 0)
+                            bitmapPool.rotate(true)
+                            isEnabled = false
+                            notifyBitmapsUpdated()
                             latestOnNextChapter()
                         }
                     }
 
                     override fun onTurnPrev() {
+                        if (!latestEnabled) return
                         val list = latestPages
-                        if (currentPage > 0) {
-                            val prevIdx = currentPage - 1
-                            currentPage = prevIdx
+                        val from = renderedPosition ?: latestPosition
+                        val target = latestWindow.resolvePrev(from)
+                        if (from.pageIndex > 0) {
+                            val prevIdx = target?.pageIndex ?: (from.pageIndex - 1)
+                            setPage(prevIdx)
+                            renderedPosition = from.copy(pageIndex = prevIdx)
                             bitmapPool.rotate(forward = false)
                             notifyBitmapsUpdated()
                             syncPool(prevIdx, viewportWidth.takeIf { it > 0 } ?: width, viewportHeight.takeIf { it > 0 } ?: height)
                         } else {
+                            renderedPosition = target ?: ReaderPosition(from.chapterIndex - 1, -1)
+                            bitmapPool.rotate(false)
+                            isEnabled = false
+                            notifyBitmapsUpdated()
                             latestOnPrevChapter()
                         }
                     }
@@ -909,7 +1015,34 @@ fun BitmapPagedReader(
         update = { view ->
             viewHolder[0] = view
             view.isEnabled = enabled
+            if (view.renderedPosition == position && view.renderConfigHash == configHash) return@AndroidView
             view.updateConfig(mode, renderStyle.themeBgColor, isDark)
         }
     )
+    notePopup?.let { note ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { notePopup = null },
+            title = { androidx.compose.material3.Text("脚注") },
+            text = { androidx.compose.material3.Text(note) },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { notePopup = null }) {
+                androidx.compose.material3.Text("关闭")
+            } }
+        )
+    }
+    imagePopup?.let { path ->
+        var scale by remember(path) { androidx.compose.runtime.mutableFloatStateOf(1f) }
+        androidx.compose.ui.window.Dialog(onDismissRequest = { imagePopup = null }) {
+            coil.compose.AsyncImage(
+                model = path,
+                contentDescription = "插图预览",
+                modifier = Modifier.fillMaxSize()
+                    .pointerInput(path) {
+                        detectTransformGestures { _, _, zoom, _ ->
+                            scale = (scale * zoom).coerceIn(1f, 5f)
+                        }
+                    }
+                    .graphicsLayer { scaleX = scale; scaleY = scale }
+            )
+        }
+    }
 }

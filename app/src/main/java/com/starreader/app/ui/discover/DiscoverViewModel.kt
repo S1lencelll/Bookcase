@@ -1,6 +1,11 @@
 package com.starreader.app.ui.discover
 
 import android.app.Application
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import com.starreader.app.data.prefs.readerDataStore
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withTimeoutOrNull
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -10,6 +15,7 @@ import com.starreader.app.data.repo.ExploreLoadResult
 import com.starreader.app.data.repo.LegadoRuleEngine
 import com.starreader.app.data.repo.LegadoService
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import com.starreader.app.data.repo.SourceBook
 import kotlinx.coroutines.Dispatchers
@@ -22,10 +28,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 data class ExploreState(
@@ -41,18 +49,20 @@ data class ExploreState(
     val needLoginReason: String? = null
 )
 
-class DiscoverViewModel(application: Application) : AndroidViewModel(application) {
+class DiscoverViewModel @JvmOverloads constructor(application: Application, val comics: Boolean = false) : AndroidViewModel(application) {
 
     private val container = (application as StarReaderApp).container
     private val repository = container.repository
     private val legado = container.legadoService
 
-    val sources: StateFlow<List<LegadoSourceEntity>> = repository.observeLegadoSources()
+    val sources: StateFlow<List<LegadoSourceEntity>> = repository.observeLegadoSources().map { all -> all.filter { it.bookSourceType == (if (comics) 2 else 0) } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val enabledCount: StateFlow<Int> = repository.observeLegadoEnabledCount()
+    val enabledCount: StateFlow<Int> = sources.map { list -> list.count { it.enabled } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
+    private val _searchHint = MutableStateFlow<String?>(null)
+    val searchHint: StateFlow<String?> = _searchHint.asStateFlow()
     private val _searching = MutableStateFlow(false)
     val searching: StateFlow<Boolean> = _searching.asStateFlow()
 
@@ -83,7 +93,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
     init {
         viewModelScope.launch {
-            legado.ensureBuiltInSources(force = false)
+            if (!comics) legado.ensureBuiltInSources(force = false)
         }
     }
 
@@ -205,6 +215,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
                                 source = freshSource,
                                 loading = false,
                                 failed = true,
+                                debugInfo = result.message,
                                 needLoginReason = null
                             )
                             return@launch
@@ -230,7 +241,7 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _explore.value = state.copy(loading = false, failed = true)
+                _explore.value = state.copy(loading = false, failed = true,debugInfo=null)
             }
         }
     }
@@ -256,56 +267,241 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
     // ---------------- 聚合搜索 ----------------
 
+    private val gridKey = booleanPreferencesKey(if (comics) "comic_grid" else "discover_grid")
+    private val settings = getApplication<Application>().readerDataStore
+    val grid = settings.data.map { it[gridKey] ?: comics }
+    fun toggleGrid() = viewModelScope.launch { settings.edit { it[gridKey] = !(it[gridKey] ?: comics) } }
+    val shelf = container.database.bookDao().observeAll()
+    private val variants = androidx.compose.runtime.mutableStateMapOf<SourceBook, List<SourceBook>>()
+    fun sourcesFor(book: SourceBook) = variants[book] ?: listOf(book)
+    private var searchJob: Job? = null
+    private data class CachedBooks(val time:Long,val books:List<SourceBook>)
+    private val recentQueries=linkedMapOf<Pair<LegadoSourceEntity,String>,CachedBooks>()
+    private val mergeLock = kotlinx.coroutines.sync.Mutex()
+    private val retryJobs = mutableMapOf<String,Job>()
+
+    /** Only retry the affected source. Keep other sources, variants and pending verification cards. */
+    fun retryAfterLogin(source: LegadoSourceEntity, verified:List<SourceBook>?=null) {
+        val url=source.bookSourceUrl
+        recentQueries.keys.removeAll { it.first.bookSourceUrl==url }
+        val query=_searchedKeyword.value
+        if (query.isBlank() || !source.enabled) return
+        val original=searchJob
+        retryJobs.remove(url)?.cancel()
+        val job=viewModelScope.launch(start=kotlinx.coroutines.CoroutineStart.LAZY) {
+            _searchHint.value="正在重试 "+source.bookSourceName
+            try {
+                val fresh=repository.getLegadoSource(url)?.takeIf { it.enabled } ?: return@launch
+                val response=if (verified!=null) LegadoService.SearchSourceResult.Books(verified)
+                    else withTimeoutOrNull(12000) { legado.searchChecked(fresh,query) }
+                original?.join()
+                ensureActive()
+                if (original!==searchJob || query!=_searchedKeyword.value) return@launch
+                mergeLock.withLock {
+                    val remaining=_searchVerifyHints.value.filterNot { it.source.bookSourceUrl==url }
+                    when(response) {
+                        is LegadoService.SearchSourceResult.NeedVerify -> {
+                            _searchVerifyHints.value=remaining+SearchVerifyHint(fresh,response.verifyUrl,response.reason,response.verifyPostBody)
+                            _message.value="站点仍要求登录或验证，请检查网页提示"
+                        }
+                        is LegadoService.SearchSourceResult.Books -> {
+                            val previous=_results.value.flatMap { sourcesFor(it) }
+                            val direct=comics && com.starreader.app.data.repo.JmComic.albumUrl(query)!=null
+                            val groups=withContext(Dispatchers.Default) {
+                                SearchResults().mergeSource(previous,url,response.list,query,direct)
+                            }
+                            variants.clear()
+                            groups.forEach { group -> group.forEach { variants[it]=group } }
+                            _results.value=groups.map { it.first() }
+                            _searchVerifyHints.value=remaining
+                            if (groups.none { group -> group.any { it.sourceUrl==url } })
+                                _message.value="该源没有返回匹配结果，已保留其他来源"
+                        }
+                        null -> _message.value="该源请求超时，请稍后重试"
+                    }
+                }
+            } catch (e: CancellationException) { throw e }
+              catch (_: Exception) { _message.value="该源重试失败，请稍后再试" }
+            finally {
+                if (retryJobs[url]==coroutineContext[Job]) {
+                    retryJobs.remove(url)
+                    if (retryJobs.isEmpty()) _searchHint.value=null
+                }
+            }
+        }
+        retryJobs[url] = job
+        job.start()
+    }
+
+    fun clearSearch() {
+        val jobs=retryJobs.values.toList()
+        retryJobs.clear()
+        jobs.forEach { it.cancel() }
+        searchJob?.cancel()
+        _searchedKeyword.value = ""
+        _searching.value = false
+        _results.value = emptyList()
+        _searchVerifyHints.value = emptyList()
+        _searchHint.value = null
+        variants.clear()
+    }
+
     fun search(keyword: String) {
         val text = keyword.trim()
-        if (text.isEmpty() || _searching.value) return
-        val enabled = sources.value.filter { it.enabled }
+        if(_searching.value && text==_searchedKeyword.value) return
+        clearSearch()
+        if (text.isEmpty()) return
+        val direct = comics && com.starreader.app.data.repo.JmComic.albumUrl(text) != null
+        val enabled = sources.value.filter { it.enabled && (!direct || it.bookSourceUrl == com.starreader.app.data.repo.JmComic.SITE) }
+        if (direct && enabled.isEmpty()) {
+            _message.value = "请先在漫画源管理中启用禁漫天堂（18+）"
+            return
+        }
         if (enabled.isEmpty()) {
             _message.value = "还没有启用的书源，先到「书源管理」导入"
             return
         }
 
+        _results.value = emptyList()
+        _searchHint.value = null
+        if (direct) _searchHint.value = "禁漫天堂 · 作品直查"
         _searchedKeyword.value = text
         _searching.value = true
         _searchVerifyHints.value = emptyList()
-        viewModelScope.launch {
-            val semaphore = Semaphore(4)
-            val collected = coroutineScope {
-                enabled.map { source ->
-                    async(Dispatchers.IO) {
-                        semaphore.withPermit {
-                            runCatching { legado.searchChecked(source, text) }
-                                .getOrDefault(LegadoService.SearchSourceResult.Books(emptyList()))
-                        }
-                    }
-                }.awaitAll()
-            }
-
-            // 按「书名 + 作者」合并去重，同时收集触发搜索验证/登录拦截的书源提示
-            val merged = LinkedHashMap<String, SourceBook>()
-            val verifyHints = ArrayList<SearchVerifyHint>()
-            collected.forEach { res ->
-                when (res) {
-                    is LegadoService.SearchSourceResult.Books -> {
-                        res.list.forEach { book ->
-                            val key = "${book.name.trim()}#${book.author.trim()}"
-                            val existing = merged[key]
-                            if (existing == null || existing.coverUrl == null) {
-                                merged[key] = book
+        searchJob = viewModelScope.launch {
+            try {
+                val semaphore = Semaphore(6)
+                val firstByKey = mutableMapOf<Pair<String, String>, SourceBook>()
+                val collected = supervisorScope {
+                    enabled.map { source ->
+                        async {
+                            val cacheKey=source to text
+                            val cached=recentQueries[cacheKey]?.takeIf {
+                                !direct && android.os.SystemClock.elapsedRealtime()-it.time<90_000
                             }
+                            val response = if(cached!=null) LegadoService.SearchSourceResult.Books(cached.books) else semaphore.withPermit {
+                                try {
+                                    withTimeoutOrNull(12_000) {
+                                        withContext(Dispatchers.IO) { legado.searchChecked(source, text) }
+                                    }
+                                } catch (e: CancellationException) {
+                                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                    null
+                                } catch (_: Exception) { null }
+                            } ?: LegadoService.SearchSourceResult.Books(emptyList())
+                            if (response is LegadoService.SearchSourceResult.NeedVerify) {
+                                _searchVerifyHints.value += SearchVerifyHint(source,response.verifyUrl,response.reason,response.verifyPostBody)
+                            }
+                            if (response is LegadoService.SearchSourceResult.Books && response.list.isNotEmpty()) {
+                                if(cached==null && !direct && response.list.size<=150) {
+                                    recentQueries[cacheKey]=CachedBooks(android.os.SystemClock.elapsedRealtime(),response.list)
+                                    if(recentQueries.size>48) recentQueries.remove(recentQueries.keys.first())
+                                }
+                                val partial = withContext(Dispatchers.Default) {
+                                    val ranker = SearchResults()
+                                    ranker.rank(response.list, text).associateBy(ranker::key)
+                                }
+                                val added = mutableListOf<SourceBook>()
+                                partial.forEach { (key, book) ->
+                                    val primary = firstByKey.getOrPut(key) { added.add(book); book }
+                                    val group = (sourcesFor(primary) + book).distinctBy { it.sourceUrl }
+                                    group.forEach { variants[it] = group }
+                                }
+                                if (added.isNotEmpty()) {
+                                    val current=firstByKey.values.toList()
+                                    if(direct) _results.value=current else {
+                                        val ordered=withContext(Dispatchers.Default) { SearchResults().rank(current,text) }
+                                        if(current.size==firstByKey.size) _results.value=ordered
+                                    }
+                                }
+                            }
+                            response
                         }
-                    }
-                    is LegadoService.SearchSourceResult.NeedVerify -> {
-                        verifyHints.add(SearchVerifyHint(res.source, res.verifyUrl, res.reason, res.verifyPostBody))
+                    }.awaitAll()
+                }
+                val candidates = ArrayList<SourceBook>()
+                val verifyHints = ArrayList<SearchVerifyHint>()
+                collected.forEach { res ->
+                    when (res) {
+                        is LegadoService.SearchSourceResult.Books -> {
+                            candidates.addAll(res.list)
+                        }
+                        is LegadoService.SearchSourceResult.NeedVerify -> {
+                            verifyHints.add(SearchVerifyHint(res.source, res.verifyUrl, res.reason, res.verifyPostBody))
+                        }
                     }
                 }
-            }
 
-            _results.value = merged.values.sortedBy { it.name }
-            _searchVerifyHints.value = verifyHints
-            _searching.value = false
-            if (merged.isEmpty() && verifyHints.isEmpty()) {
-                _message.value = "没有搜到结果，可能书源规则失效或该源不支持搜索"
+                val ranker = SearchResults()
+                // 排序器会把书名与关键词统一折叠为简体再比对，所以简/繁任一字形的结果都能用原关键词打分
+                var ranked = if (direct) candidates.toList() else withContext(Dispatchers.Default) { ranker.rank(candidates, text) }
+
+                // 注意：繁体站（如哔哩轻小说）用简体关键词搜不到时，常会返回「热门推荐」列表而不是空页，
+                // 这些结果会被相关性过滤掉。因此必须以「过滤后为空」作为补搜条件，而不是「原始结果为空」。
+                if (!direct && ranked.isEmpty() && container.preferences.settings.first().autoSearchZhConvert) {
+                    val alternates = withContext(Dispatchers.Default) {
+                        val converter = com.starreader.app.data.prefs.ChineseTextConverter
+                        val s2t = com.starreader.app.data.prefs.ChineseConvertMode.S2T
+                        val t2s = com.starreader.app.data.prefs.ChineseConvertMode.T2S
+                        converter.warmUp(s2t, useTaiwanPhrases = false)
+                        converter.warmUp(t2s, useTaiwanPhrases = false)
+                        listOf(
+                            converter.convert(text, s2t, false),
+                            converter.convert(text, s2t, true),
+                            converter.convert(text, t2s, false)
+                        ).distinct().filter { it.isNotBlank() && it != text }
+                    }
+                    // 只对「返回了书单 / 没拦截」的书源补搜，避免反复触发需要验证码的站点
+                    val verifySources = verifyHints.map { it.source.bookSourceUrl }.toSet()
+                    val retrySources = enabled.filter { it.bookSourceUrl !in verifySources }
+                    for (alternate in alternates) {
+                        val extra = supervisorScope {
+                            retrySources.filterNot { src -> verifyHints.any { it.source.bookSourceUrl==src.bookSourceUrl } }.map { source ->
+                                async(Dispatchers.IO) {
+                                    semaphore.withPermit {
+                                        runCatching { withTimeoutOrNull(12000) { legado.searchChecked(source, alternate) } }
+                                            .getOrElse { error ->
+                                                if (error is CancellationException) throw error
+                                                null
+                                            }
+                                    }
+                                }
+                            }.awaitAll()
+                        }
+                        extra.forEach { res ->
+                            when (res) {
+                                is LegadoService.SearchSourceResult.Books -> candidates.addAll(res.list)
+                                is LegadoService.SearchSourceResult.NeedVerify -> if (verifyHints.none { it.source.bookSourceUrl == res.source.bookSourceUrl }) {
+                                    verifyHints.add(SearchVerifyHint(res.source, res.verifyUrl, res.reason, res.verifyPostBody))
+                                }
+                                null -> Unit
+                            }
+                        }
+                        ranked = withContext(Dispatchers.Default) { ranker.rank(candidates, text) }
+                        if (ranked.isNotEmpty()) {
+                            _searchHint.value = "已自动用另一字形补搜：$alternate"
+                            break
+                        }
+                    }
+                }
+                val matches = withContext(Dispatchers.Default) {
+                    val grouped = candidates.groupBy(ranker::key)
+                    ranked.associateWith { book ->
+                        (listOf(book) + grouped[ranker.key(book)].orEmpty()).distinctBy { it.sourceUrl }
+                    }
+                }
+                matches.values.forEach { group -> group.forEach { variants[it] = group } }
+                _results.value = ranked
+                _searchVerifyHints.value = verifyHints
+                if (ranked.isEmpty() && verifyHints.isEmpty()) {
+                    _message.value = if (direct) "未取得作品信息，请检查编号、网络和站点验证状态" else if (candidates.isNotEmpty()) {
+                        "书源返回了 ${candidates.size} 条结果，但都与「$text」不相关，换个关键词试试"
+                    } else {
+                        "未搜到相关书籍"
+                    }
+                }
+            } finally {
+                if (searchJob == coroutineContext[Job]) _searching.value = false
             }
         }
     }
@@ -391,42 +587,61 @@ class DiscoverViewModel(application: Application) : AndroidViewModel(application
 
     fun cleanInvalid() {
         viewModelScope.launch {
-            val removed = repository.deleteInvalidLegadoSources()
+            val removed = repository.deleteInvalidLegadoSources(if (comics) 2 else 0)
             _message.value = if (removed > 0) "已清理 $removed 个失效书源" else "没有可清理的失效书源"
         }
     }
 
     // ---------------- 加入书架 ----------------
 
+    fun visit(entry: com.starreader.app.data.local.BrowsingHistoryEntity) {
+        viewModelScope.launch { repository.shelfDao.visit(entry) }
+    }
+
+    private val pendingAdds = mutableSetOf<String>()
     fun addToShelf(book: SourceBook, onDone: (String) -> Unit) {
+        if (!pendingAdds.add(book.bookUrl)) {
+            onDone("正在加入书架")
+            return
+        }
         viewModelScope.launch {
-            val source = sources.value.firstOrNull { it.bookSourceUrl == book.sourceUrl }
-            if (source == null) {
-                onDone("找不到该书源，可能已删除")
-                return@launch
-            }
-            val (enrichedBook, chapters) = withContext(Dispatchers.IO) {
-                val info = runCatching { legado.loadBookInfo(source, book.bookUrl) }.getOrNull()
-                val tocUrl = info?.bookUrl?.takeIf { it.isNotBlank() } ?: book.bookUrl
-                val covers = (listOfNotNull(book.coverUrl, info?.coverUrl) + info?.alternativeCoverUrls.orEmpty())
-                    .filter { LegadoRuleEngine.isValidCoverUrl(it) }.distinct()
-                val mergedBook = book.copy(
-                    bookUrl = tocUrl,
-                    author = book.author.ifBlank { info?.author.orEmpty() },
-                    coverUrl = covers.firstOrNull(),
-                    alternativeCoverUrls = covers.drop(1),
-                    intro = book.intro ?: info?.intro
-                )
-                val list = runCatching { legado.loadToc(source, tocUrl) }.getOrDefault(emptyList())
-                mergedBook to list
-            }
-            if (chapters.isEmpty()) {
-                onDone("目录解析失败，书源规则可能不兼容")
-                return@launch
-            }
-            val result = runCatching { repository.importLegadoBook(source, enrichedBook, chapters) }
-            result.onSuccess { onDone("已加入书架（${chapters.size} 章）") }
-                .onFailure { onDone("加入失败：${it.message}") }
+            try {
+                if (repository.shelfDao.owned(book.bookUrl, book.name, book.author)) {
+                    onDone("已在书架")
+                    return@launch
+                }
+                val source = repository.getLegadoSource(book.sourceUrl)
+                if (source == null) {
+                    onDone("找不到该书源，可能已删除")
+                    return@launch
+                }
+                val (enrichedBook, chapters) = withContext(Dispatchers.IO) {
+                    val info = runCatching { legado.loadBookInfo(source, book.bookUrl) }.getOrNull()
+                    val tocUrl = info?.bookUrl?.takeIf { it.isNotBlank() } ?: book.bookUrl
+                    val covers = (listOfNotNull(book.coverUrl, info?.coverUrl) + info?.alternativeCoverUrls.orEmpty() + book.alternativeCoverUrls)
+                        .filter { LegadoRuleEngine.isValidCoverUrl(it) }.distinct()
+                    val mergedBook = book.copy(
+                        bookUrl = tocUrl,
+                        author = book.author.ifBlank { info?.author.orEmpty() },
+                        coverUrl = covers.firstOrNull(),
+                        alternativeCoverUrls = covers.drop(1),
+                        intro = book.intro ?: info?.intro
+                    )
+                    val list = legado.loadToc(source, tocUrl)
+                    mergedBook to list
+                }
+                if (chapters.isEmpty()) {
+                    onDone("目录解析失败，书源规则可能不兼容")
+                    return@launch
+                }
+                val entry = book.visitEntry()
+                val position = repository.shelfDao.find(entry.entryKey)?.chapter ?: 0
+                repository.importLegadoBook(source, enrichedBook, chapters, book.bookUrl, position)
+                repository.shelfDao.forget(entry.entryKey)
+                onDone("已加入书架（${chapters.size} 章）")
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { onDone("加入失败：${e.message}") }
+            finally { pendingAdds.remove(book.bookUrl) }
         }
     }
 }

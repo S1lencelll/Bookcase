@@ -8,6 +8,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -58,7 +59,7 @@ private val DarkColors = darkColorScheme(
     surfaceContainer = Color(0xFF1C1934),
     surfaceContainerHigh = Color(0xFF24203D),
     outline = Color(0xFF34304F),
-    outlineVariant = Color(0xFF2A2644),
+    outlineVariant = Color(0xFF2C2645),
     error = Color(0xFFFF8FAB)
 )
 
@@ -86,13 +87,15 @@ private val StarShapes = Shapes(
 
 @Composable
 fun StarReaderTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = appDarkMode(),
     content: @Composable () -> Unit
 ) {
-    MaterialTheme(
-        colorScheme = if (darkTheme) DarkColors else LightColors,
-        typography = StarTypography,
-        shapes = StarShapes,
-        content = content
-    )
+    CompositionLocalProvider(LocalStarDarkTheme provides darkTheme) {
+        MaterialTheme(
+            colorScheme = if (darkTheme) DarkColors else LightColors,
+            typography = StarTypography,
+            shapes = StarShapes,
+            content = content
+        )
+    }
 }

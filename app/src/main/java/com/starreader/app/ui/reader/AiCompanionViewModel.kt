@@ -76,6 +76,7 @@ class AiCompanionViewModel(
             val payload = buildPayload(profile.systemPrompt)
             client.streamChat(profile, payload).collect { event ->
                 when (event) {
+                    is AiStreamEvent.Tools, is AiStreamEvent.Usage -> Unit
                     is AiStreamEvent.Delta -> appendToLast(event.text, null)
                     is AiStreamEvent.Reasoning -> appendToLast(null, event.text)
                     AiStreamEvent.Done -> _busy.value = false

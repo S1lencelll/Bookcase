@@ -77,6 +77,12 @@ object InlineGlyphStore {
     /** O(1) 同步获取整页插画内存缓存 */
     fun getCachedIllustration(pathOrUrl: String): Bitmap? = illustrationCache.get(pathOrUrl)
 
+    fun clearMemoryCache() {
+        memoryCache.evictAll()
+        illustrationCache.evictAll()
+        failedIllustrations.clear()
+    }
+
     fun isIllustrationFailed(pathOrUrl: String): Boolean = pathOrUrl in failedIllustrations
 
     /**

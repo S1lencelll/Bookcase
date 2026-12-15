@@ -17,12 +17,27 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import coil.imageLoader
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import com.starreader.app.ui.stats.StatsFormat
 
+data class ProfileReadingSummary(val bookCount: Int = 0, val readSeconds: Long = 0, val streakDays: Long = 0)
+
+@OptIn(coil.annotation.ExperimentalCoilApi::class)
 class ProfileViewModel(application: Application) : AndroidViewModel(application) {
 
     private val container = (application as StarReaderApp).container
     private val preferences = container.preferences
     private val webDavClient = container.webDavClient
+
+    val readingSummary = combine(container.repository.books, container.repository.observeReadingLogs()) { books, logs ->
+        val activeDates = logs.asSequence().filter { it.readDurationSec + it.listenDurationSec > 0 }
+            .map { it.dateKey }.toSet()
+        ProfileReadingSummary(books.size, logs.sumOf { it.readDurationSec }, StatsFormat.streakDays(activeDates))
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ProfileReadingSummary())
+
+    private val cacheFolders = listOf("tts_cache", "inline_glyphs", "chapter_illustrations")
 
     val webDavSettings: StateFlow<WebDavSettings> = container.aiPreferences.webDav
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), WebDavSettings())
@@ -49,8 +64,10 @@ class ProfileViewModel(application: Application) : AndroidViewModel(application)
     fun refreshCache() {
         viewModelScope.launch {
             _cacheBytes.value = withContext(Dispatchers.IO) {
-                val dir = File(getApplication<Application>().cacheDir, "tts_cache")
-                dir.listFiles()?.sumOf { it.length() } ?: 0L
+                val app = getApplication<Application>()
+                cacheFolders.sumOf { folder ->
+                    File(app.cacheDir, folder).listFiles()?.sumOf { it.length() } ?: 0L
+                } + (app.imageLoader.diskCache?.size ?: 0L)
             }
         }
     }
@@ -58,7 +75,13 @@ class ProfileViewModel(application: Application) : AndroidViewModel(application)
     fun clearCache() {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
-                File(getApplication<Application>().cacheDir, "tts_cache").listFiles()?.forEach { it.delete() }
+                val app = getApplication<Application>()
+                cacheFolders.forEach { folder ->
+                    File(app.cacheDir, folder).listFiles()?.filter { it.isFile }?.forEach { it.delete() }
+                }
+                app.imageLoader.diskCache?.clear()
+                app.imageLoader.memoryCache?.clear()
+                com.starreader.app.ui.reader.InlineGlyphStore.clearMemoryCache()
             }
             refreshCache()
             _message.value = "缓存已清理"

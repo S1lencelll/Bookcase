@@ -42,6 +42,11 @@ data class AiMessageEntity(
     val content: String,
     /** 思考模型的 reasoning_content，折叠展示 */
     val reasoning: String? = null,
+    val attachmentsJson: String? = null,
+    val modelName: String? = null,
+    @androidx.room.ColumnInfo(defaultValue = "0") val promptTokens: Int = 0,
+    @androidx.room.ColumnInfo(defaultValue = "0") val completionTokens: Int = 0,
+    @androidx.room.ColumnInfo(defaultValue = "0") val cachedTokens: Int = 0,
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -87,6 +92,9 @@ interface AiMessageDao {
 
     @Query("UPDATE ai_messages SET content = :content, reasoning = :reasoning WHERE id = :id")
     suspend fun updateContent(id: Long, content: String, reasoning: String?)
+
+    @Query("DELETE FROM ai_messages WHERE id = :id")
+    suspend fun delete(id: Long)
 
     @Query("DELETE FROM ai_messages WHERE sessionId = :sessionId")
     suspend fun deleteBySession(sessionId: Long)

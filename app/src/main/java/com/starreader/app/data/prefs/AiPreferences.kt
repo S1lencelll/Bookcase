@@ -25,6 +25,9 @@ data class AiProfile(
     val normalizedBaseUrl: String
         get() = baseUrl.trim().trimEnd('/')
 
+    val supportsThinkingToggle: Boolean
+        get() = runCatching { java.net.URI(normalizedBaseUrl).host.equals("api.deepseek.com", true) }.getOrDefault(false)
+
     val chatCompletionsUrl: String
         get() = if (normalizedBaseUrl.endsWith("/chat/completions")) {
             normalizedBaseUrl
@@ -34,7 +37,7 @@ data class AiProfile(
 
     companion object {
         const val DEFAULT_SYSTEM_PROMPT =
-            "你是「S1lence 的书屋」里的伴读助手，语气自然、克制，像一位读过很多书的朋友。" +
+            "你是「星阅」里的伴读助手，语气自然、克制，像一位读过很多书的朋友。" +
                 "回答小说相关内容时，优先结合当前书名、章节与选中段落；不确定的地方直说，不要编造剧情。"
     }
 }

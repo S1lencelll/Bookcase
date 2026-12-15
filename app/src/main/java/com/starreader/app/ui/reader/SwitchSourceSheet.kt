@@ -1,5 +1,7 @@
 package com.starreader.app.ui.reader
 
+import com.starreader.app.ui.displayAuthor
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -115,7 +117,7 @@ fun SwitchSourceSheet(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    "${item.sourceName} · ${item.author.ifBlank { "佚名" }}",
+                                    listOfNotNull(item.sourceName.takeIf { it.isNotBlank() },item.author.displayAuthor()).joinToString(" · "),
                                     fontSize = 10.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

@@ -9,7 +9,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
-        BookEntity::class,
+        BookEntity::class, ShelfGroupEntity::class, BrowsingHistoryEntity::class,
+        OpdsCatalogEntity::class,
         ChapterEntity::class,
         BookmarkEntity::class,
         RegexRuleEntity::class,
@@ -26,11 +27,14 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AchievementEntity::class,
         AiReportEntity::class
     ],
-    version = 8,
+    version = 12,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
 
+    abstract fun opdsCatalogDao(): OpdsCatalogDao
+
+    abstract fun shelfDao(): ShelfDao
     abstract fun bookDao(): BookDao
     abstract fun chapterDao(): ChapterDao
     abstract fun bookmarkDao(): BookmarkDao
@@ -317,6 +321,45 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE books ADD COLUMN publisher TEXT")
+                db.execSQL("ALTER TABLE books ADD COLUMN epubArchivePath TEXT")
+                db.execSQL("UPDATE books SET sourceType = 'LOCAL_EPUB' WHERE sourceType = 'LOCAL_TXT' AND lower(fileName) LIKE '%.epub' AND filePath LIKE '%.txt'")
+                db.execSQL("ALTER TABLE chapters ADD COLUMN tocLevel INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE chapters ADD COLUMN richBlocksJson TEXT")
+                db.execSQL("ALTER TABLE chapters ADD COLUMN href TEXT")
+                db.execSQL("CREATE TABLE IF NOT EXISTS opds_catalogs (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, name TEXT NOT NULL, baseUrl TEXT NOT NULL, username TEXT NOT NULL, isBuiltIn INTEGER NOT NULL, createdAt INTEGER NOT NULL)")
+            }
+        }
+
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE ai_messages ADD COLUMN attachmentsJson TEXT")
+                db.execSQL("ALTER TABLE ai_messages ADD COLUMN modelName TEXT")
+                for (column in listOf("promptTokens", "completionTokens", "cachedTokens")) {
+                    db.execSQL("ALTER TABLE ai_messages ADD COLUMN $column INTEGER NOT NULL DEFAULT 0")
+                }
+            }
+        }
+
+        private val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE chapters ADD COLUMN contentRevision INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        internal val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE books ADD COLUMN markedFinished INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE books ADD COLUMN unreadFrom INTEGER NOT NULL DEFAULT -1")
+                db.execSQL("ALTER TABLE books ADD COLUMN latestTitle TEXT NOT NULL DEFAULT ''")
+                db.execSQL("CREATE TABLE shelf_groups (name TEXT NOT NULL PRIMARY KEY)")
+                db.execSQL("INSERT OR IGNORE INTO shelf_groups(name) SELECT DISTINCT groupName FROM books WHERE groupName <> ''")
+                db.execSQL("CREATE TABLE browsing_history (entryKey TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, author TEXT NOT NULL, cover TEXT, source TEXT NOT NULL, sourceUrl TEXT NOT NULL, url TEXT NOT NULL, catalogId INTEGER, summary TEXT NOT NULL, visited INTEGER NOT NULL, chapter INTEGER NOT NULL, chapterTitle TEXT NOT NULL)")
+            }
+        }
+
         fun get(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -331,7 +374,10 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_4_5,
                         MIGRATION_5_6,
                         MIGRATION_6_7,
-                        MIGRATION_7_8
+                        MIGRATION_7_8,
+                        MIGRATION_8_9,
+                        MIGRATION_9_10,
+                        MIGRATION_10_11, MIGRATION_11_12
                     )
                     .build()
                     .also { instance = it }

@@ -7,6 +7,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -23,7 +24,11 @@ import javax.net.ssl.SSLException
 /** 对话消息（只保留接口需要的最小字段） */
 data class ChatMessage(
     val role: String,
-    val content: String
+    val content: String,
+    val images: List<String> = emptyList(),
+    val toolCalls: JSONArray? = null,
+    val toolCallId: String? = null,
+    val reasoning: String? = null
 ) {
     companion object {
         fun system(content: String) = ChatMessage("system", content)
@@ -32,6 +37,15 @@ data class ChatMessage(
     }
 }
 
+data class ChatUsage(val prompt: Int = 0, val completion: Int = 0, val cached: Int = 0)
+
+data class ChatOptions(
+    val tools: JSONArray? = null,
+    val maxTokens: Int? = null,
+    val includeUsage: Boolean = false,
+    val thinking: Boolean? = null
+)
+
 /** 流式事件 */
 sealed interface AiStreamEvent {
     /** 正文增量 */
@@ -39,6 +53,9 @@ sealed interface AiStreamEvent {
 
     /** 思考模型（DeepSeek-R1 / o1 等）的 reasoning_content 增量 */
     data class Reasoning(val text: String) : AiStreamEvent
+
+    data class Tools(val changes: JSONArray) : AiStreamEvent
+    data class Usage(val usage: ChatUsage) : AiStreamEvent
 
     data object Done : AiStreamEvent
 
@@ -56,9 +73,10 @@ class AiClient(
     /** 流式对话：逐字返回，取消 Flow 即中断请求 */
     fun streamChat(
         profile: AiProfile,
-        messages: List<ChatMessage>
+        messages: List<ChatMessage>,
+        options: ChatOptions = ChatOptions()
     ): Flow<AiStreamEvent> = callbackFlow {
-        val body = buildRequestBody(profile, messages, stream = true)
+        val body = buildRequestBody(profile, messages, stream = true, options = options)
         val request = Request.Builder()
             .url(profile.chatCompletionsUrl)
             .header("Authorization", "Bearer ${profile.apiKey}")
@@ -106,7 +124,7 @@ class AiClient(
         worker.start()
 
         awaitClose { runCatching { call.cancel() } }
-    }.buffer(Channel.UNLIMITED)
+    }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
 
     /** 非流式补全（用于摘要、人物卡、润色这类一次性任务；若中转站仅支持流式或返回空正文则自动回退流式聚合） */
     suspend fun complete(
@@ -137,6 +155,7 @@ class AiClient(
             var streamErr: String? = null
             streamChat(profile, messages).collect { event ->
                 when (event) {
+                    is AiStreamEvent.Tools, is AiStreamEvent.Usage -> Unit
                     is AiStreamEvent.Delta -> sb.append(event.text)
                     is AiStreamEvent.Failed -> streamErr = event.message
                     else -> Unit
@@ -251,14 +270,24 @@ class AiClient(
     private fun buildRequestBody(
         profile: AiProfile,
         messages: List<ChatMessage>,
-        stream: Boolean
+        stream: Boolean,
+        options: ChatOptions = ChatOptions()
     ): okhttp3.RequestBody {
         val array = JSONArray()
         messages.forEach { message ->
             array.put(
                 JSONObject().apply {
                     put("role", message.role)
-                    put("content", message.content)
+                    val content = if (message.images.isEmpty()) message.content else JSONArray().apply {
+                        if (message.content.isNotBlank()) put(JSONObject().put("type", "text").put("text", message.content))
+                        message.images.forEach { url ->
+                            put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", url)))
+                        }
+                    }
+                    put("content", content)
+                    message.toolCalls?.let { put("tool_calls", it) }
+                    message.toolCallId?.let { put("tool_call_id", it) }
+                    message.reasoning?.let { put("reasoning_content", it) }
                 }
             )
         }
@@ -266,6 +295,12 @@ class AiClient(
             put("model", profile.modelId)
             put("messages", array)
             put("stream", stream)
+            options.tools?.takeIf { it.length() > 0 }?.let { put("tools", it) }
+            options.maxTokens?.let { put("max_tokens", it) }
+            if (profile.supportsThinkingToggle) options.thinking?.let {
+                put("thinking", JSONObject().put("type", if (it) "enabled" else "disabled"))
+            }
+            if (stream && options.includeUsage) put("stream_options", JSONObject().put("include_usage", true))
             put("temperature", profile.temperature.toDouble().coerceIn(0.0, 2.0))
         }
         return json.toString().toRequestBody(JSON)
@@ -287,12 +322,20 @@ class AiClient(
             return listOf(AiStreamEvent.Failed(message))
         }
 
+        val events = ArrayList<AiStreamEvent>(4)
+        json.optJSONObject("usage")?.let {
+            events.add(AiStreamEvent.Usage(ChatUsage(
+                it.optInt("prompt_tokens"), it.optInt("completion_tokens"),
+                it.optJSONObject("prompt_tokens_details")?.optInt("cached_tokens")
+                    ?: it.optInt("prompt_cache_hit_tokens")
+            )))
+        }
         val delta = json.optJSONArray("choices")
             ?.optJSONObject(0)
             ?.optJSONObject("delta")
-            ?: return emptyList()
+            ?: return events
 
-        val events = ArrayList<AiStreamEvent>(2)
+        delta.optJSONArray("tool_calls")?.let { events.add(AiStreamEvent.Tools(it)) }
         val reasoning = delta.safeOptString("reasoning_content")
         if (reasoning.isNotEmpty()) events.add(AiStreamEvent.Reasoning(reasoning))
 

@@ -44,18 +44,28 @@ class AiRepository(database: AppDatabase) {
         sessionDao.delete(id)
     }
 
+    suspend fun deleteMessage(id: Long) = messageDao.delete(id)
+
     suspend fun appendMessage(
         sessionId: Long,
         role: String,
         content: String,
-        reasoning: String? = null
+        reasoning: String? = null,
+        attachmentsJson: String? = null,
+        modelName: String? = null,
+        usage: com.starreader.app.net.ChatUsage = com.starreader.app.net.ChatUsage()
     ): Long = withContext(Dispatchers.IO) {
         val id = messageDao.insert(
             AiMessageEntity(
                 sessionId = sessionId,
                 role = role,
                 content = content,
-                reasoning = reasoning
+                reasoning = reasoning,
+                attachmentsJson = attachmentsJson,
+                modelName = modelName,
+                promptTokens = usage.prompt,
+                completionTokens = usage.completion,
+                cachedTokens = usage.cached
             )
         )
         sessionDao.touch(sessionId)

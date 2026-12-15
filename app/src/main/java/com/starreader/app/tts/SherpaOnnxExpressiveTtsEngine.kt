@@ -100,6 +100,7 @@ class SherpaOnnxExpressiveTtsEngine(
                 )
 
             runCatching {
+                modelManager.runtime.load()
                 val created = OfflineTts(assetManager = null, config = ttsConfig)
                 offlineTts = created
                 loadedModelId = targetId

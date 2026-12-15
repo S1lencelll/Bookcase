@@ -41,12 +41,16 @@ object WebNovelParser {
         }
 
         val entries = links
-            .map { (text, href) -> text.trim() to absUrl(baseUrl, href.trim()) }
+            .map { (text, href) ->
+                text.trim() to if (ChapterLinkRepair.placeholder(href)) ChapterLinkRepair.pending(text)
+                    else absUrl(baseUrl, href.trim())
+            }
             .filter { (text, href) ->
                 text.isNotEmpty() &&
                     href.isNotBlank() &&
                     !href.startsWith("javascript", ignoreCase = true) &&
-                    (href.startsWith("http://", ignoreCase = true) || href.startsWith("https://", ignoreCase = true))
+                    (href.startsWith("http://", ignoreCase = true) || href.startsWith("https://", ignoreCase = true) ||
+                        (ChapterLinkRepair.placeholder(href) && (ChapterLinkRepair.numbered(text) || !rule?.tocSelector.isNullOrBlank())))
             }
             .distinctBy { it.second }
             .map { (text, href) -> TocEntry(text.take(60), href) }
@@ -75,7 +79,7 @@ object WebNovelParser {
         val target = container ?: doc.body() ?: return ""
         target.select("script,style,iframe,ins,noscript").remove()
         // 保留 1em 防爬行内图片字（替换为 ⟦g:URL⟧ 供阅读页原样内联渲染）
-        com.starreader.app.ui.reader.InlineGlyphStore.replaceInlineGlyphImages(target, baseUrl)
+        if(target.selectFirst("img")!=null) com.starreader.app.ui.reader.InlineGlyphStore.replaceInlineGlyphImages(target, baseUrl)
 
         // 优先按 <p> 段落取，避免把导航文字拼进来
         val paragraphs = target.select("p")
@@ -144,13 +148,20 @@ object WebNovelParser {
         val cleaned = doc.clone()
         cleaned.select("header, nav, footer, aside, script, style, noscript").remove()
 
+        // Some sites render desktop and mobile copies below a separate latest-chapters block.
+        val full=cleaned.select(".chapterlist .all > ul,.chapterlist > ul").map {extractCandidateLinks(it,baseUrl)}
+            .maxByOrNull {it.size}
+        if(!full.isNullOrEmpty() && full.any {ChapterLinkRepair.numbered(it.first)}) return full
+
         val candidates = cleaned.select("dl, ul, ol, div, section, article, table")
         var bestLinks: List<Pair<String, String>> = emptyList()
         var bestScore = Double.NEGATIVE_INFINITY
 
         candidates.forEach { element ->
             val rawLinks = extractCandidateLinks(element, baseUrl)
-            if (rawLinks.size < 3) return@forEach
+            if (rawLinks.size < 3 && !(rawLinks.isNotEmpty() &&
+                TOC_CONTAINER_HINT.containsMatchIn(element.id()+" "+element.className()) &&
+                rawLinks.all {CHAPTER_LINK_REGEX.containsMatchIn(it.first)})) return@forEach
 
             val chapterHits = rawLinks.count { (text, _) -> CHAPTER_LINK_REGEX.containsMatchIn(text) }
             val hitRatio = chapterHits.toDouble() / rawLinks.size.toDouble()
@@ -223,10 +234,16 @@ object WebNovelParser {
         return rawElements
             .mapNotNull { a ->
                 val text = a.text().trim()
-                val href = a.attr("href").trim()
-                if (text.isEmpty() || href.isEmpty()) return@mapNotNull null
-                if (href.startsWith("#") || href.startsWith("javascript", ignoreCase = true)) return@mapNotNull null
-                if (NOISE_LINK_REGEX.matches(text)) return@mapNotNull null
+                val href = a.attr("href").trim().let { raw ->
+                    if(!ChapterLinkRepair.placeholder(raw)) raw else {
+                        val dest=Regex("""^(?:window\.)?location(?:\.href)?\s*=\s*['"]([^'"]+)['"];?$""")
+                            .matchEntire(a.attr("onclick").trim())?.groupValues?.get(1)
+                        dest?.takeIf {it.startsWith("/") && !it.startsWith("//")} ?: raw
+                    }
+                }
+                if (text.isEmpty()) return@mapNotNull null
+                if (ChapterLinkRepair.placeholder(href)) return@mapNotNull if (ChapterLinkRepair.numbered(text)) text to href else null
+                if (NOISE_LINK_REGEX.matches(text.filter {it.isLetterOrDigit()})) return@mapNotNull null
                 val abs = absUrl(baseUrl, href)
                 if (!abs.startsWith("http://", true) && !abs.startsWith("https://", true)) return@mapNotNull null
                 text to abs
@@ -235,6 +252,8 @@ object WebNovelParser {
 
     /** 正文启发式：文本量最大且 <p> 最多的容器 */
     private fun heuristicContent(doc: Document): Element? {
+        doc.select("#chaptercontent,#ChapterContent,#BookText,#content,.read-content,.readcontent,.chapter-content,.novel_content,#nr1")
+            .filter {it.text().length>=80 && it.select("a").size<6}.maxByOrNull {it.text().length}?.let {return it}
         val candidates = doc.select("article,section,div,td")
         var best: Element? = null
         var bestScore = 0

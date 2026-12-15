@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlin.math.roundToInt
 
@@ -67,6 +68,8 @@ object ReaderThemes {
     fun of(index: Int): ReaderTheme = all.getOrElse(index) { all.first() }
 }
 
+enum class ChineseConvertMode(val label: String) { NONE("原样"), T2S("繁转简"), S2T("简转繁") }
+
 /** 全部阅读偏好 */
 data class ReaderSettings(
     val fontSize: Int = 18,
@@ -96,7 +99,11 @@ data class ReaderSettings(
     /** 内置精选字体预设 */
     val fontPreset: ReaderFontPreset = ReaderFontPreset.DEFAULT,
     /** 自定义字体本地路径（非空时优先于内置预设） */
-    val customFontPath: String = ""
+    val customFontPath: String = "",
+    val chineseConvertMode: ChineseConvertMode = ChineseConvertMode.NONE,
+    val convertTaiwanPhrases: Boolean = true,
+    val autoSearchZhConvert: Boolean = true,
+    val chineseConvertOverride: ChineseConvertMode? = null
 ) {
     val theme: ReaderTheme get() = ReaderThemes.of(themeIndex)
 
@@ -121,6 +128,11 @@ enum class TtsEngineKind(val label: String) {
     SHERPA("Sherpa 离线 AI"),
     CUSTOM_HTTP("自定义云端语音");
 
+    companion object {
+        val default: TtsEngineKind
+            get() = if (com.starreader.app.BuildConfig.EDGE_CLIENT_ID.isBlank()) SYSTEM else EDGE
+    }
+
     fun toEngineType(): com.starreader.app.tts.TtsEngineType = when (this) {
         EDGE -> com.starreader.app.tts.TtsEngineType.EDGE_ONLINE
         SYSTEM -> com.starreader.app.tts.TtsEngineType.SYSTEM_LOCAL
@@ -143,7 +155,7 @@ data class TtsSettings(
     val speed: Float = 1.0f,
     /** 音调偏移，单位 Hz，范围 -10 ~ +15 */
     val pitchHz: Int = 0,
-    val engine: TtsEngineKind = TtsEngineKind.EDGE,
+    val engine: TtsEngineKind = TtsEngineKind.default,
     /** 旁白 / 对话双音色分轨开关（默认开启） */
     val dualRoleEnabled: Boolean = true,
     /** 本地上下文多角色演播开关（默认开启，免 API Key） */
@@ -222,8 +234,38 @@ class ReaderPreferences(context: Context) {
                 .coerceIn(0, ReaderThemes.all.lastIndex),
             volumeKeyTurnPage = prefs[KEY_VOLUME_KEY_TURN] ?: true,
             fontPreset = ReaderFontPreset.entries.getOrElse(prefs[KEY_FONT_PRESET] ?: 0) { ReaderFontPreset.DEFAULT },
-            customFontPath = prefs[KEY_CUSTOM_FONT_PATH] ?: ""
+            customFontPath = prefs[KEY_CUSTOM_FONT_PATH] ?: "",
+            chineseConvertMode = ChineseConvertMode.entries.getOrElse(prefs[KEY_CHINESE_MODE] ?: 0) { ChineseConvertMode.NONE },
+            convertTaiwanPhrases = prefs[KEY_TAIWAN_PHRASES] ?: true,
+            autoSearchZhConvert = prefs[KEY_AUTO_ZH_SEARCH] ?: true
         )
+    }
+
+    private fun bookChineseKey(bookId: Long) = stringPreferencesKey("book_chinese_mode_$bookId")
+
+    fun settingsForBook(bookId: Long): Flow<ReaderSettings> {
+        val key = bookChineseKey(bookId)
+        val overrideMode = store.data.map { prefs ->
+            ChineseConvertMode.entries.firstOrNull { it.name == prefs[key] }
+        }
+        return settings.combine(overrideMode) { global, mode ->
+            global.copy(chineseConvertMode = mode ?: global.chineseConvertMode, chineseConvertOverride = mode)
+        }
+    }
+
+    suspend fun setBookChineseConvertMode(bookId: Long, mode: ChineseConvertMode?) {
+        val key = bookChineseKey(bookId)
+        store.edit { prefs -> if (mode == null) prefs.remove(key) else prefs[key] = mode.name }
+    }
+
+    suspend fun setChineseConvertMode(mode: ChineseConvertMode) {
+        store.edit { it[KEY_CHINESE_MODE] = mode.ordinal }
+    }
+    suspend fun setConvertTaiwanPhrases(enabled: Boolean) {
+        store.edit { it[KEY_TAIWAN_PHRASES] = enabled }
+    }
+    suspend fun setAutoSearchZhConvert(enabled: Boolean) {
+        store.edit { it[KEY_AUTO_ZH_SEARCH] = enabled }
     }
 
     suspend fun setFontSize(size: Int) {
@@ -311,7 +353,7 @@ class ReaderPreferences(context: Context) {
                 1 -> TtsEngineKind.SYSTEM
                 2 -> TtsEngineKind.SHERPA
                 3 -> TtsEngineKind.CUSTOM_HTTP
-                else -> TtsEngineKind.EDGE
+                else -> TtsEngineKind.default
             },
             dualRoleEnabled = prefs[KEY_TTS_DUAL_ROLE] ?: true,
             multiRoleEnabled = prefs[KEY_TTS_MULTI_ROLE] ?: true,
@@ -441,6 +483,9 @@ class ReaderPreferences(context: Context) {
         const val MAX_H_PADDING = 36
         const val DEFAULT_VOICE = "zh-CN-YunxiNeural"
         const val DEFAULT_DIALOGUE_VOICE = "zh-CN-XiaoyiNeural"
+        private val KEY_CHINESE_MODE = intPreferencesKey("chinese_convert_mode")
+        private val KEY_TAIWAN_PHRASES = booleanPreferencesKey("convert_taiwan_phrases")
+        private val KEY_AUTO_ZH_SEARCH = booleanPreferencesKey("auto_search_zh_convert")
         private val KEY_FONT_SIZE = intPreferencesKey("font_size")
         private val KEY_LINE_SPACING = intPreferencesKey("line_spacing")
         private val KEY_THEME = intPreferencesKey("theme_index")

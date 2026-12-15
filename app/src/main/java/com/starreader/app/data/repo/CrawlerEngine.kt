@@ -213,14 +213,16 @@ class CrawlerEngine(
             ?: return Outcome(skipped = true, success = true)
 
         // 断点续爬
-        if (!chapter.cachedContent.isNullOrBlank()) {
+        if (repository.hasCurrentContent(chapter)) {
             return Outcome(skipped = true, success = true)
         }
 
         var attempt = 0
         while (attempt <= MAX_RETRY) {
             val text = runCatching { repository.readChapter(bookId, index) }.getOrDefault("")
-            if (text.isNotBlank()) return Outcome(skipped = false, success = true)
+            val updated = repository.getChapter(bookId, index)
+            if (updated == null || !ChapterLinkRepair.sameEntry(chapter, updated)) return Outcome(false, false)
+            if (text.isNotBlank() && repository.hasCurrentContent(updated)) return Outcome(false, true)
 
             if (attempt < MAX_RETRY) {
                 // 1s → 2s 指数退避
@@ -229,7 +231,6 @@ class CrawlerEngine(
             attempt++
         }
 
-        runCatching { repository.markChapterDownloadStatus(bookId, index, 2) }
         return Outcome(skipped = false, success = false)
     }
 

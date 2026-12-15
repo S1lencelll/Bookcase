@@ -22,6 +22,24 @@ object StatsFormat {
     private val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
     private val weekdayNames = arrayOf("周日", "周一", "周二", "周三", "周四", "周五", "周六")
 
+    fun streakDays(activeDates: Set<String>): Long {
+        val format = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val calendar = Calendar.getInstance()
+        if (format.format(calendar.time) !in activeDates) calendar.add(Calendar.DAY_OF_YEAR, -1)
+        var streak = 0L
+        while (streak < 3650 && format.format(calendar.time) in activeDates) {
+            streak++
+            calendar.add(Calendar.DAY_OF_YEAR, -1)
+        }
+        return streak
+    }
+
+    fun compactCount(count: Long): String = when {
+        count >= 100_000_000 -> String.format(Locale.CHINA, "%.1f亿", count / 100_000_000.0)
+        count >= 10_000 -> String.format(Locale.CHINA, "%.1f万", count / 10_000.0)
+        else -> count.toString()
+    }
+
     fun formatDuration(seconds: Long): String {
         if (seconds <= 0L) return "0 分钟"
         val hours = seconds / 3600

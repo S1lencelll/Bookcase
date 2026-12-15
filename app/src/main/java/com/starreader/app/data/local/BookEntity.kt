@@ -64,17 +64,27 @@ data class BookEntity(
     /** 书籍详情页地址 */
     val bookInfoUrl: String? = null,
     /** 简介 */
-    val intro: String? = null
+    val intro: String? = null,
+    val publisher: String? = null,
+    val epubArchivePath: String? = null,
+    @androidx.room.ColumnInfo(defaultValue = "0") val markedFinished: Boolean = false,
+    @androidx.room.ColumnInfo(defaultValue = "-1") val unreadFrom: Int = -1,
+    @androidx.room.ColumnInfo(defaultValue = "''") val latestTitle: String = ""
 ) {
+    val newChapters: Int get() = if (unreadFrom < 0 || markedFinished) 0 else (chapterCount - unreadFrom).coerceAtLeast(0)
+    val finished: Boolean get() = markedFinished || (!isWebNovel && progressPercent >= .999f)
     /** 书架展示用的一句话进度，例如「读至第 18 章 · 12.5%」 */
     val progressLabel: String
-        get() = "读至第 ${(lastReadChapterIndex + 1).coerceAtMost(chapterCount.coerceAtLeast(1))} 章 · ${"%.1f".format(progressPercent * 100f)}%"
+        get() = if (isComic) "第 ${lastReadChapterIndex+1} 话 · 第 ${lastReadOffset+1} 页" else "读至第 ${(lastReadChapterIndex + 1).coerceAtMost(chapterCount.coerceAtLeast(1))} 章 · ${"%.1f".format(progressPercent * 100f)}%"
 
+    val isComic get() = sourceType == SOURCE_LOCAL_COMIC || sourceType == SOURCE_WEB_COMIC
     val isWebNovel: Boolean get() = sourceType == SOURCE_WEB_NOVEL
     val isEpub: Boolean get() = sourceType == SOURCE_LOCAL_EPUB
     val displayCoverPath: String? get() = coverImagePath ?: coverPath
 
     companion object {
+        const val SOURCE_LOCAL_COMIC = "LOCAL_COMIC"
+        const val SOURCE_WEB_COMIC = "WEB_COMIC"
         const val SOURCE_LOCAL_TXT = "LOCAL_TXT"
         const val SOURCE_LOCAL_EPUB = "LOCAL_EPUB"
         const val SOURCE_WEB_NOVEL = "WEB_NOVEL"

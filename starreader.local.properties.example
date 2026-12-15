@@ -1,0 +1,6 @@
+# Optional build defaults. Values can be read from the built APK.
+# Use the HTTPS root of your own compatible PocketBase service.
+# circleBaseUrl=https://circle.example.org
+circleBaseUrl=
+# Public client identifier only. Never put account tokens or API secrets here.
+edgeClientId=

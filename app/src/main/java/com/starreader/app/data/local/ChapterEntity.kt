@@ -38,7 +38,11 @@ data class ChapterEntity(
     /** 本章内嵌插画的本地路径 JSON 数组（EPUB） */
     val imagePathsJson: String? = null,
     /** 网页章节缓存状态：0=未缓存 1=已缓存 2=抓取失败 */
-    val downloadStatus: Int = 0
+    val downloadStatus: Int = 0,
+    val tocLevel: Int = 0,
+    val richBlocksJson: String? = null,
+    val href: String? = null,
+    @androidx.room.ColumnInfo(defaultValue = "0") val contentRevision: Int = 0
 ) {
     val byteLength: Long get() = (endOffset - startOffset).coerceAtLeast(0L)
 }

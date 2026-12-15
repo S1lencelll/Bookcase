@@ -9,6 +9,18 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface BookDao {
+    @Query("UPDATE books SET markedFinished = :finished WHERE id IN (:ids)")
+    suspend fun finish(ids: List<Long>, finished: Boolean)
+
+    @Query("UPDATE books SET isPinned = :pin, pinnedAt = :time WHERE id IN (:ids)")
+    suspend fun pin(ids: List<Long>, pin: Boolean, time: Long)
+
+    @Query("UPDATE books SET lastUpdateCheckTime = :time, chapterCount = :count, latestTitle = :title, unreadFrom = CASE WHEN unreadFrom < 0 THEN chapterCount ELSE unreadFrom END WHERE id = :id")
+    suspend fun appended(id: Long, count: Int, title: String, time: Long)
+
+    @Query("UPDATE books SET lastUpdateCheckTime = :time WHERE id = :id")
+    suspend fun checked(id: Long, time: Long)
+
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(book: BookEntity): Long
@@ -57,6 +69,8 @@ interface BookDao {
             lastReadChapterIndex = :chapterIndex,
             lastReadOffset = :charOffset,
             progressPercent = :percent,
+            unreadFrom = CASE WHEN unreadFrom < 0 OR :chapterIndex >= chapterCount - 1 THEN -1
+                              ELSE MAX(unreadFrom, :chapterIndex + 1) END,
             lastReadTimestamp = :timestamp
         WHERE id = :bookId
         """

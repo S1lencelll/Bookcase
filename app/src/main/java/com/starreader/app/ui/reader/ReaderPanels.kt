@@ -1,5 +1,7 @@
 package com.starreader.app.ui.reader
 
+import com.starreader.app.ui.components.StarSegmentedPill
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -509,8 +511,12 @@ fun BookSearchSheet(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsSheet(
+    rate: Int, changeRate: (Int) -> Unit,
     settings: ReaderSettings,
     onDismiss: () -> Unit,
+    onChineseConvertModeChange: (com.starreader.app.data.prefs.ChineseConvertMode) -> Unit,
+    onChineseConvertOverrideChange: (Boolean) -> Unit,
+    onConvertTaiwanPhrasesChange: (Boolean) -> Unit,
     onFontSizeChange: (Int) -> Unit,
     onLineSpacingChange: (LineSpacing) -> Unit,
     onThemeChange: (Int) -> Unit,
@@ -721,6 +727,26 @@ fun SettingsSheet(
                     ) { Text("A+") }
                 }
                 Spacer(Modifier.height(14.dp))
+                SectionLabel("文字简繁")
+                val modes = com.starreader.app.data.prefs.ChineseConvertMode.entries
+                StarSegmentedPill(
+                    options = modes.map { it.label },
+                    selectedIndex = modes.indexOf(settings.chineseConvertMode),
+                    onSelect = { onChineseConvertModeChange(modes[it]) }
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("仅为本书设置字形", modifier = Modifier.weight(1f))
+                    Switch(checked = settings.chineseConvertOverride != null,
+                        onCheckedChange = onChineseConvertOverrideChange)
+                }
+                if (settings.chineseConvertMode != com.starreader.app.data.prefs.ChineseConvertMode.NONE) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("优化台湾惯用词", modifier = Modifier.weight(1f))
+                        Switch(checked = settings.convertTaiwanPhrases,
+                            onCheckedChange = onConvertTaiwanPhrasesChange)
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
                 SectionLabel("翻页方式")
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -734,8 +760,19 @@ fun SettingsSheet(
                         )
                     }
                 }
+                ToggleRow("音量键翻页（听书时自动调音量）", settings.volumeKeyTurnPage, onVolumeKeyTurnChange)
+                if(settings.pageMode == PageMode.SCROLL) {
+                    SectionLabel("自动滚屏 · 本次阅读")
+                    FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        listOf(0 to "关闭",20 to "慢速",36 to "中速",56 to "快速").forEach { (speed,name) ->
+                            StarPill(selected=rate==speed,label=name,onClick={changeRate(speed)})
+                        }
+                    }
+                }
             }
-
+            var advanced by remember { mutableStateOf(false) }
+            TextButton(onClick={advanced=!advanced}) { Text(if(advanced) "收起高级设置" else "高级设置 · 排版、字体与护眼") }
+            if(advanced) {
             // 卡片 3：排版与自定义字体
             SettingsGroupCard {
                 SectionLabel("行距")
@@ -836,11 +873,10 @@ fun SettingsSheet(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 ToggleRow("首行缩进两字", settings.firstLineIndent, onFirstLineIndentChange)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                ToggleRow("音量键翻页（听书时自动调音量）", settings.volumeKeyTurnPage, onVolumeKeyTurnChange)
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 ToggleRow("阅读时屏幕常亮", settings.keepScreenOn, onKeepScreenOnChange)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 ToggleRow("跟随系统深色模式", settings.followSystemDark, onFollowSystemDarkChange)
+            }
             }
 
             Spacer(Modifier.height(20.dp))

@@ -29,8 +29,8 @@ val AccentRedSoft = StarVioletSoft
 // ---- 页面 / 卡片 ----
 val PageLight = Color(0xFFF6F4FD)
 val CardLight = Color(0xFFFFFFFF)
-val PageDark = Color(0xFF0F0D1F)
-val CardDark = Color(0xFF1A1731)
+val PageDark = Color(0xFF110E1C)
+val CardDark = Color(0xFF1B172B)
 
 // ---- 顶部背景渐变（浅薰衣草 → 页面底色） ----
 val HeaderWarmTop = Color(0xFFE9E4FF)

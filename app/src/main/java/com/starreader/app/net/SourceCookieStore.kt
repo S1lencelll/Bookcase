@@ -40,27 +40,8 @@ object SourceCookieStore {
         }.getOrDefault("")
     }
 
-    /** 保存 WebView 中当前登录会话的 Cookie */
-    fun saveFromWebView(context: Context, sourceUrl: String, currentPageUrl: String? = null): Boolean {
-        init(context)
-        val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return false
-        runCatching { cm.flush() }
-
-        val hostKey = normalizeHost(sourceUrl)
-        if (hostKey.isBlank()) return false
-
-        val merged = LinkedHashMap<String, String>()
-        listOfNotNull(sourceUrl, currentPageUrl, "https://$hostKey/", "https://www.$hostKey/")
-            .distinct()
-            .forEach { target ->
-                val raw = runCatching { cm.getCookie(target) }.getOrNull().orEmpty()
-                parseCookieString(raw, merged)
-            }
-
-        if (merged.isEmpty()) return false
-        val cookieHeader = merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
-        prefs(context)?.edit()?.putString(hostKey, cookieHeader)?.apply()
-        return true
+    fun saveHeader(context: Context, sourceUrl: String, cookie: String) {
+        prefs(context)?.edit()?.putString(normalizeHost(sourceUrl), cookie)?.apply()
     }
 
     /** 判断某书源是否已有保存的登录 Cookie */
@@ -109,18 +90,6 @@ object SourceCookieStore {
             val exact = p.getString(host, null)
             if (!exact.isNullOrBlank()) {
                 parseCookieString(exact, merged)
-            } else {
-                // 匹配主域名（例如 s.sfacg.com 共享 book.sfacg.com / sfacg.com 的 Cookie）
-                val parts = host.split('.')
-                if (parts.size >= 2) {
-                    val rootDomain = parts.takeLast(2).joinToString(".")
-                    for ((k, v) in p.all) {
-                        val saved = v as? String ?: continue
-                        if (k == rootDomain || k.endsWith(".$rootDomain")) {
-                            parseCookieString(saved, merged)
-                        }
-                    }
-                }
             }
         }
 

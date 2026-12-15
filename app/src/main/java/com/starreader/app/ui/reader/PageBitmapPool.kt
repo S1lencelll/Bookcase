@@ -222,18 +222,20 @@ class PageBitmapPool {
         }
 
         // 2. 整页插画模式（轻小说 / EPUB 插图居中自适应铺展，本地 EPUB 图同步秒解不闪占位字）
+        page.heading?.draw(canvas, style.paddingLeftPx, style.contentTopPx, style.themeTextColor)
+        val imageTop = style.contentTopPx + (page.heading?.height ?: 0f)
         val illusUrl = page.illustrationUrl
         if (!illusUrl.isNullOrBlank()) {
             val illusBmp = InlineGlyphStore.getOrLoadLocalIllustrationSync(illusUrl, canvas.width, canvas.height)
                 ?: InlineGlyphStore.getCachedIllustration(illusUrl)
             val availW = contentWidth
-            val availH = (style.footerCenterY - style.contentTopPx - 24f * style.density).coerceAtLeast(1f)
+            val availH = (style.footerCenterY - imageTop - 24f * style.density).coerceAtLeast(1f)
             if (illusBmp != null && !illusBmp.isRecycled && illusBmp.width > 0 && illusBmp.height > 0) {
                 val scale = minOf(availW / illusBmp.width.toFloat(), availH / illusBmp.height.toFloat())
                 val drawW = illusBmp.width * scale
                 val drawH = illusBmp.height * scale
                 val left = style.paddingLeftPx + (availW - drawW) * 0.5f
-                val top = style.contentTopPx + (availH - drawH) * 0.5f
+                val top = imageTop + (availH - drawH) * 0.5f
                 drawRect.set(left, top, left + drawW, top + drawH)
                 glyphPaint.colorFilter = null
                 canvas.drawBitmap(illusBmp, null, drawRect, glyphPaint)
@@ -249,7 +251,7 @@ class PageBitmapPool {
                 } else {
                     "插画加载中…"
                 }
-                canvas.drawText(hint, canvas.width * 0.5f, style.contentTopPx + availH * 0.5f, footerPaint)
+                canvas.drawText(hint, canvas.width * 0.5f, imageTop + availH * 0.5f, footerPaint)
             }
         }
 
@@ -305,8 +307,22 @@ class PageBitmapPool {
                 }
             }
 
-            // 2c. 绘制正文文字
+            // 2c. EPUB heading / quote styling is applied to the same offset-stable line snapshot.
+            bodyPaint.typeface = when {
+                line.bold -> Typeface.create(style.typeface, Typeface.BOLD)
+                line.italic -> Typeface.create(style.typeface, Typeface.ITALIC)
+                else -> style.typeface
+            }
+            if (line.richKind == "quote") {
+                highlightBgPaint.color = withAlpha(style.themeTextColor, 0.07f)
+                drawRect.set(leftX, lineTop, canvas.width - style.paddingLeftPx, lineBottom)
+                canvas.drawRect(drawRect, highlightBgPaint)
+                highlightBgPaint.color = 0xFF9C6BFF.toInt()
+                drawRect.set(leftX, lineTop, leftX + 3f * style.density, lineBottom)
+                canvas.drawRect(drawRect, highlightBgPaint)
+            }
             canvas.drawText(line.text, leftX, lineBaseline, bodyPaint)
+            bodyPaint.typeface = style.typeface
 
             // 2d. 绘制行内防爬图片字（按主题文字色自动着墨，夜间/护眼/纯白无缝融入）
             if (line.inlineGlyphs.isNotEmpty()) {

@@ -2,6 +2,15 @@ package com.starreader.app.ui.discover
 
 import android.annotation.SuppressLint
 import android.webkit.CookieManager
+import com.starreader.app.data.repo.LinovelibSearch
+import com.starreader.app.data.repo.SourceBook
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import java.net.URI
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -66,19 +75,21 @@ import kotlinx.coroutines.launch
 @Composable
 fun SourceLoginDialog(
     source: LegadoSourceEntity,
+    searchQuery: String? = null,
     overrideInitialUrl: String? = null,
     overridePostBody: String? = null,
     onDismiss: () -> Unit,
     onSaveLogin: suspend (currentUrl: String?, userAgent: String?) -> Boolean,
     onClearLogin: suspend () -> Unit,
-    onSaved: (message: String, shouldRefresh: Boolean) -> Unit
+    onSaved: (message: String, shouldRefresh: Boolean, verified:List<SourceBook>?) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val initialUrl = remember(source.bookSourceUrl, source.loginUrl, overrideInitialUrl) {
-        overrideInitialUrl?.takeIf { it.isNotBlank() }
-            ?: source.loginUrl?.takeIf { it.isNotBlank() }
-            ?: SourceCookieStore.resolveLoginUrl(source.bookSourceUrl)
+        val url = overrideInitialUrl?.takeIf { it.isNotBlank() } ?: source.loginUrl?.takeIf { it.isNotBlank() }
+        runCatching { URI(source.bookSourceUrl).resolve(requireNotNull(url).trim()) }
+            .getOrNull()?.takeIf { it.scheme in listOf("https","http") && it.host!=null && it.userInfo==null }
+            ?.toString() ?: SourceCookieStore.resolveLoginUrl(source.bookSourceUrl)
     }
     var currentUrl by remember { mutableStateOf(initialUrl) }
     var progress by remember { mutableIntStateOf(0) }
@@ -86,6 +97,82 @@ fun SourceLoginDialog(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     val hasExisting = remember(source.bookSourceUrl, source.savedCookie) {
         SourceCookieManager.isLoggedIn(context, source)
+    }
+
+    val verifying = !searchQuery.isNullOrBlank()
+    val biliSearch = verifying && SourceCookieManager.trusted("https://www.linovelib.com", initialUrl) &&
+        URI(initialUrl).path.trimEnd('/')=="/S6"
+    var challenge by remember { mutableStateOf(false) }
+    var loaded by remember { mutableStateOf(false) }
+    var triedDetail by remember { mutableStateOf(false) }
+    fun save(verified:List<SourceBook>?=null) {
+        if (saving || !loaded) return
+        val view = webViewRef ?: return
+        val page = view.url ?: currentUrl
+        val ua = view.settings.userAgentString
+        saving = true
+        scope.launch {
+            val ok = runCatching { onSaveLogin(page,ua) }.getOrDefault(false)
+            saving = false
+            if (verified!=null) onSaved("已从哔哩轻小说带回 "+verified.size+" 本作品",true,verified)
+            else if (ok) onSaved(if (verifying) "已保存，正在补搜「$searchQuery」" else "已保存该源的登录状态",true,null)
+            else onSaved("暂未检测到会话，请先在网页完成登录或验证",false,null)
+        }
+    }
+
+    // A successful submission may update the DOM in place. Reuse the visible book cards
+    // without resubmitting the search or reading form values from the verification page.
+    LaunchedEffect(webViewRef,loaded,currentUrl) {
+        val view=webViewRef ?: return@LaunchedEffect
+        if (!biliSearch || !loaded) return@LaunchedEffect
+        var pending=false
+        while (true) {
+            val url=view.url ?: return@LaunchedEffect
+            if (!SourceCookieManager.trusted(LinovelibSearch.SITE,url)) return@LaunchedEffect
+            if (!pending && !saving) {
+                pending=true
+                view.evaluateJavascript("""(() => {
+                    if (location.hostname!=='www.linovelib.com' && location.hostname!=='linovelib.com') return null;
+                    if (document.querySelector('input[name=search_code]')) return 1;
+                    const text=document.body.innerText.slice(0,4000);
+                    if (!/相关结果|相關結果|搜索结果|搜尋結果|共搜索到/.test(text) &&
+                        !document.querySelector('ol.book-ol li.book-li,ul.search-result li,li.search-result-list')) {
+                        if (document.querySelector('h1.book-name') && location.pathname.startsWith('/novel/')) return 2;
+                        return null;
+                    }
+                    const rows=new Set();
+                    for(const a of document.querySelectorAll('a[href*="/novel/"]')){
+                        rows.add(a.closest('li,article,tr,.bookbox,.book-item,.book-img-text,.book-list-item,.book-layout') || a);
+                        if(rows.size>=100) break;
+                    }
+                    return Array.from(rows, row=>{
+                        const node=row.cloneNode(true);
+                        node.querySelectorAll('script,style,form,input,textarea,iframe,button,select').forEach(n=>n.remove());
+                        for(const el of [node,...node.querySelectorAll('*')]){
+                            for(const attr of el.getAttributeNames()){
+                                if(!['href','class','src','data-original','data-src','title'].includes(attr)) el.removeAttribute(attr);
+                            }
+                        }
+                        return node.outerHTML;
+                    }).join('').slice(0,400000);
+                })()""") { raw ->
+                    pending=false
+                    if (view!==webViewRef || !loaded || view.url!=url || saving) return@evaluateJavascript
+                    challenge=raw=="1"
+                    if (raw=="2" && !triedDetail) { triedDetail=true; save() }
+                    else if (raw.startsWith('"') && raw.length>4) {
+                        scope.launch {
+                            val found=withContext(Dispatchers.Default) {
+                                runCatching { LinovelibSearch.parse(source,url,org.json.JSONTokener(raw).nextValue() as String) }
+                                    .getOrDefault(emptyList())
+                            }
+                            if (found.isNotEmpty() && view===webViewRef && view.url==url && !challenge) save(found)
+                        }
+                    }
+                }
+            }
+            delay(750)
+        }
     }
 
     Dialog(
@@ -103,7 +190,7 @@ fun SourceLoginDialog(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
+                    .statusBarsPadding().navigationBarsPadding().imePadding()
             ) {
                 // 顶部栏：返回 + 书源名称 + 刷新 + 星光紫粉「我已登录，保存」胶囊
                 Row(
@@ -128,7 +215,7 @@ fun SourceLoginDialog(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = currentUrl,
+                            text = android.net.Uri.parse(currentUrl).host.orEmpty(),
                             fontSize = 10.5.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -147,24 +234,14 @@ fun SourceLoginDialog(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .background(StarGradient)
-                            .clickable(enabled = !saving) {
-                                saving = true
-                                val ua = webViewRef?.settings?.userAgentString
-                                scope.launch {
-                                    val ok = runCatching { onSaveLogin(webViewRef?.url ?: currentUrl, ua) }.getOrDefault(false)
-                                    saving = false
-                                    if (ok) {
-                                        onSaved("已保存「${source.bookSourceName}」登录状态，正在自动刷新书单！", true)
-                                    } else {
-                                        onSaved("暂未检测到登录 Cookie，请先在网页中完成登录后再点保存", false)
-                                    }
-                                }
+                            .clickable(enabled = !saving && loaded) {
+                                if (challenge) onSaved("请先输入验证码并在网页内提交",false,null) else save()
                             }
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (saving) "保存中..." else if (!overridePostBody.isNullOrBlank()) "验证完成，保存" else "我已登录，保存",
+                            text = when { saving -> "保存中…"; !loaded -> "载入中…"; verifying -> "完成并补搜"; else -> "完成并保存" },
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
@@ -172,6 +249,14 @@ fun SourceLoginDialog(
                     }
                 }
 
+                if (verifying) {
+                    Text(if (biliSearch) "搜索「$searchQuery」 · 输入验证码并提交，识别到结果后自动返回"
+                        else "搜索「$searchQuery」 · 完成后点右上角，只重试当前来源",
+                        modifier=Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primaryContainer)
+                            .padding(horizontal=16.dp,vertical=9.dp),
+                        fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis,
+                        color=MaterialTheme.colorScheme.onPrimaryContainer)
+                }
                 if (progress in 1..99) {
                     LinearProgressIndicator(
                         progress = { progress / 100f },
@@ -186,6 +271,11 @@ fun SourceLoginDialog(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
+                    onRelease = { view ->
+                        webViewRef = null
+                        view.stopLoading()
+                        view.destroy()
+                    },
                     factory = { ctx ->
                         WebView(ctx).apply {
                             webViewRef = this
@@ -193,6 +283,8 @@ fun SourceLoginDialog(
                             cm.setAcceptCookie(true)
                             cm.setAcceptThirdPartyCookies(this, true)
 
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.useWideViewPort = true
@@ -204,13 +296,20 @@ fun SourceLoginDialog(
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView?,
                                     request: WebResourceRequest?
-                                ): Boolean = false
+                                ): Boolean = request?.url?.scheme !in listOf("https","http")
+
+                                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                                    currentUrl = url
+                                    loaded = false
+                                    challenge = false
+                                }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     if (!url.isNullOrBlank()) {
                                         currentUrl = url
                                     }
-                                    runCatching { CookieManager.getInstance().flush() }
+                                    loaded = true
+
                                 }
                             }
                             webChromeClient = object : WebChromeClient() {
@@ -218,7 +317,7 @@ fun SourceLoginDialog(
                                     progress = newProgress
                                 }
                             }
-                            if (!overridePostBody.isNullOrBlank()) {
+                            if (!overridePostBody.isNullOrBlank() && initialUrl==overrideInitialUrl) {
                                 postUrl(initialUrl, overridePostBody.toByteArray(Charsets.UTF_8))
                             } else {
                                 loadUrl(initialUrl)
@@ -237,7 +336,7 @@ fun SourceLoginDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "已保存过此书源登录态，重新登录点右上角覆盖",
+                            text = "已保存本站会话，可重新登录更新",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
@@ -248,8 +347,11 @@ fun SourceLoginDialog(
                         OutlinedButton(
                             onClick = {
                                 scope.launch {
-                                    runCatching { onClearLogin() }
-                                    onSaved("已清除「${source.bookSourceName}」的登录状态", true)
+                                    if (runCatching { onClearLogin() }.isFailure) {
+                                        onSaved("清除失败，请重试",false,null)
+                                        return@launch
+                                    }
+                                    onSaved("已清除「${source.bookSourceName}」的登录状态", true,null)
                                 }
                             },
                             shape = RoundedCornerShape(50)

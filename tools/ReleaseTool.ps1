@@ -31,6 +31,7 @@ $config = @{
     githubToken   = ''
     buildType     = 'release'
     localOnly     = $false
+    releaseNotes  = ''
     autoPushGit   = $false
 }
 if (Test-Path $ConfigFile) {
@@ -47,6 +48,9 @@ if (Test-Path $ConfigFile) {
         }
         if ($loaded.PSObject.Properties.Name -contains 'localOnly') {
             $config.localOnly = [bool]$loaded.localOnly
+        }
+        if ($loaded.PSObject.Properties.Name -contains 'releaseNotes') {
+            $config.releaseNotes = [string]$loaded.releaseNotes
         }
         if ($loaded.PSObject.Properties.Name -contains 'autoPushGit') {
             $config.autoPushGit = [bool]$loaded.autoPushGit
@@ -124,7 +128,7 @@ if (Test-Path $ConfigFile) {
           <TextBlock Text="构建类型" FontWeight="SemiBold" Margin="0,0,0,4"/>
           <ComboBox x:Name="cmbBuildType">
             <ComboBoxItem Content="release（正式签名包 · 推荐）"/>
-            <ComboBoxItem Content="debug（调试包）"/>
+            <ComboBoxItem Content="debug（仅本地测试）"/>
           </ComboBox>
         </StackPanel>
         <StackPanel Grid.Column="2">
@@ -166,7 +170,8 @@ if (Test-Path $ConfigFile) {
 
         <!-- 更新日志标题行 -->
         <DockPanel Grid.Row="2" Margin="0,6,0,4">
-          <TextBlock Text="更新日志（显示在 GitHub Release 与 App 更新弹窗）" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          <Button x:Name="btnPreview" DockPanel.Dock="Right" Content="预览" Padding="10,3" Margin="6,0,0,0"/>
+          <TextBlock x:Name="txtDraftState" DockPanel.Dock="Left" Margin="0,0,12,0" FontWeight="SemiBold" VerticalAlignment="Center"/>
           <Button x:Name="btnGenNotes" Content="✨ 从 Git 自动生成" DockPanel.Dock="Right"
                   Padding="10,3" FontSize="11.5" Background="#F3EEFF" Foreground="#6A4CE5" BorderBrush="#D6C8FF"/>
         </DockPanel>
@@ -312,14 +317,15 @@ function Compare-SemVer([string]$a, [string]$b) {
 
 function Update-VersionWarning {
     $target = $script:txtVersion.Text.Trim()
-    if ($target -match '^\d+\.\d+(\.\d+)?$' -and (Compare-SemVer $target $script:currentVersionName) -le 0) {
+    $retry = $script:chkSkipBuild.IsChecked -and $target -eq $script:currentVersionName
+    if (!$retry -and $target -match '^\d+\.\d+(\.\d+)?$' -and (Compare-SemVer $target $script:currentVersionName) -le 0) {
         $script:txtVersionWarn.Visibility = 'Visible'
     } else {
         $script:txtVersionWarn.Visibility = 'Collapsed'
     }
 }
 
-function Refresh-VersionInfo {
+function Refresh-VersionInfo([switch]$KeepTarget) {
     $gradleContent = Get-Content $GradleFile -Raw -Encoding UTF8
     $script:currentVersionName = [regex]::Match($gradleContent, 'versionName\s*=\s*"([^"]+)"').Groups[1].Value
     $script:currentVersionCode = [int]([regex]::Match($gradleContent, 'versionCode\s*=\s*(\d+)').Groups[1].Value)
@@ -328,7 +334,9 @@ function Refresh-VersionInfo {
     $suggested = "$($p[0]).$($p[1]).$($p[2] + 1)"
 
     $script:txtCurrent.Text = "当前 v$($script:currentVersionName) · code $($script:currentVersionCode)"
-    $script:txtVersion.Text = $suggested
+    if (!$KeepTarget) {
+        $script:txtVersion.Text = if ($script:chkSkipBuild.IsChecked) { $script:currentVersionName } else { $suggested }
+    }
     Update-VersionWarning
 }
 
@@ -407,9 +415,16 @@ function Save-Config {
         githubToken = $script:txtToken.Password.Trim()
         buildType   = (Get-BuildTypeValue)
         localOnly   = [bool]$script:chkLocalOnly.IsChecked
+        releaseNotes = $script:txtNotes.Text
         autoPushGit = [bool]$script:chkAutoPush.IsChecked
     }
-    $json = $data | ConvertTo-Json -Depth 4
+    if (Test-Path $ConfigFile) {
+        $stored = Get-Content $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($field in $stored.PSObject.Properties) {
+            if (!$data.Contains($field.Name)) { $data[$field.Name] = $field.Value }
+        }
+    }
+    $json = $data | ConvertTo-Json -Depth 32
     [System.IO.File]::WriteAllText($ConfigFile, $json, [System.Text.UTF8Encoding]::new($false))
 }
 
@@ -429,11 +444,13 @@ function Generate-NotesFromGit {
     try {
         $prevEncoding = [Console]::OutputEncoding
         [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-        $raw = & git -C $ProjectRoot log -n 8 --pretty=format:"%s" 2>$null
+        $base = & git -C $ProjectRoot describe --tags --abbrev=0 --match "v[0-9]*" 2>$null
+        if (!$base) { return '' }
+        $raw = & git -C $ProjectRoot log "$base..HEAD" --pretty=format:"%s" 2>$null
         [Console]::OutputEncoding = $prevEncoding
         $lines = @($raw | Where-Object { $_ -and $_ -notmatch '^chore:\s*bump' } | Select-Object -First 6)
         if ($lines.Count -eq 0) {
-            return "1. 修复已知问题`r`n2. 优化阅读与听书体验"
+            return ''
         }
         $i = 1
         $out = foreach ($l in $lines) {
@@ -443,7 +460,9 @@ function Generate-NotesFromGit {
         }
         return ($out -join "`r`n")
     } catch {
-        return "1. 修复已知问题`r`n2. 优化阅读与听书体验"
+        return ''
+    } finally {
+        if ($prevEncoding) { [Console]::OutputEncoding = $prevEncoding }
     }
 }
 
@@ -465,7 +484,19 @@ $txtToken.Password      = $config.githubToken
 $chkLocalOnly.IsChecked = [bool]$config.localOnly
 $chkAutoPush.IsChecked  = [bool]$config.autoPushGit
 $cmbBuildType.SelectedIndex = if ($config.buildType -eq 'debug') { 1 } else { 0 }
-$txtNotes.Text          = Generate-NotesFromGit
+$draftPath = Join-Path $ScriptDir 'release-notes.txt'
+$txtDraftState = $window.FindName('txtDraftState')
+$txtNotes.Text = $config.releaseNotes
+function Update-DraftState {
+    $script:txtDraftState.Text = "本版日志 · $($script:txtNotes.Text.Trim().Length) 字 · 发布成功自动清空"
+}
+Update-DraftState
+$txtNotes.Add_TextChanged({ Update-DraftState })
+$window.FindName('btnPreview').Add_Click({
+    $mode = if ($script:chkLocalOnly.IsChecked) { '仅本地打包' } else { "GitHub · $($script:txtRepo.Text.Trim())" }
+    $summary = "星阅 v$($script:txtVersion.Text.Trim()) · $(Get-BuildTypeValue)`n$mode`n`n$($script:txtNotes.Text.Trim())"
+    [System.Windows.MessageBox]::Show($summary, '发布预览') | Out-Null
+})
 
 # 若尚未配置 Token 且非本地模式，自动展开配置面板方便首次填写
 if ([string]::IsNullOrWhiteSpace($config.githubToken) -and -not $config.localOnly) {
@@ -476,12 +507,12 @@ Update-ModeState
 # ---------------- 按钮事件 ----------------
 $txtVersion.Add_TextChanged({ Update-VersionWarning })
 $chkSkipBuild.Add_Checked({
-    $script:txtVersion.Text = $script:currentVersionName
+    # 上次构建可能已经写入新版本号，不能沿用窗口启动时的旧值。
+    Refresh-VersionInfo
     Update-ModeState
 })
 $chkSkipBuild.Add_Unchecked({
-    $p = Parse-SemVer $script:currentVersionName
-    $script:txtVersion.Text = "$($p[0]).$($p[1]).$($p[2] + 1)"
+    Refresh-VersionInfo
     Update-ModeState
 })
 
@@ -507,7 +538,11 @@ $btnBumpMajor.Add_Click({
 })
 
 $btnGenNotes.Add_Click({
-    $script:txtNotes.Text = Generate-NotesFromGit
+    if ($script:txtNotes.Text.Trim() -and [System.Windows.MessageBox]::Show(
+        '要用 Git 提交记录替换本版草稿吗？','生成日志','YesNo','Question') -ne 'Yes') { return }
+    $generated = Generate-NotesFromGit
+    if ($generated) { $script:txtNotes.Text = $generated }
+    else { Add-UiLog '未找到本地版本标签或新提交，保留当前草稿。' }
 })
 
 $btnGetToken.Add_Click({
@@ -603,6 +638,10 @@ $btnRelease.Add_Click({
     $isLocal = [bool]$script:chkLocalOnly.IsChecked
     $upload = if ($isLocal) { 'local' } else { 'github' }
     $buildType = Get-BuildTypeValue
+    if (!$isLocal -and $buildType -ne 'release') {
+        [System.Windows.MessageBox]::Show("调试包仅限本地测试。发布更新请选择 release 正式签名包。", "已停止发布") | Out-Null
+        return
+    }
     $repo = $script:txtRepo.Text.Trim()
 
     if (-not $isLocal) {
@@ -620,6 +659,8 @@ $btnRelease.Add_Click({
 
     Save-Config
 
+    $script:publishedDraft = $script:txtNotes.Text
+    [System.IO.File]::WriteAllText($draftPath, $script:publishedDraft, [System.Text.UTF8Encoding]::new($false))
     $runId = [guid]::NewGuid().ToString('N')
     $notesFile = Join-Path $env:TEMP "starreader-notes-$runId.txt"
     $runLogFile = Join-Path $env:TEMP "starreader-log-$runId.txt"
@@ -715,6 +756,7 @@ $btnRelease.Add_Click({
 
         if ($exit -eq 0) {
             Set-Stage 5 "完成 · 耗时 $clock"
+            $script:chkSkipBuild.IsChecked = $false
             Refresh-VersionInfo
 
             if ($script:chkAutoPush.IsChecked) {
@@ -729,6 +771,14 @@ $btnRelease.Add_Click({
             }
 
             if ($script:activeUpload -eq 'github') {
+                if ($script:txtNotes.Text -ceq $script:publishedDraft) {
+                    $script:txtNotes.Clear()
+                    Add-UiLog '本版日志已发布并清空。'
+                } else {
+                    Add-UiLog '已保留打包期间修改的草稿。'
+                }
+                Save-Config
+                [System.IO.File]::WriteAllText($draftPath, $script:txtNotes.Text, [System.Text.UTF8Encoding]::new($false))
                 $apkM = [regex]::Match($allText, '\[APK_URL:([^\]]+)\]')
                 $relM = [regex]::Match($allText, '\[RELEASE_URL:([^\]]+)\]')
                 $script:lastApkUrl = if ($apkM.Success) { $apkM.Groups[1].Value.Trim() } else { '' }
@@ -743,6 +793,7 @@ $btnRelease.Add_Click({
                 $script:pnlSuccess.Visibility = 'Visible'
             }
         } else {
+            Refresh-VersionInfo -KeepTarget
             Set-Stage 0 "失败 (exit $exit · $clock)"
             Set-LogExpanded $true
             [System.Windows.MessageBox]::Show(
@@ -772,6 +823,8 @@ $window.Add_Closing({
         }
         Stop-RunningProcessTree
     }
+    Save-Config
+    [System.IO.File]::WriteAllText($draftPath, $script:txtNotes.Text, [System.Text.UTF8Encoding]::new($false))
 })
 
 $chkLocalOnly.Add_Checked({ Update-ModeState })

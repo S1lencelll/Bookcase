@@ -40,7 +40,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -246,8 +245,9 @@ private fun FinishedBookCell(
 ) {
     val isMasterpiece = review.rating >= 5
     val coverPath = book?.displayCoverPath
-    val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(initialValue = null, coverPath) {
-        value = if (coverPath.isNullOrBlank()) null
+    val bitmap = androidx.compose.runtime.remember(coverPath) { androidx.compose.runtime.mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    androidx.compose.runtime.LaunchedEffect(coverPath) {
+        bitmap.value = if (coverPath.isNullOrBlank()) null
         else withContext(Dispatchers.IO) {
             runCatching {
                 val f = File(coverPath)
@@ -277,7 +277,7 @@ private fun FinishedBookCell(
                     .clip(RoundedCornerShape(8.dp))
                     .background(Brush.verticalGradient(listOf(palette.top, palette.mid, palette.bottom)))
             ) {
-                val loadedBitmap = bitmap
+                val loadedBitmap = bitmap.value
                 if (loadedBitmap != null) {
                     Image(
                         bitmap = loadedBitmap,

@@ -26,6 +26,87 @@ object BuiltInLegadoSources {
     val JSON: String = """
 [
   {
+    "bookSourceName":"MangaDex · 中文漫画",
+    "bookSourceGroup":"内置精选",
+    "bookSourceType":2,
+    "bookSourceUrl":"https://api.mangadex.org",
+    "enabled":true,
+    "searchUrl":"/manga?title={{key}}",
+    "exploreUrl":"中文更新::/manga",
+    "ruleSearch":{"bookList":"data","name":"attributes.title","bookUrl":"id"},
+    "ruleToc":{"chapterList":"data","chapterName":"attributes.chapter","chapterUrl":"id"},
+    "ruleContent":{"content":"chapter.dataSaver"}
+  },
+  {
+    "bookSourceName":"禁漫天堂（18+ · 实验）",
+    "bookSourceGroup":"内置精选",
+    "bookSourceType":2,
+    "bookSourceUrl":"https://18comic.vip",
+    "enabled":false,
+    "loginUrl":"https://18comic.vip/",
+    "exploreUrl":"首页::/&&最新::/albums?o=mr&page={{page}}&&热门::/albums?o=mv&page={{page}}",
+    "searchUrl":"/search/photos?search_query={{key}}&page={{page}}",
+    "ruleSearch":{"bookList":"a[href^=/album/]:has(img)","name":"img@alt||@title||@text","bookUrl":"@href","coverUrl":"img@data-original||img@src"},
+    "ruleBookInfo":{"name":"h1@text||meta[property=og:title]@content","coverUrl":"meta[property=og:image]@content"},
+    "ruleToc":{"chapterList":"a[href^=/photo/]","chapterName":"@text","chapterUrl":"@href"},
+    "ruleContent":{"content":".scramble-page img@data-original||.scramble-page img@src"}
+  },
+  {
+    "bookSourceName":"包子漫画（国内直连）",
+    "bookSourceGroup":"内置精选",
+    "bookSourceType":2,
+    "bookSourceUrl":"https://www.baozimh.org",
+    "enabled":true,
+    "customOrder":-4,
+    "searchUrl":"https://www.baozimh.org/s?q={{key}}",
+    "exploreUrl":"首页精选::/&&人气推荐::/hots&&最新上架::/newss&&全部类型::/manga",
+    "ruleSearch":{"bookList":"a[href^=/manga/]:not(.exoads):has(img)","name":"img@alt||@text","bookUrl":"@href","coverUrl":"img@src"},
+    "ruleExplore":{"bookList":"a[href^=/manga/]:not(.exoads):has(img)","name":"img@alt||@text","bookUrl":"@href","coverUrl":"img@src"},
+    "ruleBookInfo":{"name":"h1@text","coverUrl":"meta[property=og:image]@content||main img@src","intro":"meta[name=description]@content"},
+    "ruleContent":{"content":"#chapcontent img@src","useWebView":true}
+  },
+  {
+    "bookSourceName":"拷贝漫画（海外线路）",
+    "bookSourceGroup":"内置精选",
+    "bookSourceType":2,
+    "bookSourceUrl":"https://www.mangacopy.com",
+    "header":"{\"User-Agent\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36\",\"Referer\":\"https://www.mangacopy.com/\"}",
+    "enabled":true,
+    "customOrder":-3,
+    "searchUrl":"https://www.mangacopy.com/api/kb/web/searchcl/comics?offset=0&platform=2&limit=20&q={{key}}",
+    "exploreUrl":"热门排行::/comics?ordering=-popular&offset=0&limit=50&&最新更新::/comics?ordering=-datetime_updated&offset=0&limit=50&&热血::/comics?theme=rexue&ordering=-popular&&恋爱::/comics?theme=aiqing&ordering=-popular&&奇幻::/comics?theme=qihuan&ordering=-popular",
+    "ruleSearch":{"bookList":"$.results.list[*]","name":"$.name","author":"$.author[0].name","bookUrl":"https://www.mangacopy.com/comic/{{$.path_word}}","coverUrl":"$.cover"},
+    "ruleBookInfo":{"name":"h6@text||h1@text","coverUrl":"img.lazyload@data-src||meta[property=og:image]@content","intro":"p.intro@text"},
+    "ruleContent":{"content":"ul.comicContent-list img@data-src||ul.comicContent-list img@src","useWebView":true}
+  },
+  {
+    "bookSourceName":"快看 · 首页精选（免费话）",
+    "bookSourceGroup":"内置精选",
+    "bookSourceType":2,
+    "bookSourceUrl":"https://www.kuaikanmanhua.com",
+    "header":"{\"User-Agent\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36\"}",
+    "enabled":true,
+    "customOrder":-2,
+    "searchUrl":"/",
+    "exploreUrl":"首页精选::/&&全部推荐::/tag/0&&恋爱::/tag/20",
+    "ruleSearch":{"bookList":"a.tabLink, a.itemLink","name":".itemTitle@text","bookUrl":"@href","coverUrl":"img[src^=https]@src"},
+    "ruleBookInfo":{"coverUrl":"meta[property=og:image]@content"},
+    "ruleContent":{"content":".comicDetails img@src"}
+  },
+  {
+    "bookSourceName":"xkcd 原站 · 英文短漫",
+    "bookSourceGroup":"内置精选",
+    "bookSourceType":2,
+    "bookSourceUrl":"https://xkcd.com",
+    "enabled":true,
+    "customOrder":-1,
+    "searchUrl":"/archive/",
+    "exploreUrl":"最新短漫::https://xkcd.com/archive/",
+    "ruleSearch":{"bookList":"#middleContainer a[title]","name":"@text","bookUrl":"@href"},
+    "ruleToc":{"chapterList":"#middleContainer","chapterName":"#ctitle@text","chapterUrl":"a[href^=https://xkcd.com/]@href"},
+    "ruleContent":{"content":"#comic img@src"}
+  },
+  {
     "bookSourceName": "全本小说网（内置）",
     "bookSourceGroup": "内置精选",
     "bookSourceType": 0,
@@ -197,10 +278,10 @@ object BuiltInLegadoSources {
     "loginUrl": "https://www.linovelib.com/login.php",
     "enabled": true,
     "customOrder": 5,
-    "searchUrl": "https://www.linovelib.com/S6/,{\"method\":\"POST\",\"body\":\"searchkey={{key}}\"}",
+    "searchUrl": "https://www.linovelib.com/S6/,{\"method\":\"POST\",\"body\":\"searchkey={{key}}&searchtype=all\"}",
     "exploreUrl": "首页精选::/",
     "ruleSearch": {
-      "bookList": "li.book-li||li.search-result-list||div.book-img-text li||div.bookbox||li:has(a[href*=/novel/])",
+      "bookList": "ol.book-ol li.book-li||ul.search-result li||li.search-result-list||div.search-result div.bookbox",
       "name": "h4.book-title@text||h2 a@text||h4 a@text||a[href*=/novel/]@text",
       "author": "span.book-author@text||.author@text||span.author@text",
       "bookUrl": "a.book-layout@href||h2 a@href||h4 a@href||a[href*=/novel/]@href",
@@ -348,6 +429,46 @@ object BuiltInLegadoSources {
     },
     "ruleContent": {
       "content": "#content@text"
+    }
+  },
+  {
+    "bookSourceName": "速读谷（内置）",
+    "bookSourceGroup": "内置精选",
+    "bookSourceType": 0,
+    "bookSourceUrl": "https://www.sudugu520.com",
+    "enabled": true,
+    "customOrder": 9,
+    "searchUrl": "https://www.sudugu520.com/i/sor.aspx?key={{key}}",
+    "exploreUrl": "最新更新::/zuixin/{{page}}.html\n排行榜::/paihang/{{page}}.html\n玄幻小说::/xuanhuan/{{page}}.html\n仙侠小说::/xianxia/{{page}}.html\n都市小说::/dushi/{{page}}.html\n历史小说::/lishi/{{page}}.html\n军事小说::/junshi/{{page}}.html\n科幻小说::/kehuan/{{page}}.html\n言情小说::/yanqing/{{page}}.html\n完结小说::/wanjie/{{page}}.html",
+    "ruleSearch": {
+      "bookList": "div.item",
+      "name": "div.itemtxt h3 a@text||div.itemtxt h1 a@text",
+      "author": "div.itemtxt p a[href*=zuozhe]@text##作者：||div.itemtxt p:contains(作者)@text##作者：",
+      "bookUrl": "div.itemtxt h3 a@href||div.itemtxt h1 a@href||a@href",
+      "coverUrl": "img@src",
+      "lastChapter": "div.itemtxt ul li a@text"
+    },
+    "ruleExplore": {
+      "bookList": "div.item",
+      "name": "div.itemtxt h3 a@text||div.itemtxt h1 a@text",
+      "author": "div.itemtxt p a[href*=zuozhe]@text##作者：||div.itemtxt p:contains(作者)@text##作者：",
+      "bookUrl": "div.itemtxt h3 a@href||div.itemtxt h1 a@href||a@href",
+      "coverUrl": "img@src",
+      "lastChapter": "div.itemtxt ul li a@text"
+    },
+    "ruleBookInfo": {
+      "name": "div.itemtxt h1 a@text||div.itemtxt h3 a@text",
+      "author": "div.itemtxt p a[href*=zuozhe]@text##作者：||div.itemtxt p:contains(作者)@text##作者：",
+      "coverUrl": "div.item img@src",
+      "intro": "div.des@text"
+    },
+    "ruleToc": {
+      "chapterList": "#list ul li a||div.dir ul li a",
+      "chapterName": "@text",
+      "chapterUrl": "@href"
+    },
+    "ruleContent": {
+      "content": "div.con@text"
     }
   }
 ]

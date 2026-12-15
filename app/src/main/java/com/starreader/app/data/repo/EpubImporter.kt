@@ -30,13 +30,19 @@ class EpubImporter(private val context: Context) {
     data class EpubImportResult(
         val title: String,
         val author: String,
+        val publisher: String?,
+        val description: String?,
         val originalName: String,
         val file: File,
         val coverPath: String?,
         val charCount: Long,
         val chapters: List<ChapterParser.ChapterRange>,
         /** 每章插图路径的 JSON 数组字符串（与 chapters 一一对应） */
-        val chapterImages: List<String> = emptyList()
+        val chapterImages: List<String> = emptyList(),
+        val archivePath: String,
+        val chapterRichBlocks: List<String> = emptyList(),
+        val chapterHrefs: List<String> = emptyList(),
+        val chapterTocLevels: List<Int> = emptyList()
     )
 
     private val booksDir: File
@@ -86,6 +92,37 @@ class EpubImporter(private val context: Context) {
         parseEpub(file, file.name)
     }
 
+    suspend fun extractAttachmentText(source: File, maxChars: Int): String = withContext(Dispatchers.IO) {
+        ZipFile(source).use { zip ->
+            val opfPath = findOpfPath(zip) ?: throw IOException("EPUB 缺少 OPF 清单")
+            val opf = parseOpf(readZipEntry(zip, opfPath) ?: throw IOException("无法读取 EPUB 清单"))
+            val base = opfPath.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+            buildString {
+                for (id in opf.spineIds) {
+                    val item = opf.manifest[id] ?: continue
+                    val bytes = readZipEntry(zip, resolvePath(base, item.href)) ?: continue
+                    val chapter = htmlToPlainText(String(bytes, Charsets.UTF_8))
+                    if (chapter.isBlank()) continue
+                    if (isNotEmpty()) append("\n\n")
+                    append(chapter.take((maxChars - length).coerceAtLeast(0)))
+                    if (length >= maxChars) break
+                }
+            }.take(maxChars).ifBlank { throw IOException("EPUB 没有可读取的正文") }
+        }
+    }
+
+    suspend fun previewSection(source: File, index: Int) = withContext(Dispatchers.IO) {
+        ZipFile(source).use { zip ->
+            val path = findOpfPath(zip) ?: error("EPUB 缺少目录")
+            val opf = parseOpf(readZipEntry(zip, path) ?: error("EPUB 清单不可读"))
+            val base = path.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+            val spine = opf.spineIds.mapNotNull { opf.manifest[it] }
+            val item = spine.getOrNull(index) ?: error("章节不存在")
+            val bytes = readZipEntry(zip, resolvePath(base, item.href)) ?: error("章节不可读")
+            htmlToPlainText(String(bytes, Charsets.UTF_8)).ifBlank { "本节仅含图片或排版，请翻到下一节" } to spine.size
+        }
+    }
+
     private fun parseEpub(source: File, originalName: String): EpubImportResult {
         val zip = try {
             ZipFile(source)
@@ -110,17 +147,20 @@ class EpubImporter(private val context: Context) {
 
             // 2. 提取 TOC 标题映射（href -> title）
             val tocTitles = HashMap<String, String>()
-            val ncxHref = opf.ncxId?.let { opf.manifest[it]?.href }
-                ?: opf.manifest.values.firstOrNull { it.href.endsWith(".ncx", ignoreCase = true) }?.href
-            if (ncxHref != null) {
-                val ncxPath = resolvePath(opfDir, ncxHref)
-                readZipEntry(z, ncxPath)?.let { parseNcxTitles(it, opfDir, tocTitles) }
+            val tocLevels = HashMap<String, Int>()
+            val navItem = opf.manifest.values.firstOrNull { it.properties.split(' ').contains("nav") }
+            if (navItem != null) {
+                val navPath = resolvePath(opfDir, navItem.href)
+                readZipEntry(z, navPath)?.let {
+                    parseNavEntries(it, navPath.substringBeforeLast('/', ""), tocTitles, tocLevels)
+                }
             }
             if (tocTitles.isEmpty()) {
-                val navItem = opf.manifest.values.firstOrNull { it.properties.contains("nav") }
-                if (navItem != null) {
-                    val navPath = resolvePath(opfDir, navItem.href)
-                    readZipEntry(z, navPath)?.let { parseNavTitles(it, navPath.substringBeforeLast('/', ""), tocTitles) }
+                val ncxHref = opf.ncxId?.let { opf.manifest[it]?.href }
+                    ?: opf.manifest.values.firstOrNull { it.href.endsWith(".ncx", true) }?.href
+                if (ncxHref != null) {
+                    val ncxPath = resolvePath(opfDir, ncxHref)
+                    readZipEntry(z, ncxPath)?.let { parseNcxEntries(it, opfDir, tocTitles, tocLevels) }
                 }
             }
 
@@ -130,6 +170,9 @@ class EpubImporter(private val context: Context) {
             val imagesDir = File(booksDir, "${bookUuid}_images")
             val chapters = ArrayList<ChapterParser.ChapterRange>()
             val chapterImages = ArrayList<String>()
+            val chapterRichBlocks = ArrayList<String>()
+            val chapterHrefs = ArrayList<String>()
+            val chapterTocLevels = ArrayList<Int>()
             var totalChars = 0L
             var currentByteOffset = 0L
 
@@ -174,6 +217,9 @@ class EpubImporter(private val context: Context) {
                         )
                     )
                     chapterImages.add(org.json.JSONArray(images).toString())
+                    chapterRichBlocks.add(EpubRichBlocks.parse(htmlWithImages))
+                    chapterHrefs.add(entryPath)
+                    chapterTocLevels.add(tocLevels[normalizedPath] ?: 0)
                 }
             }
 
@@ -183,15 +229,23 @@ class EpubImporter(private val context: Context) {
                 throw IOException("EPUB 未解析出任何正文内容")
             }
 
+            val archive = File(booksDir, "$bookUuid.epub")
+            source.copyTo(archive, overwrite = true)
             return EpubImportResult(
                 title = bookTitle,
                 author = bookAuthor,
+                publisher = opf.publisher,
+                description = opf.description,
                 originalName = originalName,
                 file = targetFile,
                 coverPath = coverPath,
                 charCount = totalChars,
                 chapters = chapters,
-                chapterImages = chapterImages
+                chapterImages = chapterImages,
+                archivePath = archive.absolutePath,
+                chapterRichBlocks = chapterRichBlocks,
+                chapterHrefs = chapterHrefs,
+                chapterTocLevels = chapterTocLevels
             )
         }
     }
@@ -296,6 +350,8 @@ class EpubImporter(private val context: Context) {
     private data class OpfData(
         val title: String,
         val author: String,
+        val publisher: String?,
+        val description: String?,
         val coverMetaId: String?,
         val ncxId: String?,
         val manifest: Map<String, ManifestItem>,
@@ -305,6 +361,8 @@ class EpubImporter(private val context: Context) {
     private fun parseOpf(bytes: ByteArray): OpfData {
         var title = ""
         var author = ""
+        var publisher: String? = null
+        var description: String? = null
         var coverMetaId: String? = null
         var ncxId: String? = null
         val manifest = LinkedHashMap<String, ManifestItem>()
@@ -321,6 +379,8 @@ class EpubImporter(private val context: Context) {
                     when (local) {
                         "title" -> if (title.isBlank()) title = parser.nextText().trim()
                         "creator" -> if (author.isBlank()) author = parser.nextText().trim()
+                        "publisher" -> if (publisher == null) publisher = parser.nextText().trim()
+                        "description" -> if (description == null) description = parser.nextText().trim()
                         "meta" -> {
                             val name = parser.getAttributeValue(null, "name")
                             val content = parser.getAttributeValue(null, "content")
@@ -355,7 +415,40 @@ class EpubImporter(private val context: Context) {
                 event = parser.next()
             }
         }
-        return OpfData(title, author, coverMetaId, ncxId, manifest, spineIds)
+        return OpfData(title, author, publisher, description, coverMetaId, ncxId, manifest, spineIds)
+    }
+
+    private fun parseNcxEntries(bytes: ByteArray, opfDir: String, titles: MutableMap<String, String>, levels: MutableMap<String, Int>) {
+        val doc = org.jsoup.Jsoup.parse(String(bytes, Charsets.UTF_8), "", org.jsoup.parser.Parser.xmlParser())
+        fun walk(point: org.jsoup.nodes.Element, depth: Int) {
+            val href = point.selectFirst("content[src]")?.attr("src")
+            val title = point.selectFirst("navLabel > text")?.text()
+            if (!href.isNullOrBlank() && !title.isNullOrBlank()) {
+                val key = normalizeHref(resolvePath(opfDir, href))
+                titles.putIfAbsent(key, title)
+                levels.putIfAbsent(key, depth)
+            }
+            point.children().filter { it.normalName().equals("navPoint", true) }.forEach { walk(it, depth + 1) }
+        }
+        doc.select("navMap > navPoint").forEach { walk(it, 0) }
+    }
+
+    private fun parseNavEntries(bytes: ByteArray, navDir: String, titles: MutableMap<String, String>, levels: MutableMap<String, Int>) {
+        val doc = org.jsoup.Jsoup.parse(String(bytes, Charsets.UTF_8), "", org.jsoup.parser.Parser.xmlParser())
+        val nav = doc.select("nav").firstOrNull { it.attr("epub:type") == "toc" } ?: doc.selectFirst("nav") ?: return
+        val prefix = if (navDir.isEmpty()) "" else "$navDir/"
+        fun walk(list: org.jsoup.nodes.Element, depth: Int) {
+            list.children().filter { it.normalName() == "li" }.forEach { item ->
+                val link = item.children().firstOrNull { it.normalName() == "a" }
+                if (link != null) {
+                    val key = normalizeHref(resolvePath(prefix, link.attr("href")))
+                    titles.putIfAbsent(key, link.text())
+                    levels.putIfAbsent(key, depth)
+                }
+                item.children().filter { it.normalName() == "ol" }.forEach { walk(it, depth + 1) }
+            }
+        }
+        nav.children().filter { it.normalName() == "ol" }.forEach { walk(it, 0) }
     }
 
     private fun parseNcxTitles(bytes: ByteArray, opfDir: String, out: MutableMap<String, String>) {
@@ -503,7 +596,18 @@ class EpubImporter(private val context: Context) {
             }
         }
         val found = entry ?: return null
-        return zip.getInputStream(found).use { it.readBytes() }
+        if (found.size > 24L * 1024 * 1024) return null
+        return zip.getInputStream(found).use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                if (out.size() + n > 24 * 1024 * 1024) return null
+                out.write(buffer, 0, n)
+            }
+            out.toByteArray()
+        }
     }
 
     private fun queryDisplayName(uri: Uri): String? {

@@ -1,5 +1,7 @@
 package com.starreader.app.ui.reader
 
+import com.starreader.app.ui.displayAuthor
+
 import android.Manifest
 import android.app.Activity
 import android.content.BroadcastReceiver
@@ -26,6 +28,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import com.starreader.app.data.circle.CircleDraft
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -98,6 +103,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -105,6 +112,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -152,6 +161,8 @@ fun ReaderRoute(
     bookId: Long,
     initialChapter: Int = -1,
     initialOffset: Int = -1,
+    onShareCircle: (CircleDraft) -> Unit,
+    onOpenAiChat: ((Int, String?) -> Unit)? = null,
     onBack: () -> Unit
 ) {
     val app = LocalContext.current.applicationContext as StarReaderApp
@@ -176,6 +187,14 @@ fun ReaderRoute(
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val book by viewModel.book.collectAsStateWithLifecycle()
+    val circleAppContext = LocalContext.current.applicationContext
+    LaunchedEffect(book?.id, book?.title) {
+        val title = book?.title?.trim().orEmpty()
+        if (title.isNotEmpty()) {
+            (circleAppContext as com.starreader.app.StarReaderApp)
+                .container.syncCurrentReadingBook(title)
+        }
+    }
     val chapters by viewModel.chapters.collectAsStateWithLifecycle()
     val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
     val chapterHighlights by remember(state.chapterIndex) {
@@ -209,14 +228,31 @@ fun ReaderRoute(
     var showCharacters by remember { mutableStateOf(false) }
     var showSwitchSheet by remember { mutableStateOf(false) }
 
+    var chooseExport by remember { mutableStateOf(false) }
+    var downloadMissing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain")
     ) { uri ->
         if (uri != null) {
-            viewModel.exportTxt(uri) { message ->
+            viewModel.exportTxt(uri, downloadMissing) { message ->
                 Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    if (chooseExport) {
+        fun startExport(complete: Boolean) {
+            chooseExport = false
+            downloadMissing = complete
+            exportLauncher.launch("${book?.title ?: "小说"}.txt")
+        }
+        AlertDialog(
+            onDismissRequest = { chooseExport = false },
+            title = { Text("导出 TXT") },
+            text = { Text("仅导出缓存会跳过缺失和过期章节。完整导出会联网补齐正文，可能需要较长时间。") },
+            confirmButton = { TextButton(onClick = { startExport(true) }) { Text("补齐并导出") } },
+            dismissButton = { TextButton(onClick = { startExport(false) }) { Text("仅导出缓存") } }
+        )
     }
 
     val summary by viewModel.summary.collectAsStateWithLifecycle()
@@ -347,6 +383,7 @@ fun ReaderRoute(
     val prevChapterPreview by viewModel.prevChapterPreview.collectAsStateWithLifecycle()
 
     ReaderContent(
+        onShareCircle = onShareCircle,
         state = state,
         bookTitle = book?.title ?: "",
         bookAuthor = book?.author ?: "",
@@ -400,6 +437,9 @@ fun ReaderRoute(
         },
         onToggleBookmark = { excerpt -> viewModel.toggleBookmark(excerpt) },
         onRemoveBookmark = viewModel::removeBookmark,
+        onChineseConvertModeChange = viewModel::setChineseConvertMode,
+        onChineseConvertOverrideChange = viewModel::setChineseConvertOverride,
+        onConvertTaiwanPhrasesChange = viewModel::setConvertTaiwanPhrases,
         onFontSizeChange = viewModel::setFontSize,
         onLineSpacingChange = viewModel::setLineSpacing,
         onThemeChange = viewModel::setTheme,
@@ -421,6 +461,15 @@ fun ReaderRoute(
         onOpenRules = { showRules = true },
         onOpenSearch = { showSearch = true },
         onAskAi = { showAiTools = true },
+        onReloadChapter = viewModel::reloadChapterFromWeb,
+        onOpenOriginal = {
+            val url = chapters.getOrNull(state.chapterIndex)?.chapterUrl.orEmpty()
+            val uri = android.net.Uri.parse(url)
+            if (uri.scheme in setOf("http", "https")) {
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+                    .onFailure { Toast.makeText(context, "无法打开原网页", Toast.LENGTH_SHORT).show() }
+            }
+        },
         isWebNovel = book?.isWebNovel == true,
         refreshingToc = refreshingToc,
         offlineCaching = offlineCaching,
@@ -437,9 +486,7 @@ fun ReaderRoute(
             showSwitchSheet = true
             viewModel.findSwitchCandidates()
         },
-        onExportTxt = {
-            exportLauncher.launch("${book?.title ?: "小说"}.txt")
-        },
+        onExportTxt = { chooseExport = true },
         onCacheRange = { from, count ->
             com.starreader.app.service.CrawlerForegroundService.start(
                 context,
@@ -567,7 +614,10 @@ fun ReaderRoute(
             polishProgress = polishProgress,
             polishError = polishError,
             onDismiss = { showAiTools = false },
-            onAskAi = { showAi = true },
+            onAskAi = {
+                showAiTools = false
+                if (onOpenAiChat != null) onOpenAiChat(state.chapterIndex, summary) else showAi = true
+            },
             onGenerateSummary = viewModel::generateSummary,
             onClearSummary = viewModel::clearSummary,
             onOpenCharacters = { showCharacters = true },
@@ -724,6 +774,7 @@ private fun ImmersiveAndWindowEffect(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReaderContent(
+    onShareCircle: (CircleDraft) -> Unit,
     state: ReaderUiState,
     bookTitle: String,
     bookAuthor: String,
@@ -747,6 +798,9 @@ private fun ReaderContent(
     onOffsetChanged: (Int) -> Unit,
     onToggleBookmark: (String) -> Unit,
     onRemoveBookmark: (Long) -> Unit,
+    onChineseConvertModeChange: (com.starreader.app.data.prefs.ChineseConvertMode) -> Unit,
+    onChineseConvertOverrideChange: (Boolean) -> Unit,
+    onConvertTaiwanPhrasesChange: (Boolean) -> Unit,
     onFontSizeChange: (Int) -> Unit,
     onLineSpacingChange: (com.starreader.app.data.prefs.LineSpacing) -> Unit,
     onThemeChange: (Int) -> Unit,
@@ -765,6 +819,8 @@ private fun ReaderContent(
     onOpenRules: () -> Unit,
     onOpenSearch: () -> Unit,
     onAskAi: () -> Unit,
+    onReloadChapter: () -> Unit,
+    onOpenOriginal: () -> Unit,
     isWebNovel: Boolean,
     refreshingToc: Boolean,
     offlineCaching: Boolean,
@@ -777,6 +833,17 @@ private fun ReaderContent(
     onStartTts: (Int) -> Unit,
     onToast: (String) -> Unit
 ) {
+    val displayChapters = androidx.compose.runtime.remember(chapters, settings.chineseConvertMode, settings.convertTaiwanPhrases) { androidx.compose.runtime.mutableStateOf(chapters) }
+    androidx.compose.runtime.LaunchedEffect(chapters, settings.chineseConvertMode, settings.convertTaiwanPhrases) {
+            if (settings.chineseConvertMode == com.starreader.app.data.prefs.ChineseConvertMode.NONE) displayChapters.value = chapters
+            else {
+                com.starreader.app.data.prefs.ChineseTextConverter.warmUp(settings.chineseConvertMode, settings.convertTaiwanPhrases)
+                displayChapters.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    chapters.map { chapter -> chapter.copy(title =
+                        com.starreader.app.data.prefs.ChineseTextConverter.convert(chapter.title, settings.chineseConvertMode, settings.convertTaiwanPhrases)) }
+                }
+            }
+        }
     val theme = settings.effectiveTheme(systemDark)
     val background = Color(theme.backgroundArgb)
     val foreground = Color(theme.textArgb)
@@ -786,6 +853,7 @@ private fun ReaderContent(
     var menuVisible by remember { mutableStateOf(false) }
     var showToc by remember { mutableStateOf(false) }
     var showGallery by remember { mutableStateOf(false) }
+    var scrollRate by remember { mutableStateOf(0) }
     var showSettings by remember { mutableStateOf(false) }
     var showBookmarks by remember { mutableStateOf(false) }
     var showBookInfo by remember { mutableStateOf(false) }
@@ -868,7 +936,25 @@ private fun ReaderContent(
         }
 
         // 格式化后的正文（支持首行缩进）；润色模式下用润色文本
-        val rawContent = state.displayContent
+        val sourceContent = state.displayContent
+        val conversionMode = settings.chineseConvertMode
+        val taiwanPhrases = settings.convertTaiwanPhrases
+        val convertedContent by androidx.compose.runtime.key(state.loadToken, sourceContent, conversionMode, taiwanPhrases) {
+            produceState<String?>(
+            initialValue = if (conversionMode == com.starreader.app.data.prefs.ChineseConvertMode.NONE) sourceContent else null,
+            state.loadToken, sourceContent, conversionMode, taiwanPhrases
+        ) {
+            com.starreader.app.data.prefs.ChineseTextConverter.warmUp(conversionMode, taiwanPhrases)
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                com.starreader.app.data.prefs.ChineseTextConverter.convertReaderText(sourceContent, conversionMode, taiwanPhrases)
+            }
+        }
+        }
+        val rawContent = convertedContent.orEmpty()
+        fun toSourceOffset(offset: Int): Int = if (rawContent.isEmpty()) 0 else
+            ((offset.toLong() * sourceContent.length) / rawContent.length).toInt().coerceIn(0, sourceContent.length)
+        fun toDisplayOffset(offset: Int): Int = if (sourceContent.isEmpty()) 0 else
+            ((offset.toLong() * rawContent.length) / sourceContent.length).toInt().coerceIn(0, rawContent.length)
         // 所有翻页模式（仿真/覆盖/无动画/左右平移/上下滚动）统一保留 [[img:...]] 原生渲染全彩插画！
         val contentForMode = remember(rawContent) {
             if (rawContent.contains("[[img:")) {
@@ -876,6 +962,13 @@ private fun ReaderContent(
             } else {
                 rawContent
             }
+        }
+        fun selectLine(line: PageLine) {
+            val index = line.startChar.coerceIn(0, contentForMode.length)
+            val start = contentForMode.lastIndexOf('\n', index - 1) + 1
+            val end = contentForMode.indexOf('\n', index).takeIf { it >= 0 } ?: contentForMode.length
+            val paragraph = contentForMode.substring(start, end).trim()
+            if (paragraph.isNotBlank()) highlightDraft = paragraph to toSourceOffset(start)
         }
         val formattedContent = remember(contentForMode, settings.firstLineIndent) {
             if (!settings.firstLineIndent || contentForMode.isEmpty()) {
@@ -950,12 +1043,28 @@ private fun ReaderContent(
             )
         }
 
-        val layouts = remember(layoutConfig) { ChapterWindowCache(layoutConfig) }
+        val currentChapterTitle = remember(state.chapterTitle, conversionMode, taiwanPhrases, convertedContent) {
+            if (convertedContent == null) state.chapterTitle else
+                com.starreader.app.data.prefs.ChineseTextConverter.convert(state.chapterTitle, conversionMode, taiwanPhrases)
+        }
+        val layouts = remember(layoutConfig, conversionMode, taiwanPhrases) { ChapterWindowCache(layoutConfig) }
         layouts.moveTo(state.chapterIndex)
-        suspend fun pagesFor(chapter: Int, text: String): List<PageData> = layouts.pagesFor(chapter, text)
+        suspend fun pagesFor(chapter: Int, text: String): List<PageData> {
+            val title = if (chapter == state.chapterIndex) currentChapterTitle else {
+                val rawTitle = chapters.getOrNull(chapter)?.title.orEmpty()
+                com.starreader.app.data.prefs.ChineseTextConverter.convert(rawTitle, conversionMode, taiwanPhrases)
+            }
+            val raw = layouts.pagesFor(chapter, text, title)
+            val rich = if (chapter == state.chapterIndex && sourceContent == state.content)
+                chapters.getOrNull(chapter)?.richBlocksJson else null
+            val convertedRich = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                com.starreader.app.data.prefs.ChineseTextConverter.convertRichBlocksJson(rich, conversionMode, taiwanPhrases)
+            }
+            return if (convertedRich == null) raw else RichBlockPaginator.decorate(text, raw, convertedRich)
+        }
 
-        var bitmapPages by remember(state.loadToken, layouts, contentForMode) {
-            mutableStateOf(layouts.get(state.chapterIndex, contentForMode).orEmpty())
+        var bitmapPages by remember(state.loadToken, layouts, contentForMode, currentChapterTitle) {
+            mutableStateOf(layouts.get(state.chapterIndex, contentForMode, currentChapterTitle).orEmpty())
         }
         var nextChapterFirstPage by remember(nextChapterPreview, layouts) { mutableStateOf<PageData?>(null) }
         var prevChapterLastPage by remember(prevChapterPreview, layouts) { mutableStateOf<PageData?>(null) }
@@ -989,8 +1098,8 @@ private fun ReaderContent(
             }
         }
 
-        LaunchedEffect(state.loadToken, contentForMode, layouts, isFullScreenCanvasMode) {
-            if (isFullScreenCanvasMode && fullPageContentW > 1 && fullPageContentH > 1) {
+        LaunchedEffect(state.loadToken, contentForMode, currentChapterTitle, convertedContent != null, layouts, isFullScreenCanvasMode) {
+            if (convertedContent != null && isFullScreenCanvasMode && fullPageContentW > 1 && fullPageContentH > 1) {
                 bitmapPages = pagesFor(state.chapterIndex, contentForMode)
                 totalPagesInChapter = bitmapPages.size.coerceAtLeast(1)
             }
@@ -1000,14 +1109,20 @@ private fun ReaderContent(
             if (isFullScreenCanvasMode && nextChapterPreview != null && fullPageContentW > 1 && fullPageContentH > 1) {
                 InlineGlyphStore.prefetchIllustrations(InlineGlyphStore.extractIllustrationPaths(nextChapterPreview.second), referer = bookReferer)
                 InlineGlyphStore.prefetchAll(InlineGlyphStore.extractUrls(nextChapterPreview.second), referer = bookReferer)
-                nextChapterFirstPage = pagesFor(state.chapterIndex + 1, nextChapterPreview.second).firstOrNull()
+                val previewText = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    com.starreader.app.data.prefs.ChineseTextConverter.convertReaderText(nextChapterPreview.second, conversionMode, taiwanPhrases)
+                }
+                nextChapterFirstPage = pagesFor(state.chapterIndex + 1, previewText).firstOrNull()
             }
         }
         LaunchedEffect(state.loadToken, prevChapterPreview, layouts, isFullScreenCanvasMode) {
             if (isFullScreenCanvasMode && prevChapterPreview != null && fullPageContentW > 1 && fullPageContentH > 1) {
                 InlineGlyphStore.prefetchIllustrations(InlineGlyphStore.extractIllustrationPaths(prevChapterPreview.second), referer = bookReferer)
                 InlineGlyphStore.prefetchAll(InlineGlyphStore.extractUrls(prevChapterPreview.second), referer = bookReferer)
-                prevChapterLastPage = pagesFor(state.chapterIndex - 1, prevChapterPreview.second).lastOrNull()
+                val previewText = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    com.starreader.app.data.prefs.ChineseTextConverter.convertReaderText(prevChapterPreview.second, conversionMode, taiwanPhrases)
+                }
+                prevChapterLastPage = pagesFor(state.chapterIndex - 1, previewText).lastOrNull()
             }
         }
 
@@ -1019,6 +1134,7 @@ private fun ReaderContent(
             state.loadToken,
             settings.pageMode,
             contentForMode,
+            currentChapterTitle,
             layoutConfig,
             contentWidthPx,
             contentHeightPx
@@ -1027,7 +1143,8 @@ private fun ReaderContent(
                 if (slidePages.isEmpty()) paginating = true
                 val slideConfig = layoutConfig.copy(
                     contentWidthPx = contentWidthPx,
-                    contentHeightPx = contentHeightPx
+                    contentHeightPx = contentHeightPx,
+                    chapterTitle = currentChapterTitle
                 )
                 slidePages = PageLayoutEngine.paginate(contentForMode, slideConfig)
                 totalPagesInChapter = slidePages.size.coerceAtLeast(1)
@@ -1037,13 +1154,25 @@ private fun ReaderContent(
             }
         }
 
-        val currentChapterTitle = state.chapterTitle
         val progressText = String.format(Locale.US, "%.1f%%", (overallPercent * 100f).coerceIn(0f, 100f))
 
-        if (isFullScreenCanvasMode) {
+        val loadError = state.error
+        if (loadError != null) {
+            Column(
+                Modifier.align(Alignment.Center).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(loadError, color = foreground)
+                TextButton(onClick = onReloadChapter) { Text("重试") }
+                if (isWebNovel) {
+                    TextButton(onClick = onOpenOriginal) { Text("打开原网页") }
+                }
+                TextButton(onClick = onBack) { Text("返回") }
+            }
+        } else if (isFullScreenCanvasMode) {
             // 120Hz 三页离屏位图仿真卷页 / 覆盖翻页 / 无动画直切（零重组/零色偏）
             when {
-                state.loading && bitmapPages.isEmpty() -> {
+                (state.loading || convertedContent == null) && bitmapPages.isEmpty() -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("正在打开…", color = foreground.copy(alpha = 0.5f))
                     }
@@ -1057,15 +1186,17 @@ private fun ReaderContent(
 
                 else -> {
                     BitmapPagedReader(
+                        onLongPressLine = ::selectLine,
                         chapterIndex = state.chapterIndex,
                         window = layouts,
+                        conversionKey = conversionMode.ordinal * 2 + if (taiwanPhrases) 1 else 0,
                         enabled = !state.loading,
                         mode = settings.pageMode,
                         pages = bitmapPages,
                         chapterTitle = currentChapterTitle,
                         renderStyle = renderStyle,
                         isDark = theme.isDark,
-                        initialCharOffset = liveOffset,
+                        initialCharOffset = if (liveOffset == Int.MAX_VALUE) Int.MAX_VALUE else toDisplayOffset(liveOffset),
                         loadToken = state.loadToken,
                         externalJumpRequest = externalPageJump,
                         ttsHighlightRange = highlightSentence?.let { it.startChar..it.endChar },
@@ -1074,16 +1205,16 @@ private fun ReaderContent(
                         canTurnPrevChapter = state.chapterIndex > 0,
                         canTurnNextChapter = state.chapterIndex + 1 < chapters.size,
                         nextChapterFirstPage = nextChapterFirstPage,
-                        nextChapterTitle = nextChapterPreview?.first,
+                        nextChapterTitle = displayChapters.value.getOrNull(state.chapterIndex + 1)?.title ?: nextChapterPreview?.first,
                         prevChapterLastPage = prevChapterLastPage,
-                        prevChapterTitle = prevChapterPreview?.first,
+                        prevChapterTitle = displayChapters.value.getOrNull(state.chapterIndex - 1)?.title ?: prevChapterPreview?.first,
                         turnCommands = turnCommands,
                         onPageStateChanged = { pageIdx, total, offset ->
                             onPositionChanged(ReaderPosition(state.chapterIndex, pageIdx), state.loadToken)
                             currentPageIndex = pageIdx
                             totalPagesInChapter = total.coerceAtLeast(1)
-                            liveOffset = offset
-                            onOffsetChanged(offset)
+                            liveOffset = toSourceOffset(offset)
+                            onOffsetChanged(liveOffset)
                         },
                         onMenuToggle = { menuVisible = !menuVisible },
                         onPreviousChapter = { onPreviousChapter(true) },
@@ -1125,6 +1256,8 @@ private fun ReaderContent(
                         }
                     } else if (settings.pageMode == PageMode.SCROLL) {
                         ScrollReader(
+                            rate = if(menuVisible || showSettings || highlightSentence != null) 0 else scrollRate,
+                            chapterTitle = currentChapterTitle,
                             paragraphs = paragraphs,
                             textStyle = textStyle,
                             paragraphSpacingDp = settings.paragraphSpacingDp,
@@ -1139,8 +1272,8 @@ private fun ReaderContent(
                             onRequestHighlight = { quote, offset -> highlightDraft = quote to offset },
                             turnCommands = turnCommands,
                             onOffsetChanged = { offset ->
-                                liveOffset = offset
-                                onOffsetChanged(offset)
+                                liveOffset = toSourceOffset(offset)
+                                onOffsetChanged(liveOffset)
                             },
                             onMenuToggle = { menuVisible = !menuVisible }
                         )
@@ -1150,6 +1283,7 @@ private fun ReaderContent(
                         }
                     } else {
                         SlidePagedReader(
+                        onLongPressLine = ::selectLine,
                             pages = slidePages,
                             textStyle = textStyle,
                             bookReferer = bookReferer,
@@ -1158,8 +1292,8 @@ private fun ReaderContent(
                             highlightCharRange = highlightSentence?.let { it.startChar..it.endChar },
                             turnCommands = turnCommands,
                             onOffsetChanged = { offset ->
-                                liveOffset = offset
-                                onOffsetChanged(offset)
+                                liveOffset = toSourceOffset(offset)
+                                onOffsetChanged(liveOffset)
                             },
                             onMenuToggle = { menuVisible = !menuVisible },
                             onPreviousChapter = { onPreviousChapter(true) },
@@ -1188,6 +1322,19 @@ private fun ReaderContent(
                     )
                 }
                 Spacer(Modifier.height(verticalBottom))
+            }
+        }
+
+        if (state.usingOldChapterCache && !state.loading && !menuVisible) {
+            Surface(
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 26.dp),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Text(
+                    "旧缓存，正文可能不全 · 重试",
+                    modifier = Modifier.clickable(onClick = onReloadChapter).padding(horizontal = 12.dp, vertical = 8.dp),
+                    fontSize = 12.sp
+                )
             }
         }
 
@@ -1231,7 +1378,7 @@ private fun ReaderContent(
 
     if (showToc) {
         DualColorTocSheet(
-            chapters = chapters,
+            chapters = displayChapters.value,
             currentChapterIndex = state.chapterIndex,
             currentPageIndex = currentPageIndex,
             totalPagesInChapter = totalPagesInChapter,
@@ -1270,8 +1417,12 @@ private fun ReaderContent(
 
     if (showSettings) {
         SettingsSheet(
+            rate = scrollRate, changeRate = { scrollRate = it },
             settings = settings,
             onDismiss = { showSettings = false },
+            onChineseConvertModeChange = onChineseConvertModeChange,
+            onChineseConvertOverrideChange = onChineseConvertOverrideChange,
+            onConvertTaiwanPhrasesChange = onConvertTaiwanPhrasesChange,
             onFontSizeChange = onFontSizeChange,
             onLineSpacingChange = onLineSpacingChange,
             onThemeChange = onThemeChange,
@@ -1304,7 +1455,9 @@ private fun ReaderContent(
             title = { Text(bookTitle.ifBlank { "书籍详情" }, fontSize = 17.sp) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (bookAuthor.isNotBlank()) {
+                    com.starreader.app.ui.circle.DiscussionButton(
+                        com.starreader.app.data.circle.CircleWork(bookTitle,bookAuthor,chapter=state.chapterTitle))
+                    if (bookAuthor.displayAuthor() != null) {
                         Text("作者：$bookAuthor", fontSize = 13.sp, color = foreground.copy(alpha = 0.72f))
                     }
                     Text(
@@ -1337,6 +1490,13 @@ private fun ReaderContent(
                             Text("AI伴读")
                         }
                     }
+                    if (isWebNovel) {
+                        TextButton(onClick = {
+                            showBookInfo = false
+                            menuVisible = false
+                            onReloadChapter()
+                        }) { Text("重新获取正文") }
+                    }
                 }
             },
             confirmButton = {
@@ -1359,6 +1519,11 @@ private fun ReaderContent(
 
     highlightDraft?.let { (initialQuote, draftOffset) ->
         HighlightEditorDialog(
+            onShare = { text ->
+                highlightDraft = null
+                onShareCircle(CircleDraft(bookTitle, bookAuthor, bookCoverPath.orEmpty(),
+                    chapterHeading(state.chapterTitle), text.trim().take(200)))
+            },
             initialQuote = initialQuote,
             onDismiss = { highlightDraft = null },
             onSave = { quote, color, note ->
@@ -1372,6 +1537,8 @@ private fun ReaderContent(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ScrollReader(
+    rate: Int,
+    chapterTitle: String,
     paragraphs: List<Paragraph>,
     textStyle: TextStyle,
     paragraphSpacingDp: Int,
@@ -1391,6 +1558,20 @@ private fun ScrollReader(
         )
         val scope = rememberCoroutineScope()
 
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        val density = LocalDensity.current.density
+        LaunchedEffect(listState,rate,lifecycle,density) {
+            if (rate <= 0) return@LaunchedEffect
+            lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                var last = androidx.compose.runtime.withFrameNanos { it }
+                while (true) {
+                    val now = androidx.compose.runtime.withFrameNanos { it }
+                    if (!listState.isScrollInProgress && listState.canScrollForward)
+                        listState.scrollBy(rate * density * ((now-last).coerceAtMost(60000000L)/1e9f))
+                    last = now
+                }
+            }
+        }
         LaunchedEffect(listState, paragraphs) {
             snapshotFlow { listState.firstVisibleItemIndex }
                 .collect { index ->
@@ -1447,6 +1628,20 @@ private fun ScrollReader(
                     key = { index -> index }
                 ) { index ->
                     val paragraph = paragraphs[index]
+                    if (index == 0 && chapterTitle.isNotBlank()) {
+                        Text(
+                            text = chapterHeading(chapterTitle),
+                            modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 22.dp),
+                            style = textStyle.copy(
+                                fontSize = textStyle.fontSize * 1.22f,
+                                lineHeight = textStyle.fontSize * 1.65f,
+                                lineBreak = androidx.compose.ui.text.style.LineBreak.Heading,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
+                        )
+                        if (isHeadingLine(paragraph.text, chapterTitle)) return@items
+                    }
                     val highlighted = highlightCharRange != null &&
                         paragraph.startChar < highlightCharRange.last &&
                         (paragraph.startChar + paragraph.text.length) > highlightCharRange.first
@@ -1538,6 +1733,7 @@ private fun ScrollReader(
 
 @Composable
 private fun SlidePagedReader(
+    onLongPressLine: (PageLine) -> Unit,
     pages: List<PageData>,
     textStyle: TextStyle,
     bookReferer: String?,
@@ -1600,8 +1796,11 @@ private fun SlidePagedReader(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(loadToken, pages.size) {
-                    detectTapGestures { offset ->
+                .pointerInput(loadToken, pages) {
+                    detectTapGestures(onLongPress = { point ->
+                        pages.getOrNull(pagerState.currentPage)?.lines
+                            ?.firstOrNull { point.y in it.topY..it.bottomY }?.let(onLongPressLine)
+                    }) { offset ->
                         val third = size.width / 3f
                         when {
                             offset.x < third -> scope.launch {
@@ -1631,35 +1830,43 @@ private fun SlidePagedReader(
                 pageSpacing = 0.dp
             ) { pageIndex ->
                 val page = pages[pageIndex]
-                val illusUrl = page.illustrationUrl
-                if (!illusUrl.isNullOrBlank()) {
-                    // 左右平移模式同样原生渲染整页高清插画（支持在线 Referer 与本地 EPUB）
-                    val ctx = LocalContext.current
-                    val isRemote = illusUrl.startsWith("http://", true) || illusUrl.startsWith("https://", true)
-                    val reqBuilder = coil.request.ImageRequest.Builder(ctx)
-                        .data(if (isRemote) illusUrl else java.io.File(illusUrl))
-                        .crossfade(true)
-                    if (isRemote && !bookReferer.isNullOrBlank()) {
-                        reqBuilder.addHeader("Referer", bookReferer)
+                Column(Modifier.fillMaxSize()) {
+                    page.heading?.let { heading ->
+                        val h = with(LocalDensity.current) { heading.height.toDp() }
+                        androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(h)) {
+                            heading.draw(drawContext.canvas.nativeCanvas, 0f, 0f, textStyle.color.toArgb())
+                        }
                     }
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        AsyncImage(
-                            model = reqBuilder.build(),
-                            contentDescription = "插画",
-                            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                } else {
-                    val pageText = remember(page) {
-                        page.lines.joinToString("\n") { it.text }
-                    }
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        Text(
-                            text = pageText,
-                            style = textStyle,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                    val illusUrl = page.illustrationUrl
+                    if (!illusUrl.isNullOrBlank()) {
+                        // 左右平移模式同样原生渲染整页高清插画（支持在线 Referer 与本地 EPUB）
+                        val ctx = LocalContext.current
+                        val isRemote = illusUrl.startsWith("http://", true) || illusUrl.startsWith("https://", true)
+                        val reqBuilder = coil.request.ImageRequest.Builder(ctx)
+                            .data(if (isRemote) illusUrl else java.io.File(illusUrl))
+                            .crossfade(true)
+                        if (isRemote && !bookReferer.isNullOrBlank()) {
+                            reqBuilder.addHeader("Referer", bookReferer)
+                        }
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            AsyncImage(
+                                model = reqBuilder.build(),
+                                contentDescription = "插画",
+                                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    } else {
+                        val pageText = remember(page) {
+                            page.lines.joinToString("\n") { it.text }
+                        }
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            Text(
+                                text = pageText,
+                                style = textStyle,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
                 }
             }
@@ -2055,11 +2262,12 @@ private fun buildParagraphHighlightText(
 
 @Composable
 private fun HighlightEditorDialog(
+    onShare: (String) -> Unit,
     initialQuote: String,
     onDismiss: () -> Unit,
     onSave: (quote: String, colorTag: String, note: String) -> Unit
 ) {
-    var quote by remember(initialQuote) { mutableStateOf(initialQuote.trim()) }
+    var quote by remember(initialQuote) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(initialQuote.trim())) }
     var note by remember { mutableStateOf("") }
     var colorTag by remember { mutableStateOf(HighlightNoteEntity.COLOR_PURPLE) }
     val colorOptions = listOf(
@@ -2073,7 +2281,7 @@ private fun HighlightEditorDialog(
         onDismissRequest = onDismiss,
         title = { Text("划线摘抄与批注", fontSize = 16.sp) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = quote,
                     onValueChange = { quote = it },
@@ -2082,6 +2290,11 @@ private fun HighlightEditorDialog(
                     maxLines = 5,
                     modifier = Modifier.fillMaxWidth()
                 )
+                val selected = if (quote.selection.collapsed) quote.text else
+                    quote.text.substring(quote.selection.min, quote.selection.max)
+                TextButton(enabled = selected.isNotBlank(), onClick = { onShare(selected) }) {
+                    Text(if (selected.trim().length > 200) "分享到星光书圈（前 200 字）" else "分享到星光书圈")
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2123,8 +2336,8 @@ private fun HighlightEditorDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { if (quote.isNotBlank()) onSave(quote, colorTag, note) },
-                enabled = quote.isNotBlank()
+                onClick = { if (quote.text.isNotBlank()) onSave(quote.text, colorTag, note) },
+                enabled = quote.text.isNotBlank()
             ) { Text("保存") }
         },
         dismissButton = {

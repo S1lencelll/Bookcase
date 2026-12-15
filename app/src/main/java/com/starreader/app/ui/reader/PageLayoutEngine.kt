@@ -18,6 +18,8 @@ data class InlineGlyphRef(
  * 单行排版快照：保存精确的 Y 偏移与原文字符区间，
  * 供 [PageBitmapPool] 直接在离屏 Canvas 上零测量绘制。
  */
+data class FootnoteHit(val startChar: Int, val endChar: Int, val text: String)
+
 data class PageLine(
     val text: String,
     val baselineY: Float,
@@ -25,7 +27,11 @@ data class PageLine(
     val bottomY: Float,
     val startChar: Int,
     val endChar: Int,
-    val inlineGlyphs: List<InlineGlyphRef> = emptyList()
+    val inlineGlyphs: List<InlineGlyphRef> = emptyList(),
+    val richKind: String = "paragraph",
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val footnotes: List<FootnoteHit> = emptyList()
 )
 
 /**
@@ -39,7 +45,8 @@ data class PageData(
     val endChar: Int,
     val lines: List<PageLine>,
     /** 非空时表示该页为独立整页插画（支持本地 EPUB 路径或在线轻小说插画 URL） */
-    val illustrationUrl: String? = null
+    val illustrationUrl: String? = null,
+    val heading: ChapterHeading? = null
 )
 
 /**
@@ -52,7 +59,8 @@ data class PageLayoutConfig(
     val lineSpacingMultiplier: Float,
     val paragraphSpacingPx: Float,
     val firstLineIndent: Boolean,
-    val typeface: Typeface
+    val typeface: Typeface,
+    val chapterTitle: String = ""
 )
 
 /**
@@ -64,13 +72,14 @@ data class PageLayoutConfig(
  * - 翻页手势期间完全不执行文本测量或 Compose 重组。
  */
 object PageLayoutEngine {
+    private val paginationWorker = Dispatchers.Default.limitedParallelism(1)
 
     private const val INDENT = "\u3000\u3000"
 
     suspend fun paginate(
         rawText: String,
         config: PageLayoutConfig
-    ): List<PageData> = withContext(Dispatchers.Default) {
+    ): List<PageData> = withContext(paginationWorker) {
         paginateSync(rawText, config)
     }
 
@@ -114,7 +123,8 @@ object PageLayoutEngine {
         var currentLines = ArrayList<PageLine>(24)
         var currentPageStart = -1
         var currentPageEnd = 0
-        var cursorY = 0f
+        val heading = ChapterHeading.measure(config.chapterTitle, config)
+        var cursorY = heading?.height ?: 0f
 
         fun flushPage() {
             if (currentLines.isNotEmpty()) {
@@ -133,6 +143,13 @@ object PageLayoutEngine {
         }
 
         var pos = 0
+        if (heading != null) {
+            val first = normalizedText.indexOfFirst { !it.isWhitespace() }
+            if (first >= 0) {
+                val end = normalizedText.indexOf('\n', first).let { if (it < 0) normalizedText.length else it }
+                if (isHeadingLine(normalizedText.substring(first, end), config.chapterTitle)) pos = end
+            }
+        }
         val len = normalizedText.length
         while (pos < len) {
             val nlIndex = normalizedText.indexOf('\n', pos)
@@ -160,6 +177,7 @@ object PageLayoutEngine {
                             illustrationUrl = imgMatch.groupValues[1].trim()
                         )
                     )
+                    cursorY = 0f
                     pos = if (nlIndex == -1) len else nlIndex + 1
                     continue
                 }
@@ -261,7 +279,8 @@ object PageLayoutEngine {
                     totalPages = 1,
                     startChar = 0,
                     endChar = rawText.length,
-                    lines = emptyList()
+                    lines = emptyList(),
+                    heading = heading
                 )
             )
         }
@@ -271,10 +290,11 @@ object PageLayoutEngine {
             PageData(
                 pageIndex = index,
                 totalPages = total,
-                startChar = builder.startChar,
+                startChar = if (index == 0 && heading != null) 0 else builder.startChar,
                 endChar = builder.endChar,
                 lines = builder.lines,
-                illustrationUrl = builder.illustrationUrl
+                illustrationUrl = builder.illustrationUrl,
+                heading = if (index == 0) heading else null
             )
         }
     }

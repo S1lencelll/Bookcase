@@ -53,13 +53,16 @@ class WebPageFetcher(private val context: Context? = null) {
         .retryOnConnectionFailure(true)
         .build()
 
+    private val legadoClient = LegadoHttpClient.create(context, client)
+
     private val webViewFetcher: WebViewFetcher? = context?.let { WebViewFetcher(it) }
 
     /** 带元信息的原始响应（供书源引擎识别跳转登录页或 401 未登录状态） */
     data class RawFetchResponse(
         val body: String,
         val finalUrl: String,
-        val statusCode: Int
+        val statusCode: Int,
+        val cookieLength: Int
     )
 
     /**
@@ -70,8 +73,9 @@ class WebPageFetcher(private val context: Context? = null) {
         method: String = "GET",
         body: String? = null,
         headers: Map<String, String> = emptyMap(),
-        forceEncoding: String? = null
-    ): Result<String> = fetchRawWithMeta(url, method, body, headers, forceEncoding).map { res ->
+        forceEncoding: String? = null,
+        sourceUrl: String? = null
+    ): Result<String> = fetchRawWithMeta(url, method, body, headers, forceEncoding, sourceUrl).mapCatching { res ->
         if (res.statusCode !in 200..299) error("HTTP ${res.statusCode}${httpHint(res.statusCode)}")
         if (res.body.isEmpty()) error("响应为空")
         res.body
@@ -85,7 +89,8 @@ class WebPageFetcher(private val context: Context? = null) {
         method: String = "GET",
         body: String? = null,
         headers: Map<String, String> = emptyMap(),
-        forceEncoding: String? = null
+        forceEncoding: String? = null,
+        sourceUrl: String? = null
     ): Result<RawFetchResponse> = withContext(Dispatchers.IO) {
         runCatching {
             val builder = Request.Builder()
@@ -102,19 +107,7 @@ class WebPageFetcher(private val context: Context? = null) {
                 }
             }
 
-            // 合并书源保存的 Cookie、运行时 CookieJar 新下发的 Set-Cookie 与 WebView Cookie
-            val httpUrl = url.toHttpUrlOrNull()
-            val runtimeJarCookie = httpUrl?.let {
-                cookieJar.loadForRequest(it).joinToString("; ") { c -> "${c.name}=${c.value}" }.ifBlank { null }
-            }
-            val storeCookie = SourceCookieStore.getCookieHeader(context, url)
-            val mergedCookie = SourceCookieManager.mergeCookieHeaders(
-                SourceCookieManager.mergeCookieHeaders(explicitCookie, storeCookie),
-                runtimeJarCookie
-            )
-            if (!mergedCookie.isNullOrBlank()) {
-                runCatching { builder.header("Cookie", mergedCookie) }
-            }
+            builder.tag(LegadoSession::class.java, LegadoSession(sourceUrl ?: url, explicitCookie))
 
             if (method.equals("POST", ignoreCase = true)) {
                 val mediaType = (headers["Content-Type"] ?: "application/x-www-form-urlencoded")
@@ -124,7 +117,7 @@ class WebPageFetcher(private val context: Context? = null) {
                 builder.get()
             }
 
-            client.newCall(builder.build()).execute().use { response ->
+            legadoClient.newCall(builder.build()).execute().use { response ->
                 val finalUrl = response.request.url.toString()
                 val statusCode = response.code
                 val bytes = response.body?.bytes() ?: ByteArray(0)
@@ -132,8 +125,14 @@ class WebPageFetcher(private val context: Context? = null) {
                     ?.substringAfter("charset=", "")
                     ?.substringBefore(";")
                     ?.trim()
-                val decoded = if (bytes.isEmpty()) "" else decodeStrict(bytes, forceEncoding, headerCharset)
-                RawFetchResponse(body = decoded, finalUrl = finalUrl, statusCode = statusCode)
+                val effectiveForceEncoding = when {
+                    !forceEncoding.isNullOrBlank() -> forceEncoding
+                    SourceCookieManager.isWenku(url) || SourceCookieManager.isWenku(finalUrl) -> "GB18030"
+                    else -> null
+                }
+                val decoded = if (bytes.isEmpty()) "" else decodeStrict(bytes, effectiveForceEncoding, headerCharset)
+                RawFetchResponse(body = decoded, finalUrl = finalUrl, statusCode = statusCode,
+                    cookieLength = response.networkResponse?.request?.header("Cookie").orEmpty().length)
             }
         }
     }
@@ -258,7 +257,18 @@ class WebPageFetcher(private val context: Context? = null) {
         }
 
         resolveCharset(forceEncoding)?.let { return String(bytes, it) }
-        resolveCharset(headerCharset)?.let { return String(bytes, it) }
+        resolveCharset(headerCharset)?.let { cs ->
+            val decoded = String(bytes, cs)
+            // 部分老式 GBK 站 HTTP Header 误报 UTF-8，若出现大量替换字符且 HTML 声明 GB 系列编码则自动按 GB18030 重解
+            if (cs.name().equals("UTF-8", ignoreCase = true) && decoded.count { it == '\uFFFD' } >= 4) {
+                val head = String(bytes, 0, minOf(bytes.size, 2048), Charsets.ISO_8859_1)
+                val metaCharset = META_CHARSET_REGEX.find(head)?.groupValues?.getOrNull(1)
+                if (metaCharset != null && (metaCharset.contains("gb", true))) {
+                    return String(bytes, java.nio.charset.Charset.forName("GB18030"))
+                }
+            }
+            return decoded
+        }
 
         // 扫描前 2KB 原始字节中的 <meta charset=...> / content="...charset=gbk"
         val head = String(bytes, 0, minOf(bytes.size, 2048), Charsets.ISO_8859_1)

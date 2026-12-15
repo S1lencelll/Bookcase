@@ -21,10 +21,12 @@ import com.starreader.app.data.repo.AiRepository
 import com.starreader.app.data.repo.AchievementEngine
 import com.starreader.app.data.repo.BookSearchHit
 import com.starreader.app.data.repo.LibraryRepository
+import com.starreader.app.data.repo.LinovelibChapter
 import com.starreader.app.data.repo.TextPurifyProcessor
 import com.starreader.app.data.repo.WebRuleAnalyzer
 import com.starreader.app.net.AiClient
 import com.starreader.app.net.ChatMessage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
@@ -45,13 +47,14 @@ import org.json.JSONArray
 import java.io.File
 
 data class ReaderUiState(
-    val chapterIndex: Int = 0,
+    val position: ReaderPosition = ReaderPosition(0, -1),
     val chapterTitle: String = "",
     val content: String = "",
     /** 进入本章时应当跳到的字符偏移（Int.MAX_VALUE 表示跳到本章末页） */
     val initialCharOffset: Int = 0,
     val loading: Boolean = true,
     val error: String? = null,
+    val usingOldChapterCache: Boolean = false,
     /** 每次切换章节时自增，用来驱动 UI 重置滚动/翻页位置 */
     val loadToken: Int = 0,
     /** AI 润色后的缓存文本（可为空） */
@@ -61,6 +64,8 @@ data class ReaderUiState(
     /** true 表示当前展示润色版 */
     val showingPolished: Boolean = false
 ) {
+    val chapterIndex: Int get() = position.chapterIndex
+
     /** 真正用于渲染与朗读的正文：润色版 > 净化版 > 原文 */
     val displayContent: String
         get() = when {
@@ -93,7 +98,7 @@ class ReaderViewModel(
     val bookmarks: StateFlow<List<BookmarkEntity>> = repository.observeBookmarks(bookId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val settings: StateFlow<ReaderSettings> = preferences.settings
+    val settings: StateFlow<ReaderSettings> = preferences.settingsForBook(bookId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReaderSettings())
 
     val ttsSettings: StateFlow<TtsSettings> = preferences.ttsSettings
@@ -150,14 +155,21 @@ class ReaderViewModel(
     /** UI 侧记录的最新位置，退出时用它落库 */
     private var latestCharOffset: Int = 0
 
+    private var lastChapterOpenedAt = 0L
+    private var chapterLoad: kotlinx.coroutines.Job? = null
+    private val loadGeneration = java.util.concurrent.atomic.AtomicLong()
+
     init {
         viewModelScope.launch {
-            val book = repository.getBook(bookId) ?: run {
+            val savedBook = repository.getBook(bookId) ?: run {
                 _uiState.value = ReaderUiState(loading = false, error = "这本书不见了")
                 return@launch
             }
+            val book=repository.prepareWebBook(savedBook)
             repository.markOpened(bookId)
-            val startChapter = if (targetChapterIndex >= 0) targetChapterIndex else book.lastReadChapterIndex
+            val startChapter = if (targetChapterIndex >= 0) {
+                if(savedBook.chapterCount==book.chapterCount+1) (targetChapterIndex-1).coerceAtLeast(0) else targetChapterIndex
+            } else book.lastReadChapterIndex
             val startOffset = if (targetChapterIndex >= 0 && targetCharOffset >= 0) {
                 targetCharOffset
             } else if (targetChapterIndex >= 0) {
@@ -169,22 +181,46 @@ class ReaderViewModel(
         }
     }
 
-    private var chapterLoad: kotlinx.coroutines.Job? = null
+    fun onPositionChanged(position: ReaderPosition, token: Int) {
+        val state = _uiState.value
+        if (!state.loading && state.loadToken == token && state.chapterIndex == position.chapterIndex) {
+            _uiState.value = state.copy(position = position)
+        }
+    }
 
-    fun openChapter(index: Int, charOffset: Int = 0) {
+    fun openChapter(index: Int, charOffset: Int = 0, forceRefresh: Boolean = false) {
         val total = chapters.value.size
         val safeIndex = if (total > 0) index.coerceIn(0, total - 1) else index.coerceAtLeast(0)
+        val elapsed = android.os.SystemClock.elapsedRealtime() - lastChapterOpenedAt
+        val depth = when {
+            lastChapterOpenedAt == 0L || safeIndex != _uiState.value.chapterIndex + 1 -> 1
+            elapsed < 15_000L -> 3
+            elapsed < 45_000L -> 2
+            else -> 1
+        }
+        val generation = loadGeneration.incrementAndGet()
         chapterLoad?.cancel()
         chapterLoad = viewModelScope.launch {
             _uiState.value = _uiState.value.copy(loading = true, error = null)
             val chapter = repository.getChapter(bookId, safeIndex)
+            if (generation != loadGeneration.get()) return@launch
             if (chapter == null) {
                 _uiState.value = _uiState.value.copy(loading = false, error = "章节读取失败")
                 return@launch
             }
-            val content = repository.readChapter(bookId, safeIndex)
+            val content = try {
+                repository.readChapter(bookId, safeIndex, forceRefresh)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ""
+            }
+            val webChapter = !chapter.chapterUrl.isNullOrBlank()
+            val usingOldCache = content.isNotBlank() && LinovelibChapter.isChapter(chapter.chapterUrl, null) &&
+                repository.getChapter(bookId, safeIndex)?.let { it.contentRevision < LinovelibChapter.CACHE_VERSION } == true
+            if (generation != loadGeneration.get()) return@launch
             val jumpToEnd = charOffset == Int.MAX_VALUE
-            latestCharOffset = if (jumpToEnd) content.length else charOffset.coerceIn(0, content.length)
+            val resolvedOffset = if (jumpToEnd) content.length else charOffset.coerceIn(0, content.length)
             val polished = chapter.polishedContent
 
             // 净化规则：只在内存里处理，不回写文件
@@ -198,40 +234,62 @@ class ReaderViewModel(
                 }.getOrNull()?.takeIf { it != content }
             }
 
+            if (generation != loadGeneration.get()) return@launch
+            lastChapterOpenedAt = android.os.SystemClock.elapsedRealtime()
+            latestCharOffset = resolvedOffset
+            _nextChapterPreview.value = null
+            _prevChapterPreview.value = null
             _uiState.value = ReaderUiState(
-                chapterIndex = safeIndex,
+                position = ReaderPosition(safeIndex, -1),
                 chapterTitle = chapter.title,
                 content = content,
                 initialCharOffset = if (jumpToEnd) Int.MAX_VALUE else latestCharOffset,
                 loading = false,
+                error = if (content.isBlank() && webChapter) "书源暂时无法提供正文" else null,
+                usingOldChapterCache = usingOldCache,
                 loadToken = _uiState.value.loadToken + 1,
                 polishedContent = polished,
                 purifiedContent = purified,
                 showingPolished = _uiState.value.showingPolished && !polished.isNullOrBlank()
             )
 
-            // 后台静默预加载下一章与上一章文本，供离屏位图池实现跨章无缝翻页
-            _nextChapterPreview.value = null
-            _prevChapterPreview.value = null
+            if (content.isBlank() && webChapter) return@launch
+
+            // 预绘和写入缓存走同一次读取。切章时仓库里的抓取继续运行。
             launch(Dispatchers.IO) {
-                if (book.value?.isWebNovel == true) {
-                    runCatching { repository.prefetchWebChapters(bookId, safeIndex + 1, 1) }
+                fun previewContent(raw: String, polished: String?): String {
+                    if (_uiState.value.showingPolished && !polished.isNullOrBlank()) return polished
+                    return runCatching {
+                        TextPurifyProcessor.apply(raw, TextPurifyProcessor.compile(purifyRules))
+                    }.getOrDefault(raw)
                 }
                 val nextChapter = runCatching { repository.getChapter(bookId, safeIndex + 1) }.getOrNull()
                 if (nextChapter != null) {
                     val nextText = runCatching { repository.readChapter(bookId, safeIndex + 1) }.getOrNull()
+                    if (generation != loadGeneration.get()) return@launch
                     if (!nextText.isNullOrBlank()) {
-                        _nextChapterPreview.value = nextChapter.title to nextText
+                        val preview = nextChapter.title to previewContent(nextText, nextChapter.polishedContent)
+                        withContext(Dispatchers.Main.immediate) {
+                            if (generation == loadGeneration.get()) _nextChapterPreview.value = preview
+                        }
                     }
                 }
                 if (safeIndex > 0) {
                     val prevChapter = runCatching { repository.getChapter(bookId, safeIndex - 1) }.getOrNull()
                     if (prevChapter != null) {
-                        val prevText = runCatching { repository.readChapter(bookId, safeIndex - 1) }.getOrNull()
+                        val prevText = if (webChapter && !repository.hasCurrentContent(prevChapter)) null
+                        else runCatching { repository.readChapter(bookId, safeIndex - 1) }.getOrNull()
+                        if (generation != loadGeneration.get()) return@launch
                         if (!prevText.isNullOrBlank()) {
-                            _prevChapterPreview.value = prevChapter.title to prevText
+                            val preview = prevChapter.title to previewContent(prevText, prevChapter.polishedContent)
+                            withContext(Dispatchers.Main.immediate) {
+                                if (generation == loadGeneration.get()) _prevChapterPreview.value = preview
+                            }
                         }
                     }
+                }
+                if (webChapter && depth > 1 && generation == loadGeneration.get() && _nextChapterPreview.value != null) {
+                    repository.prefetchWebChapters(bookId, safeIndex + 2, depth - 1)
                 }
             }
         }
@@ -327,13 +385,10 @@ class ReaderViewModel(
         }
     }
 
-    /** 规则更新后强制重抓本章（清缓存再读） */
+    /** 规则更新或手动刷新时重新抓取，保留原缓存直到新版本可用。 */
     fun reloadChapterFromWeb() {
         val state = _uiState.value
-        viewModelScope.launch {
-            repository.saveCachedContent(bookId, state.chapterIndex, null)
-            openChapter(state.chapterIndex, 0)
-        }
+        openChapter(state.chapterIndex, latestCharOffset, forceRefresh = true)
     }
 
     // ---- 网页追更 ----
@@ -559,10 +614,20 @@ class ReaderViewModel(
 
     // ---- 导出 ----
 
-    fun exportTxt(uri: android.net.Uri, onDone: (String) -> Unit) {
+    fun exportTxt(uri: android.net.Uri, downloadMissing: Boolean, onDone: (String) -> Unit) {
         viewModelScope.launch {
-            val count = runCatching { repository.exportCachedTxt(bookId, uri) }.getOrDefault(0)
-            onDone(if (count > 0) "已导出 $count 章到所选文件" else "没有可导出的已缓存章节")
+            val count = try {
+                repository.exportCachedTxt(bookId, uri, downloadMissing)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@launch onDone("导出失败，请检查保存位置和可用空间")
+            }
+            onDone(when {
+                count > 0 -> "已导出 $count 章到所选文件"
+                downloadMissing -> "有章节未能补齐，已停止导出"
+                else -> "没有可导出的有效缓存"
+            })
         }
     }
 
@@ -923,6 +988,21 @@ class ReaderViewModel(
 
     fun setTheme(index: Int) {
         viewModelScope.launch { preferences.setTheme(index) }
+    }
+
+    fun setChineseConvertMode(mode: com.starreader.app.data.prefs.ChineseConvertMode) {
+        viewModelScope.launch {
+            if (settings.value.chineseConvertOverride != null) preferences.setBookChineseConvertMode(bookId, mode)
+            else preferences.setChineseConvertMode(mode)
+        }
+    }
+
+    fun setChineseConvertOverride(enabled: Boolean) {
+        val mode = settings.value.chineseConvertMode.takeIf { enabled }
+        viewModelScope.launch { preferences.setBookChineseConvertMode(bookId, mode) }
+    }
+    fun setConvertTaiwanPhrases(enabled: Boolean) {
+        viewModelScope.launch { preferences.setConvertTaiwanPhrases(enabled) }
     }
 
     fun setPageMode(mode: PageMode) {

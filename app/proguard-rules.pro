@@ -21,3 +21,6 @@
 -keep class com.k2fsa.sherpa.onnx.** { *; }
 -dontwarn com.k2fsa.sherpa.onnx.**
 -dontwarn org.apache.commons.compress.**
+
+# Quick Chinese Transfer loads dictionary resources by name.
+-keep class com.github.liuyueyi.quick.transfer.** { *; }

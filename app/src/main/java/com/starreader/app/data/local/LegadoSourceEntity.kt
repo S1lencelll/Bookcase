@@ -72,6 +72,12 @@ interface LegadoSourceDao {
     @Query("SELECT * FROM legado_sources WHERE bookSourceUrl = :url LIMIT 1")
     suspend fun find(url: String): LegadoSourceEntity?
 
+    @Query("SELECT * FROM legado_sources WHERE bookSourceUrl = :url LIMIT 1")
+    fun findForRequest(url: String): LegadoSourceEntity?
+
+    @Query("UPDATE legado_sources SET savedCookie = :replacement WHERE bookSourceUrl = :url AND savedCookie = :previous")
+    fun rotateCookie(url: String, previous: String, replacement: String)
+
     @Query("SELECT COUNT(*) FROM legado_sources WHERE enabled = 1")
     fun observeEnabledCount(): Flow<Int>
 
@@ -96,6 +102,6 @@ interface LegadoSourceDao {
     @Query("DELETE FROM legado_sources WHERE bookSourceUrl = :url")
     suspend fun delete(url: String)
 
-    @Query("DELETE FROM legado_sources WHERE isValid = 0")
-    suspend fun deleteInvalid(): Int
+    @Query("DELETE FROM legado_sources WHERE isValid = 0 AND bookSourceType = :type")
+    suspend fun deleteInvalid(type: Int): Int
 }

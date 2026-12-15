@@ -1,86 +1,54 @@
 package com.starreader.app.data.repo
 
-import android.os.Environment
+import android.content.ContentResolver
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import java.io.File
+import java.io.IOException
 
-/**
- * 本地 TXT 扫描器。
- *
- * 只扫公开目录（Download / Documents / QQ 接收目录等），**跳过 `/Android/data`、`/Android/obb`**
- * 这类受分区存储保护、遍历会抛异常的路径；目录深度也做了限制，避免在大容量机型上卡死。
- */
+data class ScannedBook(val uri: Uri, val name: String, val parent: String, val size: Long)
+
+/** Scan just the tree selected by the user, with one metadata query per directory. */
 object LocalTxtScanner {
+    private val supported = Regex("""(?i)\.(txt|epub|cbz|zip|pdf)(\.\d+|\(\d+\))?$""")
+    internal fun isBook(name: String) = supported.containsMatchIn(name)
+    private val projection = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
+        Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE)
 
-    data class Result(
-        val files: List<File>,
-        val scannedDirs: Int
-    )
-
-    private const val MAX_DEPTH = 3
-    private const val MAX_FILES = 300
-
-    private val RELATIVE_DIRS = listOf(
-        "Download",
-        "Download/QQfile_recv",
-        "Download/QQ",
-        "Download/Tim",
-        "Download/WeiXin",
-        "Download/Browser",
-        "Documents",
-        "Tencent/QQfile_recv",
-        "WeiXin",
-        "BaiduNetdisk"
-    )
-
-    suspend fun scan(extraDirs: List<File> = emptyList()): Result = withContext(Dispatchers.IO) {
-        val roots = LinkedHashSet<File>()
-        val external = runCatching { Environment.getExternalStorageDirectory() }.getOrNull()
-        if (external != null) {
-            RELATIVE_DIRS.forEach { relative -> roots.add(File(external, relative)) }
-        }
-        roots.addAll(extraDirs)
-
-        val found = LinkedHashMap<String, File>()
-        var scanned = 0
-
-        for (root in roots) {
-            if (found.size >= MAX_FILES) break
-            if (!root.exists() || !root.canRead()) continue
-            scanned++
-            walk(root, found, 0)
-        }
-
-        Result(found.values.toList(), scanned)
-    }
-
-    private fun walk(dir: File, out: MutableMap<String, File>, depth: Int) {
-        if (depth > MAX_DEPTH || out.size >= MAX_FILES) return
-        if (isRestrictedPath(dir)) return
-
-        val children = runCatching { dir.listFiles() }.getOrNull() ?: return
-        for (child in children) {
-            if (out.size >= MAX_FILES) return
-            if (child.isDirectory) {
-                if (!isRestrictedPath(child) && !child.isHidden) {
-                    walk(child, out, depth + 1)
+    suspend fun scan(resolver: ContentResolver, tree: Uri): List<ScannedBook> = withContext(Dispatchers.IO) {
+        val queue = ArrayDeque<Pair<String, String>>()
+        val visited = hashSetOf<String>()
+        val root = DocumentsContract.getTreeDocumentId(tree)
+        queue.add(root to "")
+        visited.add(root)
+        val found = mutableListOf<ScannedBook>()
+        while (queue.isNotEmpty()) {
+            coroutineContext.ensureActive()
+            val (dir, path) = queue.removeFirst()
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, dir)
+            val cursor = resolver.query(children, projection, null, null, null)
+                ?: throw IOException("无法读取所选目录，请重新选择")
+            cursor.use {
+                while (it.moveToNext()) {
+                    coroutineContext.ensureActive()
+                    val id = it.getString(0) ?: continue
+                    val name = it.getString(1) ?: continue
+                    if (name.startsWith(".") || !visited.add(id)) continue
+                    if (visited.size > 50000) throw IOException("目录文件过多，请选择较小的子目录")
+                    if (it.getString(2) == Document.MIME_TYPE_DIR) {
+                        queue.add(id to if (path.isEmpty()) name else "$path/$name")
+                    } else if (isBook(name)) {
+                        val size = if (it.isNull(3)) -1L else it.getLong(3)
+                        if (size == 0L) continue
+                        val uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                        found += ScannedBook(uri, name, path, size)
+                    }
                 }
-            } else if (child.isFile && child.length() > 0 && isTxtName(child.name)) {
-                out[child.absolutePath] = child
             }
         }
+        found.sortedBy { it.name.lowercase() }
     }
-
-    /** 分区存储保护的目录，遍历会报错或拿到空结果，直接跳过 */
-    private fun isRestrictedPath(file: File): Boolean {
-        val path = file.absolutePath
-        return path.contains("/Android/data", ignoreCase = true) ||
-            path.contains("/Android/obb", ignoreCase = true) ||
-            path.contains("/Android/media", ignoreCase = true)
-    }
-
-    private fun isTxtName(name: String): Boolean = BOOK_REGEX.containsMatchIn(name)
-
-    private val BOOK_REGEX = Regex("(?i)\\.(txt|epub)(\\.\\d+|\\(\\d+\\))?$")
 }
