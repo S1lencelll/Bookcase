@@ -34,6 +34,11 @@ function Set-MobileJob($Label, $Dot, [string]$State) {
     $Label.Foreground = $Dot.Fill = $color
 }
 
+function Format-MobileDuration([long]$Seconds) {
+    if ($Seconds -lt 60) { return "$Seconds 秒" }
+    return ('{0} 分 {1:00} 秒' -f [math]::Floor($Seconds / 60), ($Seconds % 60))
+}
+
 function Show-MobileSnapshot($Info) {
     $script:mobileRefresh.Stop()
     $script:mobileResult = $Info
@@ -46,7 +51,18 @@ function Show-MobileSnapshot($Info) {
     $txtMobileTime.Text = '查询于 ' + (Get-Date -Format 'HH:mm:ss')
     Set-MobileJob $stateAndroid $dotAndroid $Info.android
     Set-MobileJob $stateIos $dotIos $Info.ios
-    $txtIosStep.Text = if ($Info.iosStep) { $Info.iosStep } else { '模拟器测试 · 真机编译' }
+    $awaitingMac = $Info.ios -in 'queued','pending','waiting' -and $Info.runId -and $null -eq $Info.macRun
+    $macTimes = @()
+    if ($null -ne $Info.macWait) { $macTimes += '排队 ' + (Format-MobileDuration $Info.macWait) }
+    if ($null -ne $Info.macRun) { $macTimes += '运行 ' + (Format-MobileDuration $Info.macRun) }
+    $txtIosStep.ToolTip = $macTimes -join '   /   '
+    $txtIosStep.Text = if ($Info.macUnassigned) { '未分配到 Mac' }
+        elseif ($awaitingMac) { '等待 GitHub 分配 Mac' }
+        elseif ($Info.iosStep) { $Info.iosStep }
+        elseif ($Info.ios -eq 'success' -and $macTimes.Count) { $macTimes -join '  ·  ' }
+        else { '模拟器测试 · 真机编译' }
+    if ($Info.iosStep -and $null -ne $Info.macRun) { $txtIosStep.Text += '  ·  ' + (Format-MobileDuration $Info.macRun) }
+    if ($awaitingMac -and $null -ne $Info.macWait) { $txtIosStep.Text += '  ·  ' + (Format-MobileDuration $Info.macWait) }
     Set-MobileJob $statePair $dotPair $Info.paired
     $btnMobileScreens.IsEnabled = [bool]$Info.hasScreens -and !$script:running
     $btnMobileDownload.IsEnabled = [bool]$Info.ready -and !$script:running
@@ -61,9 +77,12 @@ function Show-MobileSnapshot($Info) {
     } elseif ($Info.ready) { '构建已通过。可下载这个提交的未签名 IPA，GitHub 构建附件保留 7 天。' }
     elseif ($Info.state -eq 'expired') { '未找到有效的构建附件。请在 Actions 中重新运行双端构建。' }
     elseif ($Info.state -eq 'missing') { '当前提交还没有构建记录。可在 Actions 手动运行双端构建。' }
+    elseif ($Info.macUnassigned) { '本次任务在获得 Mac 前已取消。请在 Actions 的 Run workflow 中切换 Mac 环境，重新运行主分支。' }
     elseif ($Info.state -in 'cancelled','timed_out','failure','action_required' -or $Info.android -eq 'failure' -or $Info.ios -eq 'failure') {
         '本次构建未通过。请查看 Actions 日志，修复后重新运行。'
-    } else { '正在等待双端校验。本页会自动刷新，通过后即可下载。' }
+    } elseif ($awaitingMac) { 'iOS 还在排队，尚未开始编译。本页会自动刷新，无需重新提交。' }
+    elseif ($Info.hasScreens) { '模拟器截图已就绪，等待双端校验时可以先查看界面。' }
+    else { '正在等待双端校验。本页会自动刷新，通过后即可下载。' }
     if (!$CheckUi -and $navMobile.IsChecked -and $Info.state -in 'queued','in_progress','waiting','pending','requested') {
         $seconds = if ($env:GITHUB_TOKEN -or $txtToken.SecurePassword.Length) { 45 } else { 360 }
         $script:mobileRefresh.Interval = [TimeSpan]::FromSeconds($seconds)

@@ -391,7 +391,7 @@
                       <TextBlock Foreground="#52506B" FontWeight="SemiBold" Text="iOS"/>
                     </DockPanel>
                     <TextBlock x:Name="stateIos" Text="等待查询" FontSize="20" FontWeight="SemiBold" Margin="0,6,0,4"/>
-                    <TextBlock x:Name="txtIosStep" Style="{StaticResource Sub}" Text="模拟器测试 · 真机编译"/>
+                    <TextBlock x:Name="txtIosStep" TextTrimming="CharacterEllipsis" Style="{StaticResource Sub}" Text="模拟器测试 · 真机编译"/>
                   </StackPanel>
                 </Border>
                 <Border Style="{StaticResource Card}" Padding="18,15" Margin="9,0,0,0">

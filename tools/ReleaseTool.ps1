@@ -922,7 +922,10 @@ if ($CheckUi) {
     if ($btnMobileDownload.IsEnabled -or $btnMobileScreens.IsEnabled -or $releasePage.Visibility -eq 'Visible') { throw '不能下载尚未通过的 IPA' }
     if ($txtIosStep.Text -ne '界面测试与截图') { throw 'iOS 阶段未展示' }
     Export-UiCheck 'mobile-compact' 894 600
-    Show-MobileSnapshot ([pscustomobject]@{revision='12345678' * 5; repo='example/reader'; versionName='2.6.0';versionCode=70;android='success';ios='success';paired='success';ready=$true;hasScreens=$true})
+    Show-MobileSnapshot ([pscustomobject]@{revision='12345678' * 5; repo='example/reader';runId=9;versionName='2.6.0';versionCode=70;android='success';ios='queued';macWait=366;paired='waiting';ready=$false})
+    if ($txtIosStep.Text -notlike '*6 分 06 秒*' -or $txtMobileHint.Text -notlike '*尚未开始*') { throw '排队被计入了编译时长' }
+    Export-UiCheck 'mac-queue' 894 600
+    Show-MobileSnapshot ([pscustomobject]@{revision='12345678' * 5; repo='example/reader'; versionName='2.6.0';versionCode=70;android='success';ios='success';macWait=420;macRun=2393;paired='success';ready=$true;hasScreens=$true})
     if (!$btnMobileDownload.IsEnabled -or !$btnMobileScreens.IsEnabled) { throw '双端包或截图状态错误' }
     Export-UiCheck 'mobile'
     $navRelease.IsChecked = $true

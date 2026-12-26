@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+from datetime import datetime, timezone
 import hashlib
 import http.client
 import json
@@ -189,6 +190,30 @@ def run_for(gh, revision, run_id=None):
     require(not run_id, "所选构建不属于这个仓库或提交。请刷新。")
 
 
+def apple_times(job):
+    # The job's started_at can be populated even while GitHub is still assigning a Mac.
+    # Count execution only once the first actual step starts.
+    def parse(raw):
+        if not raw:
+            return None
+        try:
+            return datetime.fromisoformat(raw.replace("Z", "+00:00")).astimezone(timezone.utc)
+        except (ValueError, TypeError, AttributeError):
+            return None
+
+    created = parse(job.get("created_at"))
+    first = next((d for s in (job.get("steps") or []) if (d := parse(s.get("started_at")))), None)
+    end = parse(job.get("completed_at")) or datetime.now(timezone.utc)
+    times = {}
+    if not first and not job.get("runner_id") and job.get("conclusion") == "cancelled":
+        times["macUnassigned"] = True
+    if created and (first or times.get("macUnassigned") or job["status"] in ("queued", "pending", "waiting")):
+        times["macWait"] = max(0, int(((first or end) - created).total_seconds()))
+    if first:
+        times["macRun"] = max(0, int((end - first).total_seconds()))
+    return times
+
+
 def snapshot(gh, revision=None, run_id=None):
     revision = revision or gh.main()
     version = gh.get("/contents/" + VERSION_FILE, ref=revision)
@@ -210,9 +235,10 @@ def snapshot(gh, revision=None, run_id=None):
         if job:
             result[key] = job["conclusion"] or job["status"]
             if key == "ios":
+                result.update(apple_times(job))
                 screens_done = any(s.get("name") == "iPhone simulator screenshots" and
-                                   s.get("conclusion") == "success" for s in job.get("steps", []))
-                step = next((s for s in job.get("steps", []) if s.get("conclusion") == "failure" or
+                                   s.get("conclusion") == "success" for s in (job.get("steps") or []))
+                step = next((s for s in (job.get("steps") or []) if s.get("conclusion") == "failure" or
                              s.get("status") == "in_progress"), None)
                 if step and step["name"] in IOS_STEPS:
                     result["iosStep"] = IOS_STEPS[step["name"]]

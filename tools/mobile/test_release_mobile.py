@@ -201,6 +201,17 @@ class PairTest(unittest.TestCase):
             self.assertEqual(mobile.sha256(existing), previous)
         self.assertFalse(self.gh.records)
 
+    def test_queue_is_not_counted_as_apple_build_time(self):
+        job = dict(status="queued", created_at="2026-05-01T10:00:00Z", started_at="2026-05-01T10:00:00Z",
+                   steps=[], completed_at=None)
+        self.assertNotIn("macRun", mobile.apple_times(job))
+        job.update(status="completed", completed_at="2026-05-01T10:35:21Z",
+                   steps=[dict(started_at="2026-05-01T10:08:21Z")])
+        self.assertEqual(mobile.apple_times(job), {"macWait": 501, "macRun": 1620})
+        self.assertEqual(mobile.apple_times({"status": "skipped", "steps": None}), {})
+        job.update(steps=None, runner_id=0, conclusion="cancelled")
+        self.assertEqual(mobile.apple_times(job), {"macUnassigned": True, "macWait": 2121})
+
     def test_apple_job_phase_is_reported(self):
         job = dict(name=mobile.JOB_NAMES["ios"], status="in_progress", conclusion=None,
                    steps=[{"name": "Compile and verify the iPhone arm64 package", "status": "in_progress"}])

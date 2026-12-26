@@ -6,6 +6,14 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      mac_host:
+        description: "Mac 构建环境。遇到 GitHub 排队失败时可切换，iPhone 真机包均为 arm64"
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-26
+          - macos-15
+        default: macos-26-intel
       attach_ipa:
         type: boolean
         description: "仅在开启仓库开关且已有匹配的安卓 Release 时附加 iOS 自签包"
@@ -67,7 +75,8 @@ jobs:
 
   ios:
     name: iOS / simulator + device
-    runs-on: macos-15
+    # Use independent Intel capacity by default. Never pass an arbitrary host label to runs-on.
+    runs-on: ${{ inputs.mac_host == 'macos-15' && 'macos-15' || inputs.mac_host == 'macos-26' && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 110
     steps:
       - uses: actions/checkout@v5

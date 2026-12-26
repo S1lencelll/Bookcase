@@ -9,6 +9,8 @@ Android 和 iOS 使用仓库根目录的 `mobile-version.xcconfig`。Android 的
 3. iPhone 需要自签真机 IPA。自己保管签名资料，更新时保持签名团队和应用标识符一致。卸载前先备份书架。GitHub 上的安装包无法静默覆盖 iPhone 上的应用。
 4. 构建附件保留 7 天。CI 默认不发布到 Releases，不使用个人证书、账号、书圈地址或签名口令。
 
+发版台区分等待分配 Mac 和任务实际运行的时间。遇到 GitHub 资源紧张、任务没分配到机器即取消时，在 Actions 打开「星阅 · Android 与 iOS」，选择 Run workflow 和 main 分支，切换到另一种 Mac 构建环境。只验证安装包时保持附加到 Release 的选项关闭。脚本按运行环境选择模拟器架构，真机包始终校验 arm64。
+
 ## 在 Windows 上一起发版
 
 双击 [启动发版工具.bat](../启动发版工具.bat)。单独发 Android 或本地打包沿用原来的流程。选择「双端构建」只读取主分支状态，可跳到对应的 Actions 任务，或将已验证的 IPA 下载到本机的 `releases/ios/提交号`。构建期间页面会自动刷新。这里显示的是主分支构建，正式发布记录在「版本历史」中，Android 和 iOS 分别统计。IPA 下载码只用于取文件。
@@ -50,7 +52,7 @@ python3 tools/mobile/check.py --android app/build/outputs/apk/debug
 
 用 `STAR_READER_HIRES=1` 运行 `desktopTest` 后，将 `tools/mobile/preview.html` 复制到 `shared/build/reports/retina/index.html` 打开，可浏览桌面离屏渲染。默认倍率的图片在 `shared/build/reports/screens`。这里不含手机系统状态栏，字体渲染也取决于宿主。用 iPhone 模拟器的截图做最终核对。
 
-在装有 Xcode 和 iOS 模拟器的 Apple Silicon Mac 上，从仓库根目录运行 `bash tools/mobile/verify-ios.sh`。也可打开 `iosApp/StarReader.xcodeproj`，选择 StarReader 方案。脚本会生成测试用书库、执行模拟器测试并编译真机包，产物位于 `build/mobile`。测试包使用临时资料目录，正式设备构建会检查测试书库未被打包。
+在装有 Xcode 和 iOS 模拟器的 Apple Silicon 或 Intel Mac 上，从仓库根目录运行 `bash tools/mobile/verify-ios.sh`。也可打开 `iosApp/StarReader.xcodeproj`，选择 StarReader 方案。脚本会生成测试用书库、执行模拟器测试并编译真机包，产物位于 `build/mobile`。测试包使用临时资料目录，正式设备构建会检查测试书库未被打包。
 
 ## 维护约定
 

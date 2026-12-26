@@ -2,10 +2,11 @@
 # Local Mac and GitHub Actions run exactly the same checks. No signing identity or store access.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
-  echo "Use an Apple Silicon Mac with Xcode and an iOS simulator." >&2
-  exit 1
-fi
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64)  target=IosSimulatorArm64; test_task=iosSimulatorArm64Test ;;
+  Darwin-x86_64) target=IosX64; test_task=iosX64Test ;;
+  *) echo "Use a Mac with Xcode and an iPhone simulator." >&2; exit 1 ;;
+esac
 if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode_26.2.app ]]; then
   export DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer
 fi
@@ -23,21 +24,21 @@ esac
 common=(-project iosApp/StarReader.xcodeproj -scheme StarReader -derivedDataPath "$derived" "STARREADER_REPOSITORY=${GITHUB_REPOSITORY:-}")
 
 if [[ "$phase" = all || "$phase" = shared ]]; then
-  device=$(xcrun simctl list devices available -j | python3 tools/mobile/select-simulator.py)
+  device=$(xcrun simctl list devices available -j | python3 tools/mobile/select-simulator.py "$(xcrun --sdk iphonesimulator --show-sdk-version)")
   # Leave memory available to Kotlin/Native during the first link on hosted Macs.
-  ./gradlew -p shared linkDebugTestIosSimulatorArm64
+  ./gradlew -p shared "linkDebugTest$target"
   # The chosen device can already be running on a developer's Mac.
   xcrun simctl bootstatus "$device" -b
-  ./gradlew -p shared iosSimulatorArm64Test
+  ./gradlew -p shared "$test_task"
 fi
 
 if [[ "$phase" = all || "$phase" = framework ]]; then
-  ./gradlew -p shared linkDebugFrameworkIosSimulatorArm64
+  ./gradlew -p shared "linkDebugFramework$target"
 fi
 
 if [[ "$phase" = all || "$phase" = simulator ]]; then
   run="$derived/Reader-$(date +%s)-$$.xcresult"
-  device=$(xcrun simctl list devices available -j | python3 tools/mobile/select-simulator.py)
+  device=$(xcrun simctl list devices available -j | python3 tools/mobile/select-simulator.py "$(xcrun --sdk iphonesimulator --show-sdk-version)")
   # A rerun can be missing the Linux artifact. Local builds always generate fresh data.
   if [[ "${GITHUB_ACTIONS:-}" != true || ! -s shared/build/mobile-fixtures/demo-screens.json ]]; then
     ./gradlew -p shared desktopTest --tests com.starreader.mobile.MobileRenderTest
@@ -57,6 +58,7 @@ if [[ "$phase" = all || "$phase" = simulator ]]; then
   fi
   if [[ "$result" != 0 ]]; then exit "$result"; fi
   simapp="$derived/Build/Products/Debug-iphonesimulator/StarReader.app"
+  xcrun lipo "$simapp/StarReader" -verify_arch "$(uname -m)"
   xcrun simctl install "$device" "$simapp"
   cp "$evidence/shelf.png" "$out/iPhone.png"
   cp "$simapp/Info.plist" "$out/Info.plist"
