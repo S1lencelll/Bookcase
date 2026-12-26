@@ -4,21 +4,39 @@
 
 <h1 align="center">✨ 星阅（StarReader）</h1>
 
-<p align="center">一本读到一半的小说，一话还没看完的漫画，一集暂停的番剧。打开书架，从上次停下的地方继续。</p>
+<p align="center">读一章书、看一话漫画，或听完回家路上的最后几页。星阅会记住你停在哪里。</p>
 
 <p align="center">
-  <a href="https://github.com/S1lencelll/Bookcase/releases/latest"><strong>下载 Android 安装包</strong></a> ·
-  <a href="https://github.com/S1lencelll/Bookcase/actions/workflows/mobile.yml">双端构建与 iPhone 预览</a> ·
+  <a href="https://github.com/S1lencelll/Bookcase/releases/latest"><strong>下载 Android 版</strong></a> ·
+  <a href="tools/mobile/README.md">iPhone 试用指南</a> ·
+  <a href="https://github.com/S1lencelll/Bookcase/releases/download/v2.5.2/StarReader-Tour.mp4">观看介绍片</a> ·
   <a href="#本地构建">从源码构建</a> ·
-  <a href="https://github.com/S1lencelll/Bookcase/issues">反馈问题</a> ·
-  <a href="LICENSE">MIT 许可证</a>
+  <a href="https://github.com/S1lencelll/Bookcase/issues">反馈问题</a>
 </p>
 
----
+<p align="center">
+  <a href="https://github.com/S1lencelll/Bookcase/actions/workflows/mobile.yml"><img alt="Android 与 iOS 构建状态" src="https://github.com/S1lencelll/Bookcase/actions/workflows/mobile.yml/badge.svg?branch=main"></a>
+  <a href="LICENSE"><img alt="MIT 许可证" src="https://img.shields.io/badge/license-MIT-575d92"></a>
+</p>
 
-星阅是一款支持 Android 和 iOS 的开源阅读器，使用 Kotlin 和 Compose Multiplatform。可以只用它读手机上的 TXT、EPUB，也可以接入自己的 OPDS 书库、订阅内容源，或用耳机接着听上一章。**读本地书无需注册账号。**
+星阅是一款开源阅读器。**读本地 TXT 和 EPUB 无需注册。** 书架按小说、漫画和动漫分开，支持分组与置顶。跳到第十章，没翻过的章节仍会保留未读标记。
 
-Android 和 iOS 共用书架、发现页组件、书圈、阅历、我的和主题工坊的界面代码。iOS 仍在适配中，文件授权、系统语音、视频播放、后台任务等由各自系统提供。支持范围和构建方法见 [双端开发指南](tools/mobile/README.md)。
+<p align="center">
+  <img src="docs/screens/shelf.png" height="373" alt="书架的分组、阅读进度和继续阅读卡片">
+  <img src="docs/screens/reading-menu.png" height="373" alt="夜间阅读、章节跳转和听书入口">
+  <img src="docs/screens/stats-night.png" height="373" alt="阅历中的本月统计和阅读日历">
+</p>
+
+<p align="center"><sub>书架 · 夜间阅读 · 阅读日历　｜　共用界面的桌面渲染，使用虚构示例数据</sub></p>
+
+## 选择你的平台
+
+| 平台 | 从哪里开始 | 更新方式 |
+| --- | --- | --- |
+| Android 8.0+ | [正式版 APK](https://github.com/S1lencelll/Bookcase/releases/latest) | 使用同签名安装包覆盖更新 |
+| iOS 16.0+ · 适配中 | [查看双端构建](https://github.com/S1lencelll/Bookcase/actions/workflows/mobile.yml) | 需要下载未签名 IPA 并自行签名，更新后需重新签名 |
+
+Android 和 iOS 使用 Kotlin 和 Compose Multiplatform，共用书架、发现、书圈、阅历、我的和主题工坊等界面组件。两端沿用同一版本号，**不会因此自动同步个人数据**。文件授权、听书引擎、视频播放和后台任务由各平台实现，下表以 Android 为例。iOS 的适配范围见[双端开发指南](tools/mobile/README.md)。
 
 ## 从书架开始
 
@@ -37,7 +55,7 @@ Android 和 iOS 共用书架、发现页组件、书圈、阅历、我的和主�
 
 自己编译的调试包与发布版使用不同签名。切换安装来源前，请先备份书架、进度和笔记。
 
-**iOS**　在 [双端构建](https://github.com/S1lencelll/Bookcase/actions/workflows/mobile.yml) 中打开一次成功的构建，下载 `ios-` 开头的附件。解压后的 `StarReader-unsigned.ipa` 需要自行签名安装，`StarReader-Simulator.zip` 仅供 Mac 模拟器使用。`iphone-screens-` 附件展示同一次构建在模拟器上的实际界面，使用离线示例数据。新版本仍需重新签名安装。
+**iOS**　若 [Releases](https://github.com/S1lencelll/Bookcase/releases) 中有 `StarReader-v*-unsigned.ipa`，可直接下载该文件用于个人签名。若只有 APK，登录 GitHub 后在 [双端构建](https://github.com/S1lencelll/Bookcase/actions/workflows/mobile.yml) 中打开主分支上一次成功的构建，下载 `ios-` 开头的附件。解压后的 `StarReader-unsigned.ipa` 需要自行签名安装，`StarReader-Simulator.zip` 仅供 Mac 模拟器使用。`iphone-screens-` 附件展示同一次构建在模拟器上的实际界面，使用离线示例数据。新版本仍需重新签名安装。
 
 ## 本地构建
 

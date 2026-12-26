@@ -39,6 +39,11 @@ tools/release-notes.txt
 tools/release-config*.json*
 *.apk
 *.aab
+*.ipa
+*.mobileprovision
+*.p8
+*.xcarchive/
+**/xcuserdata/
 
 # 本地运维、需求草稿和个人开发环境
 /AGENTS.md
