@@ -922,6 +922,9 @@ if ($CheckUi) {
     if ($btnMobileDownload.IsEnabled -or $btnMobileScreens.IsEnabled -or $releasePage.Visibility -eq 'Visible') { throw '不能下载尚未通过的 IPA' }
     if ($txtIosStep.Text -ne '界面测试与截图') { throw 'iOS 阶段未展示' }
     Export-UiCheck 'mobile-compact' 894 600
+    Show-MobileSnapshot ([pscustomobject]@{revision='12345678' * 5; repo='example/reader';runId=10;versionName='2.6.0';versionCode=70;android='success';ios='in_progress';macWait=5;macRun=900;iosStep='启动 iPhone 模拟器';iosStepSeconds=134;paired='waiting';ready=$false})
+    if ($txtIosStep.Text -notlike '*2 分 14 秒' -or $txtIosStep.ToolTip -notlike '*15 分*' -or $txtMobileHint.Text -notlike '*自动重试*') { throw '启动与编译计时不应混用' }
+    Export-UiCheck 'mac-boot' 894 600
     Show-MobileSnapshot ([pscustomobject]@{revision='12345678' * 5; repo='example/reader';runId=9;versionName='2.6.0';versionCode=70;android='success';ios='queued';macWait=366;paired='waiting';ready=$false})
     if ($txtIosStep.Text -notlike '*6 分 06 秒*' -or $txtMobileHint.Text -notlike '*尚未开始*') { throw '排队被计入了编译时长' }
     Export-UiCheck 'mac-queue' 894 600

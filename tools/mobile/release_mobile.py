@@ -33,7 +33,9 @@ JOB_NAMES = {"android": "Android / shared", "ios": "iOS / simulator + device", "
 IOS_STEPS = {
     "Verify the Gradle distribution on macOS": "准备构建环境",
     "Restore Kotlin Native compiler and dependency caches": "恢复编译缓存",
-    "Run Kotlin tests on the iPhone simulator": "模拟器 · 共享代码测试",
+    "Build the Kotlin simulator test binary": "编译测试程序",
+    "Boot the iPhone simulator": "启动 iPhone 模拟器",
+    "Run Kotlin tests on the iPhone simulator": "共享代码测试",
     "Link the simulator framework": "链接模拟器框架",
     "Cache native compiler for subsequent builds": "保存编译缓存",
     "Fetch offline preview library from this run": "加载示例书库",
@@ -190,20 +192,21 @@ def run_for(gh, revision, run_id=None):
     require(not run_id, "所选构建不属于这个仓库或提交。请刷新。")
 
 
+def action_time(raw):
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).astimezone(timezone.utc)
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
 def apple_times(job):
     # The job's started_at can be populated even while GitHub is still assigning a Mac.
     # Count execution only once the first actual step starts.
-    def parse(raw):
-        if not raw:
-            return None
-        try:
-            return datetime.fromisoformat(raw.replace("Z", "+00:00")).astimezone(timezone.utc)
-        except (ValueError, TypeError, AttributeError):
-            return None
-
-    created = parse(job.get("created_at"))
-    first = next((d for s in (job.get("steps") or []) if (d := parse(s.get("started_at")))), None)
-    end = parse(job.get("completed_at")) or datetime.now(timezone.utc)
+    created = action_time(job.get("created_at"))
+    first = next((d for s in (job.get("steps") or []) if (d := action_time(s.get("started_at")))), None)
+    end = action_time(job.get("completed_at")) or datetime.now(timezone.utc)
     times = {}
     if not first and not job.get("runner_id") and job.get("conclusion") == "cancelled":
         times["macUnassigned"] = True
@@ -238,10 +241,20 @@ def snapshot(gh, revision=None, run_id=None):
                 result.update(apple_times(job))
                 screens_done = any(s.get("name") == "iPhone simulator screenshots" and
                                    s.get("conclusion") == "success" for s in (job.get("steps") or []))
-                step = next((s for s in (job.get("steps") or []) if s.get("conclusion") == "failure" or
+                step = next((s for s in (job.get("steps") or []) if s.get("conclusion") in ("failure", "timed_out") or
                              s.get("status") == "in_progress"), None)
                 if step and step["name"] in IOS_STEPS:
                     result["iosStep"] = IOS_STEPS[step["name"]]
+                    started = action_time(step.get("started_at"))
+                    if started:
+                        end = action_time(step.get("completed_at")) or action_time(job.get("completed_at")) or datetime.now(timezone.utc)
+                        result["iosStepSeconds"] = max(0, int((end - started).total_seconds()))
+                    if job["conclusion"] in ("failure", "timed_out"):
+                        result["iosFailure"] = {
+                            "Boot the iPhone simulator": "iPhone 模拟器启动失败，尚未进入界面测试。请换一台 Mac 重新构建。",
+                            "Test the iPhone interface and capture screenshots": "iPhone 界面测试或截图未通过，请查看 Actions 的测试日志与诊断截图。",
+                            "Compile and verify the iPhone arm64 package": "iPhone 真机包编译或校验失败，请查看 Actions 的设备构建日志。",
+                        }.get(step["name"], f"iOS 在「{result['iosStep']}」阶段未通过，请查看 Actions 日志。")
     passed = result["state"] == "success" and all(result[key] == "success" for key in JOB_NAMES)
     if passed or screens_done:
         rows = gh.get(f"/actions/runs/{rid}/artifacts", per_page=100)["artifacts"]
@@ -330,8 +343,12 @@ def wait_for_ci(gh, revision, timeout=120 * 60):
             print(f"[ACTIONS:{int(run['id'])}] {gh.web}/actions/runs/{int(run['id'])}", flush=True)
             prev = state
         if run and run["status"] == "completed":
-            require(run["conclusion"] == "success", "双端构建未通过，未发布。请检查 Actions，重新运行成功后选择双端重传。")
-            return snapshot(gh, revision, run["id"])
+            status = snapshot(gh, revision, run["id"])
+            if run["conclusion"] != "success":
+                reason = "本次未分配到 Mac，请切换 Mac 环境。" if status.get("macUnassigned") else (
+                    status.get("iosFailure") or "双端构建未通过，请检查 Actions。")
+                raise ValueError(reason + "尚未发布，构建通过后可选择双端重传。")
+            return status
         time.sleep(15)
     raise ValueError("等待 Actions 超时。APK 归档仍保留，待构建通过后可选择双端重传。")
 

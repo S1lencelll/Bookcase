@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile, ZipInfo
 
+import boot_simulator
 import release_mobile as mobile
 
 
@@ -226,6 +227,56 @@ class PairTest(unittest.TestCase):
             result = mobile.snapshot(self.gh)
         self.assertEqual(result["iosStep"], "编译并校验真机包")
         self.assertFalse(result["ready"])
+
+    def test_boot_timeout_explains_failure_with_elapsed_time(self):
+        self.gh.run.update(conclusion="failure")
+        job = dict(name=mobile.JOB_NAMES["ios"], status="completed", conclusion="failure",
+                   created_at="2026-05-01T13:00:00Z", completed_at="2026-05-01T13:26:00Z",
+                   steps=[dict(name="Set up job", started_at="2026-05-01T13:00:05Z", conclusion="success"),
+                          dict(name="Boot the iPhone simulator", started_at="2026-05-01T13:13:45Z",
+                               completed_at="2026-05-01T13:25:45Z", conclusion="failure")])
+        original = self.gh.get
+
+        def get(path, **query):
+            if path.endswith("/jobs"):
+                return {"jobs": [job]}
+            return original(path, **query)
+
+        with patch.object(self.gh, "get", get):
+            result = mobile.snapshot(self.gh)
+            self.assertEqual((result["macWait"], result["macRun"], result["iosStepSeconds"]), (5, 1555, 720))
+            self.assertIn("启动失败", result["iosFailure"])
+            self.assertFalse(result["ready"])
+            with self.assertRaisesRegex(ValueError, "模拟器启动失败"):
+                mobile.wait_for_ci(self.gh, REV, timeout=2)
+            self.assertFalse(self.gh.records)
+
+    def test_hung_boot_process_is_terminated(self):
+        with patch.object(boot_simulator.subprocess, "Popen") as start:
+            proc = start.return_value.__enter__.return_value
+            proc.poll.return_value = None
+            with self.assertRaises(boot_simulator.subprocess.TimeoutExpired):
+                boot_simulator.wait_until_ready("the-phone", 0)
+            proc.kill.assert_called_once_with()
+
+    @patch("builtins.print")
+    def test_hosted_boot_retries_only_the_selected_device(self, _log):
+        timeout = boot_simulator.subprocess.TimeoutExpired("simctl", 420)
+        with patch.object(boot_simulator, "wait_until_ready", side_effect=[timeout, None]) as wait, \
+                patch.object(boot_simulator.subprocess, "run") as stop:
+            boot_simulator.boot("the-phone", hosted=True)
+            self.assertEqual([args.args for args in wait.call_args_list], [("the-phone", 420), ("the-phone", 300)])
+            stop.assert_called_once_with(["xcrun", "simctl", "shutdown", "the-phone"], timeout=30, check=False)
+
+    @patch("builtins.print")
+    def test_boot_fails_closed_without_restarting_a_developer_device(self, _log):
+        for hosted in (True, False):
+            error = boot_simulator.subprocess.CalledProcessError(1, "simctl")
+            with patch.object(boot_simulator, "wait_until_ready", side_effect=error) as wait, \
+                    patch.object(boot_simulator.subprocess, "run") as stop, self.assertRaises(SystemExit):
+                boot_simulator.boot("the-phone", hosted=hosted)
+            self.assertEqual(wait.call_count, 2 if hosted else 1)
+            self.assertEqual(stop.call_count, 1 if hosted else 0)
 
     def test_gallery_only_uses_six_validated_pngs_and_local_html(self):
         sample = (Path(__file__).resolve().parents[2] / "docs/screens/shelf.png").read_bytes()

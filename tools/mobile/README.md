@@ -9,7 +9,7 @@ Android 和 iOS 使用仓库根目录的 `mobile-version.xcconfig`。Android 的
 3. iPhone 需要自签真机 IPA。自己保管签名资料，更新时保持签名团队和应用标识符一致。卸载前先备份书架。GitHub 上的安装包无法静默覆盖 iPhone 上的应用。
 4. 构建附件保留 7 天。CI 默认不发布到 Releases，不使用个人证书、账号、书圈地址或签名口令。
 
-发版台区分等待分配 Mac 和任务实际运行的时间。遇到 GitHub 资源紧张、任务没分配到机器即取消时，在 Actions 打开「星阅 · Android 与 iOS」，选择 Run workflow 和 main 分支，切换到另一种 Mac 构建环境。只验证安装包时保持附加到 Release 的选项关闭。脚本按运行环境选择模拟器架构，真机包始终校验 arm64。
+发版台分别统计排队、Mac 运行和当前步骤的耗时。鼠标停在 iOS 阶段可查看前两项。编译测试程序、启动模拟器、运行测试分步显示。GitHub 托管的模拟器首次启动超过 7 分钟或失败时，单独重启该模拟器，再等最多 5 分钟。开发者本机不自动重启模拟器。遇到 GitHub 资源紧张、任务没分配到机器即取消时，在 Actions 打开「星阅 · Android 与 iOS」，选择 Run workflow 和 main 分支，切换到另一种 Mac 构建环境。只验证安装包时保持附加到 Release 的选项关闭。脚本按运行环境选择模拟器架构，真机包始终校验 arm64。
 
 ## 在 Windows 上一起发版
 

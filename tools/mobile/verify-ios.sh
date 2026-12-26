@@ -18,22 +18,27 @@ evidence="$PWD/build/phone-evidence"
 mkdir -p "$out" "$evidence" "$derived"
 phase=${1:-all}
 case "$phase" in
-  all|shared|framework|simulator|device) ;;
+  all|shared|test-binary|boot|tests|framework|simulator|device) ;;
   *) echo "Unknown verification phase" >&2; exit 2 ;;
 esac
 common=(-project iosApp/StarReader.xcodeproj -scheme StarReader -derivedDataPath "$derived" "STARREADER_REPOSITORY=${GITHUB_REPOSITORY:-}")
 
-if [[ "$phase" = all || "$phase" = shared ]]; then
-  device=$(xcrun simctl list devices available -j | python3 tools/mobile/select-simulator.py "$(xcrun --sdk iphonesimulator --show-sdk-version)")
-  # Leave memory available to Kotlin/Native during the first link on hosted Macs.
+if [[ "$phase" = all || "$phase" = shared || "$phase" = test-binary ]]; then
   ./gradlew -p shared "linkDebugTest$target"
-  # The chosen device can already be running on a developer's Mac.
-  xcrun simctl bootstatus "$device" -b
-  ./gradlew -p shared "$test_task"
 fi
 
 if [[ "$phase" = all || "$phase" = framework ]]; then
+  # Both large Kotlin links run before the full simulator takes up memory.
   ./gradlew -p shared "linkDebugFramework$target"
+fi
+
+if [[ "$phase" = all || "$phase" = shared || "$phase" = boot ]]; then
+  device=$(xcrun simctl list devices available -j | python3 tools/mobile/select-simulator.py "$(xcrun --sdk iphonesimulator --show-sdk-version)")
+  python3 tools/mobile/boot_simulator.py "$device"
+fi
+
+if [[ "$phase" = all || "$phase" = shared || "$phase" = tests ]]; then
+  ./gradlew -p shared "$test_task"
 fi
 
 if [[ "$phase" = all || "$phase" = simulator ]]; then
