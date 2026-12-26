@@ -76,7 +76,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -101,7 +100,6 @@ import androidx.compose.ui.unit.sp
 import com.starreader.app.data.model.ChapterRowView
 import com.starreader.app.data.model.IllustrationTitle
 import com.starreader.app.data.repo.SourceEndpoints
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private val StarHudViolet = Color(0xFF8B6BFF)
@@ -563,7 +561,6 @@ fun DualColorTocSheet(
     unitName:String="章"
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val scope = rememberCoroutineScope()
     var showRangeDialog by remember { mutableStateOf(false) }
     var reversed by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -697,7 +694,11 @@ fun DualColorTocSheet(
                 if(onOpenRules!=null)IconButton(onClick = onOpenRules) {
                     Icon(Icons.AutoMirrored.Filled.Rule, contentDescription = "分章规则", tint = readTextColor, modifier = Modifier.size(19.dp))
                 }
-                IconButton(onClick = { reversed = !reversed }) {
+                IconButton(onClick = {
+                    reversed = !reversed
+                    // A keyed LazyColumn otherwise follows the old first chapter to the other end.
+                    listState.requestScrollToItem(0)
+                }) {
                     Icon(
                         Icons.AutoMirrored.Filled.Sort,
                         contentDescription = "正倒序",
@@ -710,13 +711,13 @@ fun DualColorTocSheet(
             val seen = remember(chapters,visited) { chapters.count { it.chapterIndex in visited } }
             StarSegmentedPill(
                 listOf("全部", "未读 ${chapters.size - seen}", "读过 $seen"),
-                mode, { mode = it; scope.launch { listState.scrollToItem(0) } }, dark = isDark
+                mode, { mode = it; listState.requestScrollToItem(0) }, dark = isDark
             )
 
             // 章节搜索栏
             TextField(
                 value = query,
-                onValueChange = { query = it },
+                onValueChange = { query = it; listState.requestScrollToItem(0) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 8.dp),
@@ -724,7 +725,7 @@ fun DualColorTocSheet(
                 singleLine = true,
                 trailingIcon = {
                     if (query.isNotEmpty()) {
-                        IconButton(onClick = { query = "" }) {
+                        IconButton(onClick = { query = ""; listState.requestScrollToItem(0) }) {
                             Icon(Icons.Filled.Close, contentDescription = "清除", modifier = Modifier.size(18.dp))
                         }
                     }

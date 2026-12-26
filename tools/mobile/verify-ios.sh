@@ -15,40 +15,67 @@ out="$PWD/build/mobile"
 derived="$PWD/build/AppleDerivedData"
 evidence="$PWD/build/phone-evidence"
 mkdir -p "$out" "$evidence" "$derived"
-run="$derived/Reader-$(date +%s)-$$.xcresult"
-device=$(xcrun simctl list devices available -j | python3 tools/mobile/select-simulator.py)
-# The chosen device can already be running on a developer's Mac.
-xcrun simctl bootstatus "$device" -b
-./gradlew -p shared iosSimulatorArm64Test
-./gradlew -p shared desktopTest --tests com.starreader.mobile.MobileRenderTest
-test -s shared/build/mobile-fixtures/demo-screens.json
+phase=${1:-all}
+case "$phase" in
+  all|shared|framework|simulator|device) ;;
+  *) echo "Unknown verification phase" >&2; exit 2 ;;
+esac
 common=(-project iosApp/StarReader.xcodeproj -scheme StarReader -derivedDataPath "$derived" "STARREADER_REPOSITORY=${GITHUB_REPOSITORY:-}")
-sim=(-destination "platform=iOS Simulator,id=$device" -sdk iphonesimulator)
-# Xcode provides ad-hoc simulator signing for the UI test runner.
-result=0
-xcodebuild "${common[@]}" "${sim[@]}" -configuration Debug -resultBundlePath "$run" \
-    -parallel-testing-enabled NO STARREADER_TEST_ASSETS=YES \
-    'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) DEBUG STARREADER_SCREEN_FIXTURE' test || result=$?
-if [[ -d "$run" ]]; then
-  raw="$evidence/export-$$"
-  mkdir -p "$raw"
-  xcrun xcresulttool export attachments --path "$run" --output-path "$raw/attachments"
-  python3 tools/mobile/screenshots.py "$raw" "$evidence" || result=1
+
+if [[ "$phase" = all || "$phase" = shared ]]; then
+  device=$(xcrun simctl list devices available -j | python3 tools/mobile/select-simulator.py)
+  # Leave memory available to Kotlin/Native during the first link on hosted Macs.
+  ./gradlew -p shared linkDebugTestIosSimulatorArm64
+  # The chosen device can already be running on a developer's Mac.
+  xcrun simctl bootstatus "$device" -b
+  ./gradlew -p shared iosSimulatorArm64Test
 fi
-if [[ "$result" != 0 ]]; then exit "$result"; fi
-simapp="$derived/Build/Products/Debug-iphonesimulator/StarReader.app"
-xcrun simctl install "$device" "$simapp"
-cp "$evidence/shelf.png" "$out/iPhone.png"
-cp "$simapp/Info.plist" "$out/Info.plist"
-ditto -c -k --keepParent "$simapp" "$out/StarReader-Simulator.zip"
-xcodebuild "${common[@]}" -configuration Release -destination 'generic/platform=iOS' -sdk iphoneos \
-  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
-deviceapp="$derived/Build/Products/Release-iphoneos/StarReader.app"
-xcrun lipo "$deviceapp/StarReader" -verify_arch arm64
-test ! -e "$deviceapp/demo-screens.json"
-cp "$deviceapp/Info.plist" "$out/DeviceInfo.plist"
-stage=$(mktemp -d "$derived/package.XXXXXX")
-mkdir "$stage/Payload"
-ditto "$deviceapp" "$stage/Payload/StarReader.app"
-ditto -c -k --norsrc --keepParent "$stage/Payload" "$out/StarReader-unsigned.ipa"
-python3 tools/mobile/check.py --ios "$out/Info.plist" --ios "$out/DeviceInfo.plist" --ipa "$out/StarReader-unsigned.ipa"
+
+if [[ "$phase" = all || "$phase" = framework ]]; then
+  ./gradlew -p shared linkDebugFrameworkIosSimulatorArm64
+fi
+
+if [[ "$phase" = all || "$phase" = simulator ]]; then
+  run="$derived/Reader-$(date +%s)-$$.xcresult"
+  device=$(xcrun simctl list devices available -j | python3 tools/mobile/select-simulator.py)
+  # A rerun can be missing the Linux artifact. Local builds always generate fresh data.
+  if [[ "${GITHUB_ACTIONS:-}" != true || ! -s shared/build/mobile-fixtures/demo-screens.json ]]; then
+    ./gradlew -p shared desktopTest --tests com.starreader.mobile.MobileRenderTest
+  fi
+  test -s shared/build/mobile-fixtures/demo-screens.json
+  sim=(-destination "platform=iOS Simulator,id=$device" -sdk iphonesimulator)
+  # Xcode provides ad-hoc simulator signing for the UI test runner.
+  result=0
+  xcodebuild "${common[@]}" "${sim[@]}" -configuration Debug -resultBundlePath "$run" \
+      -parallel-testing-enabled NO STARREADER_TEST_ASSETS=YES \
+      'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) DEBUG STARREADER_SCREEN_FIXTURE' test || result=$?
+  if [[ -d "$run" ]]; then
+    raw="$evidence/export-$$"
+    mkdir -p "$raw"
+    xcrun xcresulttool export attachments --path "$run" --output-path "$raw/attachments"
+    python3 tools/mobile/screenshots.py "$raw" "$evidence" || result=1
+  fi
+  if [[ "$result" != 0 ]]; then exit "$result"; fi
+  simapp="$derived/Build/Products/Debug-iphonesimulator/StarReader.app"
+  xcrun simctl install "$device" "$simapp"
+  cp "$evidence/shelf.png" "$out/iPhone.png"
+  cp "$simapp/Info.plist" "$out/Info.plist"
+  ditto -c -k --keepParent "$simapp" "$out/StarReader-Simulator.zip"
+  # Reclaim simulator memory on disposable hosted runners before the release linker starts.
+  if [[ "${GITHUB_ACTIONS:-}" = true ]]; then xcrun simctl shutdown "$device" || true; fi
+fi
+
+if [[ "$phase" = all || "$phase" = device ]]; then
+  ./gradlew -p shared linkReleaseFrameworkIosArm64
+  xcodebuild "${common[@]}" -configuration Release -destination 'generic/platform=iOS' -sdk iphoneos \
+    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+  deviceapp="$derived/Build/Products/Release-iphoneos/StarReader.app"
+  xcrun lipo "$deviceapp/StarReader" -verify_arch arm64
+  test ! -e "$deviceapp/demo-screens.json"
+  cp "$deviceapp/Info.plist" "$out/DeviceInfo.plist"
+  stage=$(mktemp -d "$derived/package.XXXXXX")
+  mkdir "$stage/Payload"
+  ditto "$deviceapp" "$stage/Payload/StarReader.app"
+  ditto -c -k --norsrc --keepParent "$stage/Payload" "$out/StarReader-unsigned.ipa"
+  python3 tools/mobile/check.py --ios "$out/Info.plist" --ios "$out/DeviceInfo.plist" --ipa "$out/StarReader-unsigned.ipa"
+fi

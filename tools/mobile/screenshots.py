@@ -1,12 +1,13 @@
 """Collect only explicitly named UI-test screenshots from Xcode's xcresult export."""
 from pathlib import Path
 import json
+import os
 import shutil
-import struct
 import subprocess
 import sys
 
-SCREENS = ("shelf", "discover", "circle", "stats", "profile", "workshop")
+from check import versions
+from phone_gallery import SCREENS, gallery, validate_image
 
 
 def attachments(node):
@@ -25,9 +26,13 @@ def collect(folder, output):
     raw = (folder / "attachments").resolve(strict=True)
     index = json.loads((raw / "manifest.json").read_text("utf-8"))
     found = set()
+    diagnostics = 0
     for row in attachments(index):
         name = row.get("suggestedHumanReadableName") or row.get("name") or ""
         key = next((tag for tag in SCREENS if f"screen-{tag}" in name.lower()), None)
+        if "diagnostic-current" in name.lower() and diagnostics < 2:
+            diagnostics += 1
+            key = f"diagnostic-{diagnostics}"
         if key is None:
             continue
         path = (raw / row["exportedFileName"]).resolve(strict=True)
@@ -40,16 +45,15 @@ def collect(folder, output):
             shutil.copyfile(path, dest)
         else:
             subprocess.run(["sips", "-s", "format", "png", str(path), "--out", str(dest)], check=True)
-        with dest.open("rb") as f:
-            header = f.read(24)
-        width, height = struct.unpack(">II", header[16:24])
-        if width < 640 or height < width or dest.stat().st_size < 10000:
-            raise ValueError(f"Invalid simulator screenshot {key} ({width}x{height})")
+        width, height = validate_image(dest)
         print(f"iPhone {key}: {width}x{height}")
-        found.add(key)
+        if key in SCREENS:
+            found.add(key)
     if set(SCREENS) != found:
         raise SystemExit("Missing iPhone screenshots: " + ", ".join(sorted(set(SCREENS) - found)))
 
 
 if __name__ == "__main__":
-    collect(Path(sys.argv[1]), Path(sys.argv[2]))
+    target = Path(sys.argv[2])
+    collect(Path(sys.argv[1]), target)
+    gallery(target, *versions(), os.environ.get("GITHUB_SHA", "本地构建"))

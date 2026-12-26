@@ -201,6 +201,138 @@ class PairTest(unittest.TestCase):
             self.assertEqual(mobile.sha256(existing), previous)
         self.assertFalse(self.gh.records)
 
+    def test_apple_job_phase_is_reported(self):
+        job = dict(name=mobile.JOB_NAMES["ios"], status="in_progress", conclusion=None,
+                   steps=[{"name": "Compile and verify the iPhone arm64 package", "status": "in_progress"}])
+        original = self.gh.get
+
+        def get(path, **query):
+            if path.endswith("/jobs"):
+                return {"jobs": [job]}
+            return original(path, **query)
+
+        with patch.object(self.gh, "get", get):
+            result = mobile.snapshot(self.gh)
+        self.assertEqual(result["iosStep"], "编译并校验真机包")
+        self.assertFalse(result["ready"])
+
+    def test_gallery_only_uses_six_validated_pngs_and_local_html(self):
+        sample = (Path(__file__).resolve().parents[2] / "docs/screens/shelf.png").read_bytes()
+        self.gh.artifacts.append(dict(name="iphone-screens-" + REV, expired=False))
+        status = mobile.snapshot(self.gh)
+        self.assertTrue(status["hasScreens"])
+        pictures = {key + ".png": sample for key in mobile.SCREENS}
+
+        def write_images(row, path, limit):
+            with ZipFile(path, "w") as archive:
+                for name, data in pictures.items():
+                    archive.writestr(name, data)
+                archive.writestr("../rogue.html", "unsafe")
+                archive.writestr("index.html", "<script>unsafe</script>")
+
+        self.gh.artifact = write_images
+        page = mobile.preview(self.gh, status, self.directory)
+        text = page.read_text(encoding="utf-8")
+        self.assertEqual(6, text.count("<img "))
+        self.assertIn(REV[:8], text)
+        self.assertNotIn("unsafe</script>", text)
+        self.assertNotIn(self.gh.token, text)
+        self.assertEqual(set(pictures) | {"index.html"}, {p.name for p in page.parent.iterdir()})
+        self.assertFalse((self.directory / "rogue.html").exists())
+        for failure in [sample[:-20], b"not a png", None]:
+            if failure is None:
+                del pictures["shelf.png"]
+            else:
+                pictures["shelf.png"] = failure
+            with self.assertRaises(ValueError):
+                mobile.preview(self.gh, status, self.directory)
+            self.assertEqual((page.parent / "shelf.png").read_bytes(), sample)
+        self.gh.artifacts[-1]["expired"] = True
+        self.assertFalse(mobile.snapshot(self.gh)["hasScreens"])
+
+    def test_preview_ready_before_device_build(self):
+        self.gh.artifacts.append(dict(name="iphone-screens-" + REV, expired=False))
+        self.gh.run.update(status="in_progress", conclusion=None)
+        origin = self.gh.get
+
+        def with_screens(path, **query):
+            if path.endswith("/jobs"):
+                return dict(jobs=[dict(name=mobile.JOB_NAMES["ios"], status="in_progress", conclusion=None,
+                                        steps=[dict(name="iPhone simulator screenshots", conclusion="success")])])
+            return origin(path, **query)
+
+        self.gh.get = with_screens
+        result = mobile.snapshot(self.gh)
+        self.assertTrue(result["hasScreens"])
+        self.assertFalse(result["ready"])
+
+    def test_headers_are_removed_for_redirects(self):
+        history = []
+
+        class FakeConnection:
+            def __init__(self, host, timeout):
+                self.host = host
+                self.status = 200 if history else 302
+                self.stream = io.BytesIO(b"ok")
+
+            def request(self, method, path, body, headers):
+                history.append((self.host, dict(headers)))
+
+            def getresponse(self):
+                return self
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.close()
+
+            def getheader(self, name, default):
+                return {"Content-Length": "2", "Location": "https://store.invalid/signed-url"}.get(name, default)
+
+            def read(self, length):
+                return self.stream.read(length)
+
+            def close(self):
+                pass
+
+        gh = mobile.Github(REPO, "example-only")
+        with patch.object(mobile, "secure_connection", FakeConnection):
+            gh.artifact(dict(id=1, expired=False, size_in_bytes=2, digest="sha256:" + hashlib.sha256(b"ok").hexdigest()),
+                        self.directory / "response", 3)
+        self.assertEqual(history[0][0], "api.github.com")
+        self.assertIn("Authorization", history[0][1])
+        self.assertEqual(history[1][0], "store.invalid")
+        self.assertNotIn("Authorization", history[1][1])
+        with self.assertRaises(ValueError):
+            gh.transfer("https://example.invalid/repo", "GET", None, None, 3, None)
+        with self.assertRaisesRegex(ValueError, "令牌格式"):
+            mobile.Github(REPO, "bad-token\ninvalid")
+
+    def test_unexpected_attachments_and_different_release_body_stop_retry(self):
+        self.gh.fail_once = True
+        with self.assertRaises(mobile.ApiError):
+            self.publish()
+        before = len(self.gh.records)
+        self.gh.row["assets"].append(dict(name="other.zip"))
+        with self.assertRaisesRegex(ValueError, "其他附件"):
+            self.publish()
+        self.gh.row["assets"].pop()
+        self.gh.row["body"] = "Edited release"
+        with self.assertRaisesRegex(ValueError, "发布说明"):
+            self.publish()
+        self.assertEqual(before, len(self.gh.records))
+        self.assertTrue(self.gh.row["draft"])
+
+    def test_mismatched_update_manifest(self):
+        original = json.loads(self.meta.read_bytes())
+        for key, value in (("versionCode", 99), ("versionName", "99.0"), ("sha256", "f"*64),
+                           ("apkSizeBytes", 0), ("apkUrl", "https://other.invalid/test.apk")):
+            mobile.atomic_json(self.meta, {**original, key: value})
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.publish()
+        self.assertFalse(self.gh.records)
+
     def test_local_repo_only_commits_version_and_retries_push(self):
         (self.root / "app").mkdir()
         version_file = self.root / mobile.VERSION_FILE

@@ -1,9 +1,17 @@
-﻿# WPF 只负责读取状态、下载已校验的真机包。发布动作始终走 release.ps1。
+﻿# WPF 只负责读取状态、预览截图、下载已校验的真机包。发布动作始终走 release.ps1。
 . (Join-Path $PSScriptRoot 'ReleaseMobile.ps1')
 $script:mobileWork = $null
 $script:mobileResult = $null
 $script:mobileTimer = [Windows.Threading.DispatcherTimer]::new()
 $script:mobileTimer.Interval = [TimeSpan]::FromMilliseconds(250)
+
+# 只在双端页面可见且构建未结束时刷新。无令牌时按 GitHub 匿名配额降低频率。
+$script:mobileRefresh = [Windows.Threading.DispatcherTimer]::new()
+$script:mobileRefresh.Add_Tick({
+    $script:mobileRefresh.Stop()
+    if ($navMobile.IsChecked -and $window.IsVisible -and $window.WindowState -ne 'Minimized' -and
+        !$script:mobileWork -and $pnlSettings.Visibility -ne 'Visible') { Start-MobileQuery -Quiet }
+})
 
 function Set-MobileJob($Label, $Dot, [string]$State) {
     $Label.Text = switch ($State) {
@@ -27,7 +35,9 @@ function Set-MobileJob($Label, $Dot, [string]$State) {
 }
 
 function Show-MobileSnapshot($Info) {
+    $script:mobileRefresh.Stop()
     $script:mobileResult = $Info
+    $script:mobileCheckedAt = [datetime]::UtcNow
     $short = ([string]$Info.revision).Substring(0, 8)
     $txtMobileBuild.Text = "v$($Info.versionName)   ·   构建 $($Info.versionCode)"
     $txtMobileRepo.Text = $Info.repo
@@ -36,7 +46,9 @@ function Show-MobileSnapshot($Info) {
     $txtMobileTime.Text = '查询于 ' + (Get-Date -Format 'HH:mm:ss')
     Set-MobileJob $stateAndroid $dotAndroid $Info.android
     Set-MobileJob $stateIos $dotIos $Info.ios
+    $txtIosStep.Text = if ($Info.iosStep) { $Info.iosStep } else { '模拟器测试 · 真机编译' }
     Set-MobileJob $statePair $dotPair $Info.paired
+    $btnMobileScreens.IsEnabled = [bool]$Info.hasScreens -and !$script:running
     $btnMobileDownload.IsEnabled = [bool]$Info.ready -and !$script:running
     $btnMobileFolder.Visibility = 'Collapsed'
     $txtMobileFile.Text = ''
@@ -51,7 +63,12 @@ function Show-MobileSnapshot($Info) {
     elseif ($Info.state -eq 'missing') { '当前提交还没有构建记录。可在 Actions 手动运行双端构建。' }
     elseif ($Info.state -in 'cancelled','timed_out','failure','action_required' -or $Info.android -eq 'failure' -or $Info.ios -eq 'failure') {
         '本次构建未通过。请查看 Actions 日志，修复后重新运行。'
-    } else { '还在等待双端校验。稍后点击「刷新状态」，通过后即可下载。' }
+    } else { '正在等待双端校验。本页会自动刷新，通过后即可下载。' }
+    if (!$CheckUi -and $navMobile.IsChecked -and $Info.state -in 'queued','in_progress','waiting','pending','requested') {
+        $seconds = if ($env:GITHUB_TOKEN -or $txtToken.SecurePassword.Length) { 45 } else { 360 }
+        $script:mobileRefresh.Interval = [TimeSpan]::FromSeconds($seconds)
+        $script:mobileRefresh.Start()
+    }
 }
 
 function Set-MobileFailure([string]$Message) {
@@ -62,23 +79,33 @@ function Set-MobileFailure([string]$Message) {
         Set-MobileJob $stateIos $dotIos 'error'
         Set-MobileJob $statePair $dotPair 'error'
     }
+    $txtMobileTime.Text = '刷新失败'
     $txtMobileHint.Text = $Message
 }
 
-function Start-MobileQuery([switch]$Download) {
+function Start-MobileQuery([switch]$Download, [switch]$Screens, [switch]$Quiet) {
     if ($CheckUi -or $script:mobileWork) { return }
+    $script:mobileRefresh.Stop()
     $repo = $txtRepo.Text.Trim()
     if (!(Test-ReleaseRepo $repo)) { Set-MobileFailure '请先在发版设置中填写仓库。'; return }
-    $token = $txtToken.Password.Trim()
-    if (!$token) { $token = $env:GITHUB_TOKEN }
+    $token = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } else { $txtToken.Password.Trim() }
     $params = @{ repo = $repo; token = [string]$token }
     $txtMobileRepo.Text = $repo
-    if ($Download) {
-        if ($script:running -or !$script:mobileResult.ready -or $script:mobileResult.repo -ne $repo) { return }
+    if ($Download -or $Screens) {
+        if ($script:running -or $script:mobileResult.repo -ne $repo -or
+            ($Download -and !$script:mobileResult.ready) -or ($Screens -and !$script:mobileResult.hasScreens)) { return }
         $params.revision = $script:mobileResult.revision
         $params.runId = $script:mobileResult.runId
-        $op = 'download'
-        $txtMobileHint.Text = '正在下载 IPA 并校验版本和摘要，请稍候…'
+        if ($Screens) {
+            $op = 'screens'
+            $txtMobileHint.Text = '正在获取这次构建的 iPhone 模拟器截图…'
+        } else {
+            $op = 'download'
+            $txtMobileHint.Text = '正在下载 IPA 并校验版本和摘要，请稍候…'
+        }
+    } elseif ($Quiet) {
+        $op = 'status'
+        $txtMobileTime.Text = '正在刷新…'
     } else {
         $op = 'status'
         $script:mobileResult = $null
@@ -90,6 +117,7 @@ function Start-MobileQuery([switch]$Download) {
         $btnMobileFolder.Visibility = 'Collapsed'
         $txtMobileHint.Text = '正在从 GitHub 读取版本、提交和构建状态…'
         Set-MobileJob $stateAndroid $dotAndroid 'starting'
+        $txtIosStep.Text = '模拟器测试 · 真机编译'
         Set-MobileJob $stateIos $dotIos 'starting'
         Set-MobileJob $statePair $dotPair 'starting'
     }
@@ -99,7 +127,7 @@ function Start-MobileQuery([switch]$Download) {
             Child = $worker.Process; Output = $worker.Process.StandardOutput.ReadToEndAsync()
             Errors = $worker.Errors; Repo = $repo; Operation = $op
         }
-        $btnMobileRefresh.IsEnabled = $btnMobileDownload.IsEnabled = $false
+        $btnMobileRefresh.IsEnabled = $btnMobileScreens.IsEnabled = $btnMobileDownload.IsEnabled = $false
         $script:mobileTimer.Start()
     } catch { Set-MobileFailure $_.Exception.Message }
 }
@@ -125,12 +153,24 @@ $script:mobileTimer.Add_Tick({
         } else {
             $info = $message | ConvertFrom-Json
             if ($info.repo -ne $work.Repo -or $info.revision -cnotmatch '^[a-f0-9]{40}$') { throw '结果校验失败' }
+            if ($work.Operation -eq 'screens' -and $script:mobileResult.file -and
+                $script:mobileResult.revision -eq $info.revision -and $script:mobileResult.runId -eq $info.runId) {
+                Add-Member -InputObject $info -NotePropertyName file -NotePropertyValue $script:mobileResult.file
+                Add-Member -InputObject $info -NotePropertyName sha256 -NotePropertyValue $script:mobileResult.sha256
+            }
             Show-MobileSnapshot $info
+            if ($work.Operation -eq 'screens') {
+                $index = Join-Path $ProjectRoot "releases\ios\$($info.revision)\screens\index.html"
+                if ($index -ne $info.gallery -or ![IO.File]::Exists($index)) { throw '截图位置不符' }
+                try { Start-Process -FilePath $index }
+                catch { $txtMobileHint.Text = "请使用浏览器打开 $index" }
+            }
         }
     } catch { Set-MobileFailure '无法解析构建状态，请重试。' }
     finally {
         Stop-MobileQuery
         $btnMobileRefresh.IsEnabled = $true
+        $btnMobileScreens.IsEnabled = !$script:running -and $script:mobileResult.hasScreens -and $script:mobileResult.repo -eq $txtRepo.Text.Trim()
         $btnMobileDownload.IsEnabled = !$script:running -and $script:mobileResult.ready -and $script:mobileResult.repo -eq $txtRepo.Text.Trim()
     }
 })
@@ -139,11 +179,22 @@ $navMobile.Add_Checked({
     $releasePage.Visibility = $historyPage.Visibility = 'Collapsed'
     $mobilePage.Visibility = 'Visible'
     if (!$script:mobileResult -or $script:mobileResult.repo -ne $txtRepo.Text.Trim()) { Start-MobileQuery }
+    elseif ($script:mobileResult.state -in 'queued','pending','in_progress','waiting','requested') {
+        if (([datetime]::UtcNow - $script:mobileCheckedAt).TotalSeconds -ge 45) { Start-MobileQuery -Quiet }
+        elseif (!$CheckUi) { $script:mobileRefresh.Start() }
+    }
 })
-$navRelease.Add_Checked({ $mobilePage.Visibility = 'Collapsed' })
-$navHistory.Add_Checked({ $mobilePage.Visibility = 'Collapsed' })
+$navRelease.Add_Checked({ $script:mobileRefresh.Stop(); $mobilePage.Visibility = 'Collapsed' })
+$navHistory.Add_Checked({ $script:mobileRefresh.Stop(); $mobilePage.Visibility = 'Collapsed' })
+$window.Add_StateChanged({
+    if (!$CheckUi -and $navMobile.IsChecked -and $window.WindowState -ne 'Minimized' -and
+        $script:mobileResult.state -in 'queued','pending','in_progress','waiting','requested') {
+        $script:mobileRefresh.Start()
+    }
+})
 $btnMobileRefresh.Add_Click({ Start-MobileQuery })
 $btnMobileDownload.Add_Click({ Start-MobileQuery -Download })
+$btnMobileScreens.Add_Click({ Start-MobileQuery -Screens })
 $btnMobileActions.Add_Click({
     $repo = $txtRepo.Text.Trim()
     if (!(Test-ReleaseRepo $repo)) { return }

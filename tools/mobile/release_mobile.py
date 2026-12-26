@@ -19,6 +19,7 @@ from urllib.request import getproxies, proxy_bypass
 from zipfile import ZipFile, BadZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from phone_gallery import SCREENS, gallery
 from check import ROOT, versions, check_ipa, check_project, require
 
 VERSION_FILE = "mobile-version.xcconfig"
@@ -27,6 +28,19 @@ SHA = re.compile("[0-9a-f]{40}")
 CLEAN_PATHS = ("app", "shared", "iosApp", ".github", "tools/mobile", "gradle",
                "gradlew", "gradlew.bat", "gradle.properties", "build.gradle.kts", "settings.gradle.kts")
 JOB_NAMES = {"android": "Android / shared", "ios": "iOS / simulator + device", "paired": "Paired mobile build"}
+
+IOS_STEPS = {
+    "Verify the Gradle distribution on macOS": "准备构建环境",
+    "Restore Kotlin Native compiler and dependency caches": "恢复编译缓存",
+    "Run Kotlin tests on the iPhone simulator": "模拟器 · 共享代码测试",
+    "Link the simulator framework": "链接模拟器框架",
+    "Cache native compiler for subsequent builds": "保存编译缓存",
+    "Fetch offline preview library from this run": "加载示例书库",
+    "Test the iPhone interface and capture screenshots": "界面测试与截图",
+    "iPhone simulator screenshots": "上传模拟器截图",
+    "Compile and verify the iPhone arm64 package": "编译并校验真机包",
+    "Simulator build, unsigned device IPA and version metadata": "上传 iOS 附件",
+}
 
 
 def sha256(path):
@@ -76,6 +90,7 @@ class Github:
                 "请填写正确的 GitHub 仓库。")
         self.repo = repo
         self.token = token.strip()
+        require(self.token.isascii() and all(33 <= ord(c) <= 126 for c in self.token), "GitHub 令牌格式错误。")
         self.web = f"https://github.com/{repo}"
         self.api = f"https://api.github.com/repos/{repo}"
         self.upload = f"https://uploads.github.com/repos/{repo}"
@@ -182,19 +197,32 @@ def snapshot(gh, revision=None, run_id=None):
                         r"CURRENT_PROJECT_VERSION\s*=\s*([1-9][0-9]*)\s*", data)
     require(info, "远端双端版本文件无效。")
     result = dict(revision=revision, repo=gh.repo, versionName=info[1], versionCode=int(info[2]),
-                  runId=0, state="missing", ready=False, **{key: "waiting" for key in JOB_NAMES})
+                  runId=0, state="missing", ready=False, hasScreens=False, **{key: "waiting" for key in JOB_NAMES})
     run = run_for(gh, revision, run_id)
     if not run:
         return result
     rid = int(run["id"])
     result.update(runId=rid, state=run["conclusion"] or run["status"])
     jobs = gh.get(f"/actions/runs/{rid}/jobs", per_page=100)["jobs"]
+    screens_done = False
     for key, name in JOB_NAMES.items():
         job = next((job for job in jobs if job["name"] == name), None)
         if job:
             result[key] = job["conclusion"] or job["status"]
-    if result["state"] == "success" and all(result[key] == "success" for key in JOB_NAMES):
+            if key == "ios":
+                screens_done = any(s.get("name") == "iPhone simulator screenshots" and
+                                   s.get("conclusion") == "success" for s in job.get("steps", []))
+                step = next((s for s in job.get("steps", []) if s.get("conclusion") == "failure" or
+                             s.get("status") == "in_progress"), None)
+                if step and step["name"] in IOS_STEPS:
+                    result["iosStep"] = IOS_STEPS[step["name"]]
+    passed = result["state"] == "success" and all(result[key] == "success" for key in JOB_NAMES)
+    if passed or screens_done:
         rows = gh.get(f"/actions/runs/{rid}/artifacts", per_page=100)["artifacts"]
+        images = [a for a in rows if a["name"] == "iphone-screens-" + revision and not a["expired"]]
+        if len(images) == 1:
+            result.update(screens=images[0], hasScreens=True)
+    if passed:
         for key, prefix in (("receipt", "mobile-receipt-"), ("bundle", "ios-")):
             matches = [a for a in rows if a["name"] == prefix + revision and not a["expired"]]
             if len(matches) != 1:
@@ -209,6 +237,25 @@ def select_file(zip_file, expected, limit):
     rows = [row for row in zip_file.infolist() if row.filename == expected]
     require(len(rows) == 1 and 0 < rows[0].file_size <= limit, f"构建包内的 {expected} 缺失、重复或过大。")
     return rows[0]
+
+
+def preview(gh, status, destination):
+    require(status["hasScreens"] and status["repo"].lower() == gh.repo.lower() and
+            SHA.fullmatch(status["revision"]), "暂时没有这次构建的 iPhone 截图。")
+    destination.mkdir(exist_ok=True, parents=True)
+    directory = destination / "screens"
+    with tempfile.TemporaryDirectory(dir=destination) as tmp:
+        base = Path(tmp)
+        gh.artifact(status["screens"], base / "screens.zip", 80 * MIB)
+        with ZipFile(base / "screens.zip") as archive:
+            for key in SCREENS:
+                item = select_file(archive, key + ".png", 12 * MIB)
+                (base / item.filename).write_bytes(archive.read(item))
+        gallery(base, status["versionName"], status["versionCode"], status["revision"])
+        directory.mkdir(exist_ok=True)
+        for filename in [key + ".png" for key in SCREENS] + ["index.html"]:
+            os.replace(base / filename, directory / filename)
+    return directory / "index.html"
 
 
 def download(gh, status, destination, name, code):
@@ -342,6 +389,8 @@ def prepare_revision(gh, name, code, apk, base, resume):
     """Only the canonical version file may be committed by the release tool."""
     path = checkpoint_path(name)
     require(versions() == (name, code), "Android 和工程版本不一致。")
+    require(sha256(apk) == json.loads((apk.parent / "version.json").read_bytes())["sha256"].lower(),
+            "发布前安装包与更新清单不符。")
     require(SHA.fullmatch(base), "缺少预检提交。")
     head = verify_tree(gh)
     if not resume:
@@ -389,6 +438,8 @@ def publish(gh, state, apk, ipa, metadata, expected_ipa):
     tag, revision = "v" + name, state["commit"]
     statefile = checkpoint_path(name)
     require(gh.main() == revision, "构建期间 main 已更新，已停止发布。")
+    require(apk.name == f"StarReader-{tag}.apk" and ipa.name == f"StarReader-{tag}-unsigned.ipa"
+            and metadata.name == "version.json", "安装包或更新清单名称不符。")
     expected = {file.name: (file, sha256(file), file.stat().st_size) for file in (apk, ipa, metadata)}
     require(expected[apk.name][1] == state["apk"] and expected[ipa.name][1] == expected_ipa,
             "已校验的本地安装包发生变化。")
@@ -454,16 +505,19 @@ def publish(gh, state, apk, ipa, metadata, expected_ipa):
 
 def main(action, params):
     gh = Github(params["repo"], params.get("token", ""))
-    if action in ("status", "download"):
+    if action in ("status", "download", "screens"):
         if action == "status":
             status = snapshot(gh)
         else:
             require(gh.token, "请在发版设置中填写可读取 Actions 附件的 GitHub 令牌。")
             status = snapshot(gh, params["revision"], int(params["runId"]))
             where = ROOT / "releases" / "ios" / status["revision"]
-            file = download(gh, status, where, status["versionName"], status["versionCode"])
-            status.update(file=str(file), sha256=sha256(file))
-        for key in ("receipt", "bundle"):
+            if action == "screens":
+                status.update(gallery=str(preview(gh, status, where)))
+            else:
+                file = download(gh, status, where, status["versionName"], status["versionCode"])
+                status.update(file=str(file), sha256=sha256(file))
+        for key in ("receipt", "bundle", "screens"):
             status.pop(key, None)
         print(json.dumps(status, ensure_ascii=False))
         return
@@ -472,6 +526,7 @@ def main(action, params):
     if action == "check":
         print(check_start(gh, name, resume))
         return
+    checkpoint_path(name)
     require(action == "release" and gh.token, "未指定有效的发布操作或缺少 GitHub 授权。")
     directory = ROOT / "releases"
     apk = directory / f"StarReader-v{name}.apk"
@@ -494,6 +549,6 @@ if __name__ == "__main__":
     except (ValueError, ApiError) as ex:
         print("双端任务未完成 · " + str(ex), flush=True)
         sys.exit(1)
-    except (BadZipFile, KeyError, OSError, TypeError, AttributeError, RuntimeError):
+    except (BadZipFile, KeyError, OSError, TypeError, AttributeError, RuntimeError, IndexError, EOFError):
         print("双端任务未完成 · 文件、构建归档或 GitHub 响应异常，请检查版本和网络。", flush=True)
         sys.exit(1)

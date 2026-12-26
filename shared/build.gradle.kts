@@ -47,6 +47,8 @@ kotlin {
 }
 
 tasks.withType<Test>().configureEach {
+    // Gradle must restore the library file as well when desktopTest is served from cache.
+    if (name == "desktopTest") outputs.file(layout.buildDirectory.file("mobile-fixtures/demo-screens.json"))
     inputs.property("hiResScreens", providers.environmentVariable("STAR_READER_HIRES").orElse("0"))
     systemProperty("java.awt.headless", "true")
 }

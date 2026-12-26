@@ -242,14 +242,22 @@ if ($SkipBuild) {
     Assert-StarReaderApk $localApk $newCode
     if ($CheckOnly) { Write-Host '[CHECK_OK] 本地归档完整，可重传。'; return }
     $sha256 = $oldMeta.sha256
-    if ([string]::IsNullOrWhiteSpace($Notes) -and !$NotesFile) { $Notes = [string]$oldMeta.releaseNotes }
-    if ([string]::IsNullOrWhiteSpace($Notes)) { $Notes = "版本 $Version" }
-    $Notes = $Notes.Trim()
-    $apkUrl = "https://github.com/$Repo/releases/download/v$Version/$apkFileName"
-    $oldMeta.releaseNotes = $Notes
-    if ($Upload -eq 'github') { $oldMeta.apkUrl = $apkUrl }
-    $oldMeta.forceUpdate = [bool]$ForceUpdate
-    [System.IO.File]::WriteAllText($localJson, ($oldMeta | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
+    if ($Dual) {
+        # Retrying a partially uploaded draft must not publish new edits or rewrite version.json.
+        $Notes = [string]$oldMeta.releaseNotes
+        $apkUrl = [string]$oldMeta.apkUrl
+        $ForceUpdate = [bool]$oldMeta.forceUpdate
+        Write-Host '双端续传沿用归档时的版本说明与更新策略。'
+    } else {
+        if ([string]::IsNullOrWhiteSpace($Notes) -and !$NotesFile) { $Notes = [string]$oldMeta.releaseNotes }
+        if ([string]::IsNullOrWhiteSpace($Notes)) { $Notes = "版本 $Version" }
+        $Notes = $Notes.Trim()
+        $apkUrl = "https://github.com/$Repo/releases/download/v$Version/$apkFileName"
+        $oldMeta.releaseNotes = $Notes
+        if ($Upload -eq 'github') { $oldMeta.apkUrl = $apkUrl }
+        $oldMeta.forceUpdate = [bool]$ForceUpdate
+        [System.IO.File]::WriteAllText($localJson, ($oldMeta | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
+    }
 } elseif ($ArchiveOnly) {
     if ($Version -ne $currentName) { throw "只能补归档当前项目版本 v$currentName，已停止。" }
     Write-Host "补归档 v$Version (code $newCode)，沿用已构建的正式包。" -ForegroundColor Cyan

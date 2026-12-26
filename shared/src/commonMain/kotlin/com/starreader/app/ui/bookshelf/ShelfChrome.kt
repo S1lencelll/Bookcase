@@ -124,7 +124,10 @@ internal fun ResumeShelf(
             val book=rows[index]
             val fallback="第 ${book.chapter+1} " + if(book.media)"集" else if(book.comic)"话" else "章"
             val position=heading(index)?.takeIf{it.isNotBlank()}?:fallback
-            Column(Modifier.fillMaxWidth().clickable(onClickLabel=if(book.media)"继续播放" else "继续阅读"){ open(book.id) }
+            val action = if (book.media) "继续播放" else "继续阅读"
+            Column(Modifier.fillMaxWidth().semantics {
+                contentDescription = "$action，${book.title}，$position，${(book.progress.coerceIn(0f,1f)*100).toInt()}%"
+            }.clickable(onClickLabel=action){ open(book.id) }
                 .padding(horizontal=14.dp,vertical=12.dp)){
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     cover(index,Modifier.size(57.dp,83.dp))

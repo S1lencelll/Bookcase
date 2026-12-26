@@ -237,9 +237,10 @@
             <DockPanel>
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                 <Button x:Name="btnOpenLastRelease" Style="{StaticResource Quiet}" Content="发布页"/>
-                <Button x:Name="btnCopyDirect" Style="{StaticResource Quiet}" Content="复制直链"/>
-                <Button x:Name="btnCopyMirror" Style="{StaticResource Quiet}" Content="加速链接"/>
-                <Button x:Name="btnSuccessQr" Content="安装二维码" Background="White" Foreground="#16735B" Margin="8,0"/>
+                <Button x:Name="btnCopyDirect" Style="{StaticResource Quiet}" Content="APK 直链"/>
+                <Button x:Name="btnCopyMirror" Style="{StaticResource Quiet}" Content="APK 加速"/>
+                <Button x:Name="btnSuccessQr" Content="APK 安装码" Background="White" Foreground="#16735B" Margin="8,0"/>
+                <Button x:Name="btnIpaSuccessQr" Content="IPA 下载码" Background="White" Foreground="#16735B" Visibility="Collapsed" ToolTip="可扫码下载或复制 IPA 链接，需要个人签名"/>
                 <Button x:Name="btnCloseSuccess" Style="{StaticResource Quiet}" Content="✕" ToolTip="关闭提示"/>
               </StackPanel>
               <TextBlock x:Name="txtSuccessInfo" VerticalAlignment="Center" Foreground="#15634C" TextTrimming="CharacterEllipsis"/>
@@ -390,7 +391,7 @@
                       <TextBlock Foreground="#52506B" FontWeight="SemiBold" Text="iOS"/>
                     </DockPanel>
                     <TextBlock x:Name="stateIos" Text="等待查询" FontSize="20" FontWeight="SemiBold" Margin="0,6,0,4"/>
-                    <TextBlock Style="{StaticResource Sub}" Text="模拟器测试 · 真机编译"/>
+                    <TextBlock x:Name="txtIosStep" Style="{StaticResource Sub}" Text="模拟器测试 · 真机编译"/>
                   </StackPanel>
                 </Border>
                 <Border Style="{StaticResource Card}" Padding="18,15" Margin="9,0,0,0">
@@ -409,13 +410,14 @@
                   <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
                     <DockPanel>
                       <TextBlock x:Name="txtMobileTime" DockPanel.Dock="Right" Style="{StaticResource Sub}"/>
-                      <TextBlock Style="{StaticResource Heading}" Text="iPhone 真机包"/>
+                      <TextBlock Style="{StaticResource Heading}" Text="iPhone 真机包与界面"/>
                     </DockPanel>
                     <TextBlock x:Name="txtMobileHint" Text="构建通过后可下载未签名 IPA。" TextWrapping="Wrap" Margin="0,9,0,2" FontSize="13" Foreground="#514F70"/>
                     <TextBlock Style="{StaticResource Sub}" TextWrapping="Wrap" Text="下载只会保存到本地。安装或更新前需要个人签名，续签时请保持应用标识和签名团队一致。"/>
                   </StackPanel>
                   <DockPanel>
                     <Button x:Name="btnMobileDownload" DockPanel.Dock="Left" Content="下载并校验 IPA" Style="{StaticResource Primary}" IsEnabled="False" Padding="18,9"/>
+                    <Button x:Name="btnMobileScreens" DockPanel.Dock="Left" Content="查看 iPhone 截图" Margin="8,0,8,0" IsEnabled="False" ToolTip="下载本次构建的模拟器截图，打开离线预览"/>
                     <Button x:Name="btnMobileFolder" DockPanel.Dock="Left" Content="打开所在文件夹" Margin="8,0,12,0" Visibility="Collapsed"/>
                     <TextBlock x:Name="txtMobileFile" Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis"/>
                   </DockPanel>
@@ -570,7 +572,7 @@
             <TextBlock Text="访问令牌" VerticalAlignment="Center"/>
           </DockPanel>
           <Border Style="{StaticResource BaseField}"><PasswordBox x:Name="txtToken" Background="Transparent" BorderThickness="0"/></Border>
-          <TextBlock Text="填写后保存在本机配置中。也可以留空，使用环境变量或 GitHub CLI 发布。" Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,6,0,14"/>
+          <TextBlock Text="令牌仅保存在本机，也可使用 GITHUB_TOKEN。双端发布需读取 Actions 和读写 Contents。仅发安卓可用 GitHub CLI。" Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,6,0,14"/>
           <DockPanel>
             <TextBlock DockPanel.Dock="Left" Text="构建类型" VerticalAlignment="Center"/>
             <ComboBox x:Name="cmbBuildType" Margin="24,0,0,0">

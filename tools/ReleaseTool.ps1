@@ -24,6 +24,7 @@ $config = @{
     localOnly     = $false
     releaseNotes  = ''
     autoPushGit   = $false
+    dualRelease   = $false
 }
 if (!$CheckUi -and (Test-Path $ConfigFile)) {
     try {
@@ -45,6 +46,9 @@ if (!$CheckUi -and (Test-Path $ConfigFile)) {
         }
         if ($loaded.PSObject.Properties.Name -contains 'autoPushGit') {
             $config.autoPushGit = [bool]$loaded.autoPushGit
+        }
+        if ($loaded.PSObject.Properties.Name -contains 'dualRelease') {
+            $config.dualRelease = $loaded.dualRelease -eq $true
         }
     } catch { }
 }
@@ -83,6 +87,7 @@ $script:activeUpload       = 'github'
 $script:activeNotesFile    = $null
 $script:activeLogFile      = $null
 $script:lastApkUrl         = ''
+$script:lastIpaUrl         = ''
 $script:lastReleaseUrl     = ''
 $script:wasCancelled       = $false
 
@@ -233,6 +238,7 @@ function Save-Config([switch]$DraftOnly, [string]$Retire = '') {
             $data.buildType = Get-BuildTypeValue
             $data.localOnly = [bool]$chkLocalOnly.IsChecked
             $data.autoPushGit = [bool]$chkAutoPush.IsChecked
+            $data.dualRelease = [bool]$chkDual.IsChecked
         }
         $data.releaseNotes = $txtNotes.Text
         Write-ReleaseFile $ConfigFile ($data | ConvertTo-Json -Depth 32)
@@ -256,7 +262,9 @@ function Update-Summary {
     $txtSummary.Text = "v$($script:currentVersionName) → v$v   ·   $package   ·   $forceText   ·   $dest"
     $txtSummary.ToolTip = "版本代码 $code  ·  $dest"
     $txtPreviewTitle.Text = "星阅  v$v  ·  code $code"
-    $txtPreview.Text = if ($txtNotes.Text.Trim()) { $txtNotes.Text.Trim() } else { "版本 $v" }
+    $txtPreview.Text = if ($chkSkipBuild.IsChecked -and $chkDual.IsChecked -and $script:archiveInfo) {
+        [string]$script:archiveInfo.releaseNotes
+    } elseif ($txtNotes.Text.Trim()) { $txtNotes.Text.Trim() } else { "版本 $v" }
 }
 
 function Update-ModeState {
@@ -274,8 +282,13 @@ function Update-ModeState {
     if ($isLocal -and $chkDual.IsChecked) { $chkDual.IsChecked = $false }
     $dual = !$isLocal -and [bool]$chkDual.IsChecked
     $chkDual.IsEnabled = !$isLocal -and !$debugBuild
+    if ($dual -and $isSkip -and $script:archiveInfo) {
+        $chkForce.IsEnabled = $false
+        $chkForce.IsChecked = [bool]$script:archiveInfo.forceUpdate
+    }
     $chkAutoPush.IsEnabled = !$isLocal -and !$dual
     $chkAutoPush.Visibility = if ($dual) { 'Collapsed' } else { 'Visible' }
+    $btnMobileScreens.IsEnabled = !$script:running -and !$script:mobileWork -and $script:mobileResult.hasScreens -and $script:mobileResult.repo -eq $txtRepo.Text.Trim()
     $btnMobileDownload.IsEnabled = !$script:running -and !$script:mobileWork -and $script:mobileResult.ready -and $script:mobileResult.repo -eq $txtRepo.Text.Trim()
     $btnPreflight.ToolTip = if ($dual) { '只读核对本机环境、GitHub 主分支和工作流，不提交、不上传' } else { '只检查环境和参数，不改版本、不编译、不上传' }
     $btnBumpOnly.IsEnabled = $txtVersion.IsEnabled = $btnBumpMinor.IsEnabled = $btnBumpMajor.IsEnabled = $btnBumpPatch.IsEnabled = !$isSkip
@@ -290,7 +303,7 @@ function Update-ModeState {
         elseif ($dual -and $isSkip) { '续传双端版本' } elseif ($dual) { '打包并发布双端' }
         elseif ($isSkip) { '上传归档包' } else { '打包并发布' }
     $txtArchive.Text = if ($dual -and !$isSkip) { '先提交版本号，等两端通过后再发布。' }
-        elseif ($dual -and $script:archiveInfo) { "续传 v$($script:archiveInfo.versionName) · 仅限双端归档" }
+        elseif ($dual -and $script:archiveInfo) { "续传 v$($script:archiveInfo.versionName) · 沿用归档说明和更新策略" }
         elseif ($debugBuild) { '调试包仅供本地测试' } elseif ($script:archiveInfo) {
         "可重用  ·  v$($script:archiveInfo.versionName)  ·  $(Format-ApkSize $script:archiveInfo.apkSizeBytes)"
     } else { '未找到匹配的归档包，可在设置中补归档' }
@@ -308,7 +321,7 @@ function Merge-ReleaseDraft([string]$text, [string]$incoming) {
 
 function Set-OperationState([bool]$active) {
     $script:running = $active
-    foreach ($control in @($script:chkDual,$script:btnMobileDownload,$script:btnToggleSettings,$script:chkGithub,$script:btnPreflight,$script:btnArchive,$script:chkSkipBuild,$script:chkLocalOnly,
+    foreach ($control in @($script:chkDual,$script:btnMobileDownload,$script:btnMobileScreens,$script:btnToggleSettings,$script:chkGithub,$script:btnPreflight,$script:btnArchive,$script:chkSkipBuild,$script:chkLocalOnly,
             $script:chkForce,$script:chkAutoPush,$script:chkTests,$script:txtVersion,$script:cmbBuildType,
             $script:txtRepo,$script:txtToken,$script:btnBumpPatch,$script:btnBumpMinor,$script:btnBumpMajor,
             $script:btnSaveConfig,$script:btnCleanGradle,$script:btnBumpOnly,$script:btnRelease)) {
@@ -480,7 +493,7 @@ $btnGenNotes.Add_Click({
 })
 
 $btnGetToken.Add_Click({
-    Start-Process "https://github.com/settings/tokens/new?scopes=repo&description=StarReader-Release"
+    Start-Process "https://github.com/settings/personal-access-tokens/new"
 })
 
 $btnOpenGithub.Add_Click({
@@ -499,6 +512,8 @@ $btnSaveConfig.Add_Click({
         Save-Config
         Close-ReleaseSettings -Apply
         if ($navHistory.IsChecked) { Read-History }
+        $script:mobileResult = $null
+        if ($navMobile.IsChecked) { Start-MobileQuery }
         $txtElapsed.Text = '配置已保存'
     } catch { [Windows.MessageBox]::Show('未能写入配置，请检查配置文件格式和写入权限。','发版设置') | Out-Null }
 })
@@ -626,6 +641,9 @@ function Start-ReleaseTask([switch]$CheckOnly, [switch]$ArchiveOnly) {
     $dual = !$isLocal -and [bool]$script:chkDual.IsChecked
     if ($dual -and !$CheckOnly) {
         $message = "即将向 $repo 发布 v$version。`n`n工具会提交并推送 mobile-version.xcconfig 到 main，等待两端的 Actions 检查完成，再公开正式 APK、未签名 IPA 和更新清单。`n`n中止本地任务不会撤销已推送的版本提交或已创建的草稿。确定继续吗？"
+        if ($script:chkSkipBuild.IsChecked) {
+            $message = "继续向 $repo 发布双端 v$version。将沿用上次归档的更新说明和强制更新选项，之后新增的日志会保留。`n`n确认继续吗？"
+        }
         if ([Windows.MessageBox]::Show($message, '确认双端发布', 'YesNo','Question','No') -ne 'Yes') { return }
     }
     if (!$CheckOnly) {
@@ -638,7 +656,8 @@ function Start-ReleaseTask([switch]$CheckOnly, [switch]$ArchiveOnly) {
     $script:activeBuild = $buildType
     $script:activeDual = $dual
     $script:activePush = (!$dual -and !$isLocal -and !$CheckOnly -and [bool]$script:chkAutoPush.IsChecked)
-    $script:publishedDraft = $script:txtNotes.Text
+    $script:publishedDraft = if ($dual -and $script:chkSkipBuild.IsChecked) { [string]$script:archiveInfo.releaseNotes }
+        else { $script:txtNotes.Text }
     $runId = [guid]::NewGuid().ToString('N')
     $notesFile = Join-Path $env:TEMP "starreader-notes-$runId.txt"
     $runLogFile = Join-Path $env:TEMP "starreader-log-$runId.txt"
@@ -666,6 +685,9 @@ function Start-ReleaseTask([switch]$CheckOnly, [switch]$ArchiveOnly) {
     $script:wasCancelled    = $false
     $script:startTime       = Get-Date
     $script:pnlSuccess.Visibility = 'Collapsed'
+
+    $script:btnIpaSuccessQr.Visibility = 'Collapsed'
+    $script:lastIpaUrl = ''
 
     $script:txtLog.Clear()
     if (!$CheckOnly) { Set-EditorPage 'edit' }
@@ -792,6 +814,13 @@ function Start-ReleaseTask([switch]$CheckOnly, [switch]$ArchiveOnly) {
                 $script:lastApkUrl = if ($apkM.Success) { $apkM.Groups[1].Value.Trim() } else { '' }
                 $script:lastReleaseUrl = if ($relM.Success) { $relM.Groups[1].Value.Trim() } else { "https://github.com/$($script:txtRepo.Text.Trim())/releases" }
                 $script:btnSuccessQr.Visibility = if (Test-ApkLink $script:lastApkUrl $script:activeRepo) { 'Visible' } else { 'Collapsed' }
+                if ($script:activeDual -and $allText -match '\[IPA_URL:([^\]]+)\]') {
+                    $link = $Matches[1].Trim()
+                    if (Test-IpaLink $link $script:activeRepo "v$($script:activeVersion)") {
+                        $script:lastIpaUrl = $link
+                        $script:btnIpaSuccessQr.Visibility = 'Visible'
+                    }
+                }
                 $script:txtSuccessInfo.Text = if ($script:activeDual) { "v$($script:activeVersion) · APK 和 IPA 已发布" }
                     else { "v$($script:activeVersion) 已发布到 GitHub" }
                 $script:pnlSuccess.Visibility = 'Visible'
@@ -854,6 +883,7 @@ $window.Add_Closing({
     try { Save-Config } catch {
         if ([Windows.MessageBox]::Show('草稿保存失败，仍要退出吗？','保存草稿','YesNo','Warning') -ne 'Yes') { $e.Cancel = $true; return }
     }
+    $script:mobileRefresh.Stop()
     Stop-MobileQuery
     if ($script:statsWork) {
         $script:statsTimer.Stop()
@@ -883,12 +913,17 @@ if ($CheckUi) {
     $chkDual.IsChecked = $true
     if ($chkAutoPush.IsEnabled -or $btnRelease.Content -ne '打包并发布双端') { throw '双端模式冲突' }
     Export-UiCheck 'paired'
+    $pnlSuccess.Visibility = $btnIpaSuccessQr.Visibility = 'Visible'
+    $txtSuccessInfo.Text = 'v2.6.0 · APK 和 IPA 已发布'
+    Export-UiCheck 'paired-success' 894 600
+    $pnlSuccess.Visibility = $btnIpaSuccessQr.Visibility = 'Collapsed'
     $navMobile.IsChecked = $true
-    Show-MobileSnapshot ([pscustomobject]@{revision='12345678' * 5; repo='example/reader'; versionName='2.6.0';versionCode=70;android='success';ios='in_progress';paired='waiting';ready=$false})
-    if ($btnMobileDownload.IsEnabled -or $releasePage.Visibility -eq 'Visible') { throw '不能下载尚未通过的 IPA' }
+    Show-MobileSnapshot ([pscustomobject]@{revision='12345678' * 5; repo='example/reader'; versionName='2.6.0';versionCode=70;android='success';ios='in_progress';iosStep='界面测试与截图';paired='waiting';ready=$false})
+    if ($btnMobileDownload.IsEnabled -or $btnMobileScreens.IsEnabled -or $releasePage.Visibility -eq 'Visible') { throw '不能下载尚未通过的 IPA' }
+    if ($txtIosStep.Text -ne '界面测试与截图') { throw 'iOS 阶段未展示' }
     Export-UiCheck 'mobile-compact' 894 600
-    Show-MobileSnapshot ([pscustomobject]@{revision='12345678' * 5; repo='example/reader'; versionName='2.6.0';versionCode=70;android='success';ios='success';paired='success';ready=$true})
-    if (!$btnMobileDownload.IsEnabled) { throw '双端包下载状态错误' }
+    Show-MobileSnapshot ([pscustomobject]@{revision='12345678' * 5; repo='example/reader'; versionName='2.6.0';versionCode=70;android='success';ios='success';paired='success';ready=$true;hasScreens=$true})
+    if (!$btnMobileDownload.IsEnabled -or !$btnMobileScreens.IsEnabled) { throw '双端包或截图状态错误' }
     Export-UiCheck 'mobile'
     $navRelease.IsChecked = $true
     $chkLocalOnly.IsChecked = $true
@@ -961,5 +996,17 @@ if ($CheckUi) {
     Export-UiCheck 'preflight'
     Write-Output 'WPF preview, comparison, QR, release modes, preflight and retry checks passed.'
     return
+}
+if ($config.dualRelease -and $chkDual.IsEnabled) {
+    $chkDual.IsChecked = $true
+    if ($script:archiveInfo) {
+        $pending = Read-ReleaseJson (Join-Path $script:releaseDir ".paired-v$($script:archiveInfo.versionName).json")
+        if ($pending -and !$pending.published -and $pending.repo -eq $config.repo -and
+            $pending.version -eq $script:currentVersionName -and $pending.code -eq $script:currentVersionCode -and
+            $pending.apk -eq $script:archiveInfo.sha256) {
+            $chkSkipBuild.IsChecked = $true
+            $txtElapsed.Text = '发现未完成的双端归档，可继续上传'
+        }
+    }
 }
 $window.ShowDialog() | Out-Null

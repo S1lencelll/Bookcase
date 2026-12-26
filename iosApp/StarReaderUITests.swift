@@ -2,6 +2,21 @@ import XCTest
 
 final class StarReaderUITests: XCTestCase {
     @MainActor
+    private func waitFor(_ element: XCUIElement, in app: XCUIApplication, timeout: TimeInterval,
+                         name: String) -> Bool {
+        if element.waitForExistence(timeout: timeout) { return true }
+        #if STARREADER_SCREEN_FIXTURE
+        // Only this simulator scheme with a disposable, offline library exports diagnostics.
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "diagnostic-current"
+        shot.lifetime = .keepAlways
+        add(shot)
+        print("Missing element \(name) in test library. \(app.debugDescription.prefix(7200))")
+        #endif
+        return false
+    }
+
+    @MainActor
     func testImportJumpAndResume() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -11,16 +26,19 @@ final class StarReaderUITests: XCTestCase {
         func label(_ text: String) -> XCUIElement {
             app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
         }
+        func appears(_ name: String, _ timeout: TimeInterval) -> Bool {
+            waitFor(label(name), in: app, timeout: timeout, name: name)
+        }
         func tap(_ name: String) {
             let element = label(name)
-            XCTAssertTrue(element.waitForExistence(timeout: 25), "Missing \(name)")
+            XCTAssertTrue(waitFor(element, in: app, timeout: 18, name: name), "Missing \(name)")
             element.tap()
         }
         func showMenu() {
             if !label("目录").exists {
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)).tap()
             }
-            XCTAssertTrue(label("目录").waitForExistence(timeout: 10))
+            XCTAssertTrue(appears("目录", 10))
         }
         func capture(_ name: String) {
             let snapshot = XCTAttachment(screenshot: app.screenshot())
@@ -29,41 +47,41 @@ final class StarReaderUITests: XCTestCase {
             add(snapshot)
         }
 
-        XCTAssertTrue(label("星阅试读").waitForExistence(timeout: 35))
+        XCTAssertTrue(appears("星阅试读", 35))
         XCTAssertFalse(label("暂停音乐").exists)
         _ = label("已加入书架").waitForNonExistence(timeout: 8)
         capture("trial-shelf")
         tap("星阅试读")
-        XCTAssertTrue(label("第1章").waitForExistence(timeout: 15))
-        XCTAssertTrue(label("海面升起").waitForExistence(timeout: 15))
+        XCTAssertTrue(appears("第1章", 15))
+        XCTAssertTrue(appears("海面升起", 15))
         showMenu()
         tap("目录")
         tap("正倒序")
         tap("第10章")
         XCTAssertTrue(label("正倒序").waitForNonExistence(timeout: 10))
-        XCTAssertTrue(label("海面升起").waitForExistence(timeout: 15))
+        XCTAssertTrue(appears("海面升起", 15))
         showMenu()
         tap("目录")
-        XCTAssertTrue(label("未读 8").waitForExistence(timeout: 15))
+        XCTAssertTrue(appears("未读 8", 15))
         XCTAssertTrue(label("读过 2").exists)
         tap("未读 8")
-        XCTAssertTrue(label("第9章").waitForExistence(timeout: 10))
+        XCTAssertTrue(appears("第9章", 10))
         capture("unread")
         // Tap the scrim outside the bottom sheet.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
         showMenu()
         tap("返回")
         tap("星阅试读")
-        XCTAssertTrue(label("第10章").waitForExistence(timeout: 15))
+        XCTAssertTrue(appears("第10章", 15))
         capture("resume")
         showMenu()
         tap("返回")
         navigate(app, 4)
-        XCTAssertTrue(label("搜索设置").waitForExistence(timeout: 15))
+        XCTAssertTrue(appears("搜索设置", 15))
         tap("主题工坊")
         // The reset action stays visible while swiping through the workshop.
         tap("恢复默认")
-        XCTAssertTrue(label("使用中").waitForExistence(timeout: 10))
+        XCTAssertTrue(appears("使用中", 10))
         capture("default-theme")
     }
 
@@ -87,7 +105,7 @@ final class StarReaderUITests: XCTestCase {
         app.launch()
         func ready(_ word: String) -> Bool {
             let results=app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", word))
-            return results.firstMatch.waitForExistence(timeout: 24)
+            return waitFor(results.firstMatch, in: app, timeout: 22, name: word)
         }
         func save(_ name: String) {
             let sample = XCTAttachment(screenshot: app.screenshot())
@@ -112,6 +130,7 @@ final class StarReaderUITests: XCTestCase {
         navigate(app, 4)
         XCTAssertTrue(ready("南风"))
         save("profile")
+        XCTAssertTrue(ready("主题工坊"))
         app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS %@", "主题工坊")).firstMatch.tap()
         XCTAssertTrue(ready("实时预览"))
         save("workshop")

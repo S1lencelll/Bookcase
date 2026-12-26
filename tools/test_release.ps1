@@ -61,6 +61,41 @@ try {
     Assert-Test ((Get-FileHash $json).Hash -eq $archiveHash) 'Preflight overwrote archive'
     $result = & $scriptPath @params -Upload github -SkipBuild
     Assert-Test ($result -eq 'ready-github') 'Retry failed'
+    # Exercise the real retry and retirement code, without any network transport.
+    $mockMobile = Join-Path $dir 'tools\ReleaseMobile.ps1'
+    $mock = @'
+function Invoke-MobileReleaseStep([string]$Action, [hashtable]$InputData) {
+    if ($Action -eq 'check') { return ('b' * 40) }
+    if ($Action -ne 'release' -or !$InputData.resume -or $InputData.base -ne ('b' * 40) -or
+        $InputData.sha256 -ne (Get-FileHash -LiteralPath $localApk).Hash) { throw 'Bad dual input' }
+    if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'interrupt')) { throw 'Mock interrupted' }
+    Write-Output 'ready-dual'
+}
+'@
+    Set-Content $mockMobile -Encoding UTF8 -Value $mock
+    $sim = Join-Path $dir 'tools\mock-dual.ps1'
+    $legacy = $src.IndexOf('switch ($Upload) {', $cut)
+    $cleanup = $src.IndexOf('if ($Upload -eq ''github'') { Save-ArchiveSnapshot', $legacy)
+    Assert-Test ($legacy -gt $cut -and $cleanup -gt $legacy) 'Cannot isolate paired publish phase'
+    $safe = $src.Substring(0, $legacy) + "throw 'Mock must use paired mode'`n}`n" + $src.Substring($cleanup)
+    Assert-Test ($safe -notmatch 'gh release create|Invoke-RestMethod|Invoke-WebRequest') 'Unexpected network code'
+    Set-Content $sim -Encoding UTF8 -Value $safe
+    $fail = Join-Path $dir 'tools\interrupt'
+    $cfg = Join-Path $dir 'tools\release-config.json'
+    $draftPath = Join-Path $dir 'tools\release-notes.txt'
+    $draft = "fixture`r`nnext draft"
+    [IO.File]::WriteAllText($draftPath, $draft)
+    [IO.File]::WriteAllText($cfg, (@{releaseNotes=$draft;untouched=42} | ConvertTo-Json))
+    $dual = @{Version=$version;NotesFile=$draftPath;Upload='github';Dual=$true;GitHubToken='mock';SkipBuild=$true;ForceUpdate=$true}
+    $frozen = (Get-FileHash $json).Hash
+    [IO.File]::WriteAllText($fail, 'test')
+    Assert-Blocked { & $sim @dual } 'Mock interrupted'
+    Assert-Test ([IO.File]::ReadAllText($draftPath) -eq $draft -and (Get-FileHash $json).Hash -eq $frozen) 'Interruption changed draft or package'
+    Remove-Item -LiteralPath $fail
+    $result = & $sim @dual
+    $remaining = [IO.File]::ReadAllText($cfg) | ConvertFrom-Json
+    Assert-Test ($result -eq 'ready-dual' -and $remaining.untouched -eq 42 -and $remaining.releaseNotes -eq 'next draft' -and
+        [IO.File]::ReadAllText($draftPath) -eq 'next draft' -and (Get-FileHash $json).Hash -eq $frozen) 'Dual retry replaced archived notes or retired new edits'
     [IO.File]::AppendAllText($apk, 'broken')
     Assert-Blocked { & $scriptPath @params -Upload github -SkipBuild } '不匹配'
     $result = & $scriptPath @params -Upload local -ArchiveOnly

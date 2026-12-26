@@ -1,6 +1,6 @@
 ﻿# 此文件由发版台和命令行共用。令牌只通过匿名标准输入管道传递。
 function Start-MobileProcess {
-    param([ValidateSet('status','download','check','release')][string]$Action, [hashtable]$InputData)
+    param([ValidateSet('status','download','screens','check','release')][string]$Action, [hashtable]$InputData)
     $helper = Join-Path $PSScriptRoot 'mobile\release_mobile.py'
     if (![IO.File]::Exists($helper)) { throw '缺少 tools/mobile/release_mobile.py，请更新完整发版工具。' }
     $python = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1

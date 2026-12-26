@@ -246,6 +246,7 @@ $lstVersions.Add_SelectionChanged({ if (!$script:settingRows) { Set-CompareOptio
 $cmbBase.Add_SelectionChanged({ if (!$script:settingRows) { Update-Comparison } })
 $btnRefreshStats.Add_Click({ Start-HistoryRefresh })
 $btnHistoryQr.Add_Click({ Show-InstallQr $lstVersions.SelectedItem.Url $lstVersions.SelectedItem.Tag $txtRepo.Text.Trim() })
+$btnIpaSuccessQr.Add_Click({ Show-InstallQr $script:lastIpaUrl "v$($script:activeVersion)" $script:activeRepo })
 $btnSuccessQr.Add_Click({ Show-InstallQr $script:lastApkUrl "v$($script:activeVersion)" $script:activeRepo })
 $btnCloseQr.Add_Click({ Close-InstallQr })
 $btnQrLink.Add_Click({

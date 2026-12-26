@@ -31,6 +31,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
@@ -67,7 +68,14 @@ internal fun ShelfFolderItem(
     onOpen: () -> Unit,
     onManage: () -> Unit
 ) {
-    val tap = Modifier.shelfTap(onOpen, onManage)
+    // A decorative icon label can mask the merged folder name on iOS.
+    val description = buildString {
+        append("分组，").append(folder.name)
+        if (folder.isPinned) append("，已置顶")
+        if (folder.matchCount != null) append("，符合 ").append(folder.matchCount).append(" 本")
+        append("，共 ").append(folder.books.size).append(" 本")
+    }
+    val tap = Modifier.semantics { contentDescription = description }.shelfTap(onOpen, onManage)
     if (grid) {
         Column(tap) {
             FolderCover(folder, Modifier.fillMaxWidth().height(shelfCoverHeight()), compact = false)
@@ -95,10 +103,10 @@ private fun FolderDescription(folder: FolderView<ShelfBook>, grid: Boolean, modi
     Column(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             if (folder.isPinned) {
-                Icon(Icons.Filled.PushPin, "分组已置顶", Modifier.size(15.dp).rotate(25f), tint = accent)
+                Icon(Icons.Filled.PushPin, null, Modifier.size(15.dp).rotate(25f), tint = accent)
             }
             if (!folder.isPinned || folder.look.icon != 0) {
-                Icon(folder.look.symbol(), "分组", Modifier.size(15.dp), tint = accent)
+                Icon(folder.look.symbol(), null, Modifier.size(15.dp), tint = accent)
             }
             Text(
                 folder.name, fontWeight = FontWeight.SemiBold, fontSize = if (grid) 12.sp else 14.sp,
