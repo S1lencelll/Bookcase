@@ -1,0 +1,18 @@
+workflows:
+  iphone-quick:
+    name: 星阅 · iPhone 轻量自签包
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      xcode: "26.2"
+      java: 21
+    scripts:
+      - name: Verify the Gradle distribution
+        script: bash tools/mobile/ci-gradle.sh
+      - name: Build and check the unsigned iPhone test package
+        script: |
+          export GITHUB_REPOSITORY="${CM_REPO_SLUG:-}"
+          bash tools/mobile/verify-ios.sh device-quick
+    artifacts:
+      - build/iphone-quick/StarReader-quick-unsigned.ipa
+      - build/iphone-quick/StarReader-quick-unsigned.ipa.sha256

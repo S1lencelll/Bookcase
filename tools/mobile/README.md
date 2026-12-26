@@ -2,6 +2,17 @@
 
 Android 和 iOS 使用仓库根目录的 `mobile-version.xcconfig`。Android 的 `versionName` 与 iOS 的 `CFBundleShortVersionString` 取自 `MARKETING_VERSION`。两个平台的内部构建号都取自 `CURRENT_PROJECT_VERSION`。发版工具修改这一份文件，同一个提交的构建任务会比对两个安装包的实际版本。
 
+## 只想在 iPhone 上试用
+
+在 GitHub 的 **Actions → 星阅 · iPhone 轻量自签包 → Run workflow** 选择分支，默认使用 Apple 芯片。任务只需要一台 Mac，直接生成 iPhone arm64 包。完成后在 **Artifacts** 下载 `iphone-quick-提交号`，解压可得 `StarReader-quick-unsigned.ipa` 和 `.sha256` 校验文件，构建附件保留 7 天。Windows 可用 `Get-FileHash .\StarReader-quick-unsigned.ipa -Algorithm SHA256` 对照摘要。
+
+这个包保留 Swift Release 和非调试配置，仅关闭真机 Kotlin/Native 的全程序优化，运行速度和体积可能与优化版有差别。脚本会检查架构、设备平台、应用标识、版本和压缩包完整性，不装入模拟器示例书库。它不会运行整套回归测试、生成双端发版凭据或上传到 Release。自签时在自己的设备上操作，更新前先备份，保留原来的签名团队与应用标识符。
+
+### 备用云端与本机打包
+
+- **Codemagic**：在个人账号中添加该仓库，选择包含根目录 `codemagic.yaml` 的分支，在 **Start new build** 里手动选择 `iphone-quick`。从构建附件下载同名 IPA 和摘要。没有配置自动触发、自动发布或签名凭据。启动前确认个人免费额度。
+- **本机 Mac**：装好 Xcode 和 JDK 21，在仓库根目录运行 `bash tools/mobile/verify-ios.sh device-quick`。输出在 `build/iphone-quick`，和完整双端打包目录分开。
+
 ## 从 Windows 查看 iPhone 版本
 
 1. 在 GitHub 的 **Actions → 星阅 · Android 与 iOS** 打开对应提交，确认 Android、iOS 和双端校验均已通过。也可以在主分支点击 **Run workflow**。只跑构建时保留默认选项。

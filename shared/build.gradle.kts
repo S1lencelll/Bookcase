@@ -7,6 +7,8 @@ plugins {
 
 // Isolate the Apple toolchain from the Android app's AGP, Kotlin and Room/KSP versions.
 // The Android app also compiles src/commonMain/kotlin directly, including its UI.
+val quickIos = providers.gradleProperty("starreaderQuickIos").orNull == "true"
+
 kotlin {
     jvm("desktop")
     jvmToolchain(21)
@@ -15,6 +17,12 @@ kotlin {
             baseName = "StarReaderKit"
             isStatic = true
             binaryOption("bundleId", "com.starreader.app.kit")
+            // Only the standalone iPhone test package opts out of whole-program optimization.
+            // Keep the Release configuration and do not enable debug or simulator-only code.
+            if (quickIos && target.name == "iosArm64" && buildType.name == "RELEASE") {
+                optimized = false
+                check(!debuggable)
+            }
         }
     }
 

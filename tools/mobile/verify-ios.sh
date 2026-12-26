@@ -15,12 +15,23 @@ python3 tools/mobile/check.py
 out="$PWD/build/mobile"
 derived="$PWD/build/AppleDerivedData"
 evidence="$PWD/build/phone-evidence"
-mkdir -p "$out" "$evidence" "$derived"
 phase=${1:-all}
 case "$phase" in
-  all|shared|test-sources|boot|tests|framework|simulator|device) ;;
+  all|shared|test-sources|boot|tests|framework|simulator|device|device-quick) ;;
   *) echo "Unknown verification phase" >&2; exit 2 ;;
 esac
+# Never mix personal test packages or DerivedData with the paired release artifacts.
+package=StarReader-unsigned.ipa
+export ORG_GRADLE_PROJECT_starreaderQuickIos=false
+if [[ "$phase" = device-quick ]]; then
+  out="$PWD/build/iphone-quick"
+  derived="$PWD/build/AppleDerivedDataQuick"
+  package=StarReader-quick-unsigned.ipa
+  export ORG_GRADLE_PROJECT_starreaderQuickIos=true
+  # Keep one compiler on the host and leave memory for Xcode.
+  export GRADLE_OPTS="${GRADLE_OPTS:-} -Dorg.gradle.workers.max=1"
+fi
+mkdir -p "$out" "$evidence" "$derived"
 common=(-project iosApp/StarReader.xcodeproj -scheme StarReader -derivedDataPath "$derived" "STARREADER_REPOSITORY=${GITHUB_REPOSITORY:-}")
 
 if [[ "$phase" = all || "$phase" = shared || "$phase" = test-sources ]]; then
@@ -75,9 +86,10 @@ if [[ "$phase" = all || "$phase" = simulator ]]; then
   if [[ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]]; then xcrun simctl shutdown "$device" || true; fi
 fi
 
-if [[ "$phase" = all || "$phase" = device ]]; then
+if [[ "$phase" = all || "$phase" = device || "$phase" = device-quick ]]; then
   ./gradlew -p shared linkReleaseFrameworkIosArm64
   xcodebuild "${common[@]}" -configuration Release -destination 'generic/platform=iOS' -sdk iphoneos \
+    "ORG_GRADLE_PROJECT_starreaderQuickIos=$ORG_GRADLE_PROJECT_starreaderQuickIos" \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
   deviceapp="$derived/Build/Products/Release-iphoneos/StarReader.app"
   xcrun lipo "$deviceapp/StarReader" -verify_arch arm64
@@ -86,6 +98,9 @@ if [[ "$phase" = all || "$phase" = device ]]; then
   stage=$(mktemp -d "$derived/package.XXXXXX")
   mkdir "$stage/Payload"
   ditto "$deviceapp" "$stage/Payload/StarReader.app"
-  ditto -c -k --norsrc --keepParent "$stage/Payload" "$out/StarReader-unsigned.ipa"
-  python3 tools/mobile/check.py --ios "$out/DeviceInfo.plist" --ipa "$out/StarReader-unsigned.ipa"
+  ditto -c -k --norsrc --keepParent "$stage/Payload" "$out/$package"
+  python3 tools/mobile/check.py --ios "$out/DeviceInfo.plist" --ipa "$out/$package"
+  if [[ "$phase" = device-quick ]]; then
+    (cd "$out" && shasum -a 256 "$package" > "$package.sha256" && shasum -a 256 -c "$package.sha256")
+  fi
 fi

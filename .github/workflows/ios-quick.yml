@@ -1,0 +1,59 @@
+name: 星阅 · iPhone 轻量自签包
+
+on:
+  workflow_dispatch:
+    inputs:
+      mac_host:
+        description: "真机打包环境，默认使用 Apple 芯片"
+        type: choice
+        options:
+          - macos-26
+          - macos-26-intel
+        default: macos-26
+
+permissions:
+  contents: read
+
+jobs:
+  iphone:
+    name: iPhone / quick arm64
+    runs-on: ${{ inputs.mac_host == 'macos-26-intel' && 'macos-26-intel' || 'macos-26' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Verify the Gradle distribution on macOS
+        run: bash tools/mobile/ci-gradle.sh
+      - name: Restore Kotlin Native toolchain
+        uses: actions/cache/restore@v5
+        id: native
+        with:
+          path: ~/.konan
+          key: konan-quick-${{ runner.os }}-${{ runner.arch }}-xcode26.2-${{ hashFiles('shared/build.gradle.kts', 'shared/gradle.properties') }}
+          restore-keys: |
+            konan-quick-${{ runner.os }}-${{ runner.arch }}-xcode26.2-
+            konan-${{ runner.os }}-${{ runner.arch }}-xcode26.2-
+      - name: Build and check the unsigned iPhone test package
+        run: bash tools/mobile/verify-ios.sh device-quick
+      - uses: actions/upload-artifact@v7
+        with:
+          name: iphone-quick-${{ github.sha }}
+          path: |
+            build/iphone-quick/StarReader-quick-unsigned.ipa
+            build/iphone-quick/StarReader-quick-unsigned.ipa.sha256
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+      - name: Save Kotlin Native toolchain
+        if: steps.native.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.konan
+          key: ${{ steps.native.outputs.cache-primary-key }}
