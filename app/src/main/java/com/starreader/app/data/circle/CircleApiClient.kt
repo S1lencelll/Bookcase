@@ -33,11 +33,23 @@ class CircleApiClient(
             if (!chain.request().url.isHttps) throw java.io.IOException("书圈需要 HTTPS 连接，请检查服务器地址")
             chain.proceed(chain.request())
         }
+        .followRedirects(false)
         .followSslRedirects(false)
         .retryOnConnectionFailure(true)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    suspend fun editPost(cfg:CircleCloudConfig,me:CircleIdentity,post:CirclePost) = io {
+        require(post.userId==me.userId)
+        val data=JSONObject().put("content",post.content.trim()).put("spoiler_text",post.spoilerText.trim())
+            .put("book_title",post.bookTitle.trim()).put("book_author",post.bookAuthor.trim()).put("book_cover",post.bookCover)
+            .put("tags",JSONArray(post.tags)).put("rating",post.rating.coerceIn(0,5))
+            .put("work_key",post.workKey).put("edited_at",java.time.Instant.now().toString())
+        val request=Request.Builder().url("${cfg.collectionsBaseUrl}/circle_posts/records/"+enc(post.id))
+            .patch(data.toString().toRequestBody(jsonMediaType))
+        parsePost(JSONObject(execute(cfg,me.authToken,request))).also { check(it.editedAt.isNotBlank()) { "需要升级书圈服务" } }
+    }
 
     /** 1a. 暗号 + 唯一昵称 + 密码注册并自动登录（附带匿名设备指纹防批量小号） */
     suspend fun registerAndLogin(
@@ -244,11 +256,24 @@ class CircleApiClient(
         authToken: String,
         postType: CirclePostType? = null,
         limit: Int = 15,
-        offset: Int = 0
+        offset: Int = 0,
+        user: String = "", query: String = "", tag: String = "", ids: List<String> = emptyList(),
+        matchingUsers: List<String> = emptyList()
     ): Result<List<CirclePost>> = withContext(Dispatchers.IO) {
         runCatching {
             val page = (offset / limit.coerceAtLeast(1)) + 1
-            val filterParam = if (postType != null) "&filter=${enc("post_type='${postType.value}'")}" else ""
+            val clauses = buildList {
+                if (postType != null) add("post_type='${postType.value}'")
+                if (user.isNotBlank()) add("user_id='${escapeFilter(user)}'")
+                if (tag.isNotBlank()) add("tags ~ '${escapeFilter(JSONObject.quote(tag))}'")
+                if (ids.isNotEmpty()) add(ids.joinToString(" || ","(",")") { "id='${escapeFilter(it)}'" })
+                if (query.isNotBlank()) {
+                    val term = escapeFilter(query.trim().take(80))
+                    val fields = listOf("book_title","book_author","content","author_nickname").map { "$it ~ '$term'" }
+                    add((fields + matchingUsers.take(25).map { "user_id='${escapeFilter(it)}'" }).joinToString(" || ","(",")"))
+                }
+            }
+            val filterParam = if (clauses.isEmpty()) "" else "&filter="+enc(clauses.joinToString(" && "))
             val url = "${config.collectionsBaseUrl}/circle_posts/records?sort=-is_pinned,-created&page=$page&perPage=$limit$filterParam"
             val response = try { execute(config, authToken, Request.Builder().url(url).get()) }
             catch (e: UnsupportedSort) {
@@ -345,16 +370,33 @@ class CircleApiClient(
         config: CircleCloudConfig,
         authToken: String,
         postId: String,
-        myUserId: String
+        myUserId: String,
+        reaction: String = "star"
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val payload = JSONObject()
                 .put("post_id", postId)
                 .put("user_id", myUserId)
+                .put("reaction", reaction)
             val url = "${config.collectionsBaseUrl}/circle_likes/records"
             execute(config, authToken, Request.Builder().url(url).post(payload.toString().toRequestBody(jsonMediaType)))
             Unit
         }
+    }
+
+    internal suspend fun reactions(cfg:CircleCloudConfig, me:CircleIdentity, ids:List<String>) = io {
+        if (ids.isEmpty()) return@io emptyMap<String,PostReactions>()
+        records(cfg,me.authToken,"circle_likes",postFilter(ids),"id").groupBy { it.getString("post_id") }
+            .mapValues { (_,rows) ->
+                fun kind(row:JSONObject) = row.optString("reaction").takeIf { it in reactionLabels } ?: "star"
+                PostReactions(rows.groupingBy(::kind).eachCount(),rows.find { it.optString("user_id")==me.userId }?.let(::kind))
+            }
+    }
+
+    internal suspend fun react(cfg:CircleCloudConfig,me:CircleIdentity,id:String,kind:String) = io {
+        val mine="user_id='${escapeFilter(me.userId)}' && post_id='${escapeFilter(id)}'"
+        val row=records(cfg,me.authToken,"circle_likes",mine,"id",1,false).first()
+        change(cfg,me.authToken,"circle_likes/records/"+enc(row.getString("id")),JSONObject().put("reaction",kind))
     }
 
     /** 9b. 取消点赞 */
@@ -541,6 +583,25 @@ class CircleApiClient(
         }
     }
 
+    internal suspend fun bulletins(cfg: CircleCloudConfig, me: CircleIdentity) = io {
+        records(cfg, me.authToken, "circle_config", "key='announcement' || key='weekly_topic'", "id")
+            .associate { it.getString("key") to CircleInvite(it.getString("id"), it.optString("value").removeExactDash()) }
+    }
+
+    private fun String.removeExactDash() = if (this == "-") "" else this
+
+    internal suspend fun setBulletin(cfg: CircleCloudConfig, me: CircleIdentity, row: CircleInvite, text: String) = io {
+        require(me.isOwner)
+        change(cfg, me.authToken, "circle_config/records/" + enc(row.id), JSONObject().put("value",text.trim().ifBlank { "-" }))
+    }
+
+    internal suspend fun updateWeek(cfg: CircleCloudConfig, me: CircleIdentity, stats: String) = io {
+        val body = JSONObject().put("weekly_stats",stats).toString().toRequestBody(jsonMediaType)
+        val request = Request.Builder().url(cfg.collectionsBaseUrl + "/circle_members/records/" + enc(me.userId))
+        val result = JSONObject(execute(cfg,me.authToken,request.patch(body)))
+        check(result.has("weekly_stats") && result.optString("weekly_stats") == stats) { "当前服务暂不支持周榜" }
+    }
+
     suspend fun invite(cfg: CircleCloudConfig, token: String) = io {
         val item = records(cfg, token, "circle_config", "key='invite_code'", "id", 1, false).firstOrNull()
             ?: error("未找到入圈暗号配置")
@@ -596,7 +657,7 @@ class CircleApiClient(
                 val count=list.filter { it.getString("recipient")==mine }.sumOf {
                     it.optInt("unread_count",if(it.optBoolean("seen")) 0 else 1)
                 }
-                DirectThread(peer,newest.optString("body"),newest.optString("created"),count)
+                DirectThread(peer,newest.optString("body").ifBlank { "消息已撤回" },newest.optString("created"),count)
             }
     }
 
@@ -606,15 +667,51 @@ class CircleApiClient(
         val filter="((sender='$mine' && recipient='$other') || (sender='$other' && recipient='$mine'))"+
             cursor(before?.created,before?.id,"<")
         records(cfg,me.authToken,"circle_messages",filter,"-created,-id",40,false).map {
-            DirectMessage(it.getString("id"),it.getString("sender"),it.getString("recipient"),it.getString("body"),it.optBoolean("seen"),it.getString("created"))
+            DirectMessage(it.getString("id"),it.getString("sender"),it.getString("recipient"),it.getString("body"),it.optBoolean("seen"),it.getString("created"),
+                it.optString("image"),it.optString("card_json"),it.optBoolean("recalled"))
         }
     }
 
-    suspend fun sendDirect(cfg: CircleCloudConfig, me: CircleIdentity, peer: String, text: String) = io {
+    suspend fun sendDirect(cfg: CircleCloudConfig, me: CircleIdentity, peer: String, text: String,
+        jpeg:ByteArray?=null, card:String="") = io {
         require(peer.isNotBlank() && peer != me.userId && text.isNotBlank() && text.length <= 1000)
-        change(cfg,me.authToken,"circle_messages/records",JSONObject().put("sender",me.userId)
-            .put("recipient",peer).put("body",text).put("seen",false),true)
+        require(card.length<=800 && (card.isEmpty() || jpeg==null))
+        val data=JSONObject().put("sender",me.userId).put("recipient",peer).put("body",text).put("seen",false)
+        if(card.isNotEmpty()) data.put("card_json",card)
+        val body=if(jpeg==null) data.toString().toRequestBody(jsonMediaType) else {
+            require(jpeg.size<=5242880)
+            okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM).apply {
+                data.keys().forEach { addFormDataPart(it,data.getString(it)) }
+                addFormDataPart("image","photo.jpg",jpeg.toRequestBody("image/jpeg".toMediaType()))
+            }.build()
+        }
+        val request=Request.Builder().url(cfg.collectionsBaseUrl+"/circle_messages/records").post(body)
+        val saved=JSONObject(execute(cfg,me.authToken,request))
+        check(jpeg==null || saved.optString("image").isNotBlank())
+        check(card.isEmpty() || saved.optString("card_json")==card)
     }
+
+    internal suspend fun recall(cfg:CircleCloudConfig,me:CircleIdentity,id:String) = io {
+        change(cfg,me.authToken,"circle_messages/records/"+enc(id),JSONObject().put("recalled",true))
+    }
+
+    internal suspend fun privateImage(cfg:CircleCloudConfig,me:CircleIdentity,message:DirectMessage) = io {
+        require(!message.recalled && (me.userId==message.sender || me.userId==message.recipient))
+        val base=cfg.collectionsBaseUrl.removeSuffix("/collections")+"/files/"
+        val ticket=Request.Builder().url(base+"token").post("{}".toRequestBody(jsonMediaType))
+        val temporary=JSONObject(execute(cfg,me.authToken,ticket)).getString("token")
+        val path="circle_messages/"+enc(message.id)+"/"+enc(message.image)
+        val request=Request.Builder().url(base+path+"?token="+enc(temporary)).header("Cache-Control","no-store").build()
+        client.newCall(request).execute().use { response ->
+            val data=requireNotNull(response.body)
+            check(response.isSuccessful && data.contentType()?.type=="image")
+            val source=data.source()
+            check(!source.request(5242881))
+            source.readByteArray()
+        }
+    }
+
+    internal fun live(cfg:CircleCloudConfig,me:CircleIdentity) = circleEvents(client,cfg,me)
 
     suspend fun seenDirect(cfg: CircleCloudConfig, me: CircleIdentity, id: String) = io {
         change(cfg,me.authToken,"circle_messages/records/${enc(id)}",JSONObject().put("seen",true))
@@ -702,6 +799,7 @@ class CircleApiClient(
         return CircleProfile(
             userId = id,
             onlineUntil = obj.optLong("online_until"),
+            weekly = obj.optString("weekly_stats"),
             muted = obj.optBoolean("muted"), removed = obj.optBoolean("removed"),
             accountName = obj.optString("nickname"),
             nickname = obj.optString("display_name").ifBlank { obj.optString("nickname", "星光书友") },
@@ -740,6 +838,7 @@ class CircleApiClient(
             pollOptions = strings("poll_options").takeIf { it.size in 2..4 }.orEmpty(),
             postType = CirclePostType.fromValue(obj.optString("post_type")),
             workKey = obj.optString("work_key"),
+            editedAt=obj.optString("edited_at"),
             bookTitle = obj.optString("book_title"),
             bookAuthor = obj.optString("book_author"),
             bookCover = obj.optString("book_cover"),
@@ -774,4 +873,5 @@ class CircleApiClient(
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 }
 
-internal data class DirectMessage(val id:String,val sender:String,val recipient:String,val body:String,val seen:Boolean,val created:String)
+internal data class DirectMessage(val id:String,val sender:String,val recipient:String,val body:String,val seen:Boolean,val created:String,
+    val image:String="",val card:String="",val recalled:Boolean=false)

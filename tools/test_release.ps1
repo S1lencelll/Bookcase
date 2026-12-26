@@ -10,7 +10,7 @@ $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
 $id = 'StarReader-test-' + [guid]::NewGuid().ToString('N')
 $dir = Join-Path $temp $id
 $scriptPath = Join-Path $dir 'tools\release.ps1'
-$gradle = Join-Path $dir 'app\build.gradle.kts'
+$versionFile = Join-Path $dir 'mobile-version.xcconfig'
 $stub = Join-Path $dir 'gradle.ps1'
 $apk = Join-Path $dir "releases\$name"
 $json = Join-Path $dir 'releases\version.json'
@@ -31,25 +31,40 @@ try {
     Set-Content (Join-Path $dir 'local.properties') -Value $sdk -Encoding UTF8
     Copy-Item -LiteralPath (Join-Path $root "$output\$($entry.outputFile)") -Destination $built
     # Stop the script immediately before upload. No networking, git, cleanup of real drafts or credentials.
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ReleaseData.ps1') -Destination (Join-Path $dir 'tools')
     $src = Get-Content (Join-Path $PSScriptRoot 'release.ps1') -Encoding UTF8 -Raw
     $cut = $src.IndexOf('# ---------- 上传 ----------')
     Assert-Test ($cut -gt 0) 'Cannot isolate upload stage'
     Set-Content $scriptPath -Encoding UTF8 -Value ($src.Substring(0, $cut) + 'Write-Output "ready-$Upload"')
     Set-Content $stub -Value 'param($p, $task) $global:LASTEXITCODE = 0'
-    Set-Content $gradle -Value @("versionCode = $($code-1)", 'versionName = "0.0.1"')
+    Set-Content $versionFile -Value @("CURRENT_PROJECT_VERSION = $($code-1)", 'MARKETING_VERSION = 0.0.1')
     $params = @{Version=$version; GradlePath=$stub; GitHubToken='mock'; Notes='fixture'}
+    $original = (Get-FileHash $versionFile).Hash
+    & $scriptPath -Version $version -BuildType debug -Upload local -GradlePath $stub -CheckOnly
+    Assert-Test ((Get-FileHash $versionFile).Hash -eq $original -and !(Test-Path $json)) 'Preflight mutated project'
+    Set-Content $stub -Value 'param($p, $task) $global:LASTEXITCODE = 27'
+    Assert-Blocked { & $scriptPath @params -Upload local -RunTests } '单元测试未通过'
+    Assert-Test ((Get-FileHash $versionFile).Hash -eq $original) 'Test failure did not restore exact project file'
+    Assert-Blocked { & $scriptPath @params -Upload local } 'Gradle 构建失败'
+    Assert-Test ((Get-FileHash $versionFile).Hash -eq $original) 'Build failure did not restore exact project file'
+    Set-Content $stub -Value 'param($p, $task) $global:LASTEXITCODE = 0'
     $result = & $scriptPath @params -Upload github
     Assert-Test ($result -eq 'ready-github') 'First publish failed before upload'
     $meta = Get-Content $json -Encoding UTF8 -Raw | ConvertFrom-Json
     Assert-Test ($meta.versionCode -eq $code -and $meta.versionName -eq $version -and
         $meta.sha256 -eq (Get-FileHash $built).Hash -and $meta.sha256 -eq (Get-FileHash $apk).Hash) 'Invalid archive'
-    $gradleHash = (Get-FileHash $gradle).Hash
+    $snapshot = Get-Content -Raw -Encoding UTF8 (Join-Path $dir "releases\history\v$version.json") | ConvertFrom-Json
+    Assert-Test ($snapshot.versionName -eq $version -and !$snapshot.apkUrl -and $snapshot.releaseNotes -eq 'fixture') 'Archive history missing or exposed an unpublished URL'
+    $versionFileHash = (Get-FileHash $versionFile).Hash
+    $archiveHash = (Get-FileHash $json).Hash
+    & $scriptPath -Version $version -SkipBuild -Upload local -CheckOnly -Notes 'dry run'
+    Assert-Test ((Get-FileHash $json).Hash -eq $archiveHash) 'Preflight overwrote archive'
     $result = & $scriptPath @params -Upload github -SkipBuild
     Assert-Test ($result -eq 'ready-github') 'Retry failed'
     [IO.File]::AppendAllText($apk, 'broken')
     Assert-Blocked { & $scriptPath @params -Upload github -SkipBuild } '不匹配'
     $result = & $scriptPath @params -Upload local -ArchiveOnly
-    Assert-Test ($result -eq 'ready-local' -and (Get-FileHash $gradle).Hash -eq $gradleHash) 'Recovery changed version'
+    Assert-Test ($result -eq 'ready-local' -and (Get-FileHash $versionFile).Hash -eq $versionFileHash) 'Recovery changed version'
     $meta.versionCode = $code + 1
     Set-Content $json -Encoding UTF8 -Value ($meta | ConvertTo-Json)
     Assert-Blocked { & $scriptPath @params -Upload github -SkipBuild } 'APK 实际版本'

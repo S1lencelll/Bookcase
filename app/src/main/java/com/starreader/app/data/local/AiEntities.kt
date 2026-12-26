@@ -47,8 +47,12 @@ data class AiMessageEntity(
     @androidx.room.ColumnInfo(defaultValue = "0") val promptTokens: Int = 0,
     @androidx.room.ColumnInfo(defaultValue = "0") val completionTokens: Int = 0,
     @androidx.room.ColumnInfo(defaultValue = "0") val cachedTokens: Int = 0,
+    val readingJson: String? = null,
+    @androidx.room.ColumnInfo(defaultValue = "0") val starred: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
 )
+
+data class AiMessageHit(val id: Long, val sessionId: Long, val title: String, val content: String, val starred: Boolean)
 
 @Dao
 interface AiSessionDao {
@@ -80,6 +84,19 @@ interface AiSessionDao {
 
 @Dao
 interface AiMessageDao {
+    @Query("""SELECT m.id, m.sessionId, s.title, m.content, m.starred FROM ai_messages m
+        JOIN ai_sessions s ON s.id = m.sessionId
+        WHERE s.bookId IS NULL AND (:starsOnly = 0 OR m.starred = 1)
+        AND (instr(lower(m.content), lower(:query)) > 0 OR instr(lower(s.title), lower(:query)) > 0)
+        ORDER BY m.createdAt DESC, m.id DESC""")
+    fun search(query: String, starsOnly: Boolean): Flow<List<AiMessageHit>>
+
+    @Query("UPDATE ai_messages SET starred = NOT starred WHERE id = :id")
+    suspend fun toggleStar(id: Long)
+
+    @Query("SELECT readingJson FROM ai_messages WHERE sessionId = :sessionId ORDER BY createdAt DESC, id DESC LIMIT 1")
+    suspend fun lastReading(sessionId: Long): String?
+
 
     @Query("SELECT * FROM ai_messages WHERE sessionId = :sessionId ORDER BY createdAt ASC, id ASC")
     fun observeBySession(sessionId: Long): Flow<List<AiMessageEntity>>

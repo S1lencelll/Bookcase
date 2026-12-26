@@ -1,11 +1,21 @@
 package com.starreader.app.ui.profile
 
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.res.imageResource
+import com.starreader.app.ui.main.TourCard
+
 import com.starreader.app.ui.components.StarLightPage
-import com.starreader.app.ui.components.StarSectionCard
-import com.starreader.app.ui.components.StarSettingRow
-import com.starreader.app.ui.components.StarIndentedDivider
 import com.starreader.app.ui.components.StarSegmentedPill
 import com.starreader.app.ui.theme.StarTokens
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.IconButton
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.Role
 
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -14,7 +24,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,13 +35,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.automirrored.filled.Rule
 import androidx.compose.material.icons.filled.Cached
 import androidx.compose.material.icons.filled.Download
@@ -45,11 +55,9 @@ import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -89,24 +97,18 @@ import com.starreader.app.ui.reader.RuleViewModel
 import com.starreader.app.ui.ai.AiSettingsSheet
 import com.starreader.app.ui.ai.AiSettingsViewModel
 import com.starreader.app.ui.theme.AccentRed
-import com.starreader.app.ui.theme.SparkleIcon
-import com.starreader.app.ui.theme.StarGold
-import com.starreader.app.ui.theme.StarGradient
-import com.starreader.app.ui.theme.StarPill
-import com.starreader.app.ui.theme.StarViolet
-import com.starreader.app.ui.theme.Starfield
-import com.starreader.app.tts.TtsVoices
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Composable
-fun ProfileRoute(onOpenAiChat: () -> Unit = {}, onCircle: () -> Unit = {}) {
-    StarLightPage { ProfileContent(onOpenAiChat, onCircle) }
+fun ProfileRoute(onOpenAiChat: () -> Unit = {}, onCircle: () -> Unit = {}, onStarBeat: () -> Unit = {}) {
+    StarLightPage { ProfileContent(onOpenAiChat, onCircle, onStarBeat) }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ProfileContent(onOpenAiChat: () -> Unit, onCircle: () -> Unit) {
+private fun ProfileContent(onOpenAiChat: () -> Unit, onCircle: () -> Unit, onStarBeat: () -> Unit) {
     val app = LocalContext.current.applicationContext as StarReaderApp
     val context = LocalContext.current
 
@@ -146,6 +148,8 @@ private fun ProfileContent(onOpenAiChat: () -> Unit, onCircle: () -> Unit) {
 
     val readingSettings by app.container.preferences.settings.collectAsState(initial = com.starreader.app.data.prefs.ReaderSettings())
     var showReadingPreferences by remember { mutableStateOf(false) }
+    var starBackup by remember {mutableStateOf(false)}
+    if(starBackup) com.starreader.app.ui.starlight.Backups {starBackup=false}
     var showRules by remember { mutableStateOf(false) }
     var showTts by remember { mutableStateOf(false) }
     var showAiSettings by remember { mutableStateOf(false) }
@@ -153,7 +157,7 @@ private fun ProfileContent(onOpenAiChat: () -> Unit, onCircle: () -> Unit) {
     var showWebDav by remember { mutableStateOf(false) }
     var showUpdateSource by remember { mutableStateOf(false) }
     var cloudOpen by remember { mutableStateOf(false) }
-    var showDownloadCenter by remember { mutableStateOf(false) }
+    val downloads = com.starreader.app.ui.downloads.LocalDownloadCenter.current
     var updateSourceUrl by remember { mutableStateOf("") }
     var updateMirror by remember { mutableStateOf("") }
 
@@ -184,132 +188,93 @@ private fun ProfileContent(onOpenAiChat: () -> Unit, onCircle: () -> Unit) {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(StarTokens.PageBg)) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-        ) {
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SparkleIcon(modifier = Modifier.size(16.dp), color = StarGold)
-                Spacer(Modifier.width(6.dp))
-                Text("我的", fontSize = 25.sp, fontWeight = FontWeight.Bold)
+    val sections = listOf(
+        "星光 AI 伴读" to listOf(
+            ProfileOption(Icons.Filled.Forum, "AI 伴读对话", "发送图片与文档，聊剧情、推荐好书", StarTokens.TintPurple, onOpenAiChat),
+            ProfileOption(Icons.Filled.AutoAwesome, "AI 模型与工具", "配置模型接口，在对话中使用工具与人设", StarTokens.TintIndigo) { showAiSettings = true }
+        ),
+        "阅读与听书" to listOf(
+            ProfileOption(Icons.Filled.Palette, "阅读偏好 · 简繁转换",
+                "当前字形 · ${readingSettings.chineseConvertMode.label}，台湾惯用词与搜书补搜", StarTokens.TintPink) { showReadingPreferences = true },
+            ProfileOption(Icons.Filled.Headphones, "听书引擎设置", "当前使用 ${ttsSettings.engine.label} · 语音与语速",
+                StarTokens.TintBlue) { showTts = true },
+            ProfileOption(Icons.AutoMirrored.Filled.Rule, "自定义分章正则", "规则管理、预览与启用", StarTokens.TintIndigo) { showRules = true },
+            ProfileOption(Icons.Filled.AutoFixHigh, "正文净化规则", "清除广告水印、统一译名（保留原文件）", StarTokens.TintPink) { showReplaceRules = true }
+        ),
+        "数据与缓存" to listOf(
+            ProfileOption(Icons.Filled.Cloud, "星光云同步", "使用书圈账号备份书架、进度、书源与阅历", StarTokens.TintMint) { cloudOpen = true },
+            ProfileOption(Icons.Filled.Download, "下载管理", "小说与漫画 · 下载队列、失败重试和空间清理", StarTokens.TintAmber) { downloads.open() },
+            ProfileOption(Icons.Filled.Cached, "听书与图片缓存", "${formatBytes(cacheBytes)} · 点击清理", StarTokens.TintAmber, viewModel::clearCache),
+            ProfileOption(Icons.Rounded.Inventory2, "星光数据备份与恢复", "音乐、看板娘、小屋、主题和本地素材", StarTokens.TintPurple) { starBackup = true },
+            ProfileOption(Icons.Rounded.CloudUpload, "导出 JSON 备份", "备份阅读进度、书签、阅历与自定义规则", StarTokens.TintMint) {
+                exportBackupLauncher.launch("starreader_backup.json")
+            },
+            ProfileOption(Icons.Rounded.CloudDownload, "从 JSON 恢复数据", "合并恢复进度、书签、阅历与分章规则", StarTokens.TintMint) {
+                importBackupLauncher.launch(arrayOf("application/json", "*/*"))
             }
-            Spacer(Modifier.height(14.dp))
-
-            AppHeaderCard(readingSummary, onCircle)
-
-            Spacer(Modifier.height(16.dp))
-            GroupTitle("外观主题")
-            com.starreader.app.ui.theme.AppearancePicker()
-            Spacer(Modifier.height(16.dp))
-            GroupTitle("星光 AI 伴读")
-            StarSectionCard {
-                StarSettingRow(Icons.Filled.Forum, "AI 伴读对话", onOpenAiChat,
-                    subtitle = "发送图片与文档，聊剧情、推荐好书")
-                StarIndentedDivider()
-                StarSettingRow(Icons.Filled.AutoAwesome, "AI 模型与工具", { showAiSettings = true },
-                    subtitle = "配置模型接口，在对话中使用工具与人设")
-            }
-
-            Spacer(Modifier.height(16.dp))
-            GroupTitle("阅读与听书")
-            StarSectionCard {
-                StarSettingRow(Icons.Filled.Palette, "阅读偏好 · 简繁转换", { showReadingPreferences = true },
-                    subtitle = "默认字形、台湾惯用词与搜书补搜", tint = StarTokens.TintPink)
-                StarIndentedDivider()
-                StarSettingRow(Icons.Filled.Headphones, "听书引擎设置", { showTts = true },
-                    subtitle = "Edge-TTS · Sherpa-ONNX 离线 AI · 本地与云端", tint = StarTokens.TintBlue)
-                StarIndentedDivider()
-                StarSettingRow(Icons.AutoMirrored.Filled.Rule, "自定义分章正则", { showRules = true },
-                    subtitle = "规则管理、预览与启用", tint = StarTokens.TintPink)
-                StarIndentedDivider()
-                StarSettingRow(Icons.Filled.AutoFixHigh, "正文净化规则", { showReplaceRules = true },
-                    subtitle = "清除广告水印、统一译名（保留原文件）", tint = StarTokens.TintPink)
-            }
-
-            Spacer(Modifier.height(16.dp))
-            GroupTitle("数据与缓存")
-            StarSectionCard {
-                StarSettingRow(Icons.Filled.Cloud, "星光云同步", { cloudOpen=true },
-                    subtitle="使用书圈账号备份书架、进度、书源与阅历",tint=StarTokens.TintMint)
-                StarIndentedDivider()
-                StarSettingRow(Icons.Filled.Download, "下载管理", { showDownloadCenter = true },
-                    subtitle = "后台缓存进度、暂停继续与失败重试", tint = StarTokens.TintAmber)
-                StarIndentedDivider()
-                StarSettingRow(Icons.Filled.Cached, "听书与图片缓存", viewModel::clearCache,
-                    subtitle = "${formatBytes(cacheBytes)} · 点击清理", tint = StarTokens.TintAmber)
-                StarIndentedDivider()
-                StarSettingRow(Icons.Rounded.CloudUpload, "导出 JSON 备份",
-                    { exportBackupLauncher.launch("starreader_backup.json") },
-                    subtitle = "备份阅读进度、书签、阅历与自定义规则", tint = StarTokens.TintMint)
-                StarIndentedDivider()
-                StarSettingRow(Icons.Rounded.CloudDownload, "从 JSON 恢复数据",
-                    { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
-                    subtitle = "合并恢复进度、书签、阅历与分章规则", tint = StarTokens.TintMint)
-            }
-
-            Spacer(Modifier.height(16.dp))
-            GroupTitle("应用与关于")
-            StarSectionCard {
-                StarSettingRow(
-                    icon = Icons.Filled.SystemUpdate,
-                    title = "检查更新",
-                    tint = StarTokens.TintIndigo,
-                    subtitle = when (updateState) {
-                        is com.starreader.app.data.repo.UpdateUiState.Checking -> "正在检查新版本…"
-                        is com.starreader.app.data.repo.UpdateUiState.Available -> "当前 v${BuildConfig.VERSION_NAME} · 发现新版本"
-                        is com.starreader.app.data.repo.UpdateUiState.UpToDate -> "当前 v${BuildConfig.VERSION_NAME} · 已是最新版本"
-                        else -> "当前 v${BuildConfig.VERSION_NAME} · 点击检查更新"
-                    },
-                    onClick = {
-                        scope.launch {
-                            updateManager.check(manual = true).onSuccess { info ->
-                                if (info == null) Toast.makeText(context, "当前已是最新版本", Toast.LENGTH_SHORT).show()
-                            }.onFailure { err ->
-                                Toast.makeText(context, err.message ?: "检查更新失败", Toast.LENGTH_SHORT).show()
-                            }
-                        }
+        ),
+        "应用与关于" to listOf(
+            ProfileOption(Icons.Filled.SystemUpdate, "检查更新",
+                when (updateState) {
+                    is com.starreader.app.data.repo.UpdateUiState.Checking -> "正在检查新版本…"
+                    is com.starreader.app.data.repo.UpdateUiState.Available -> "当前 v${BuildConfig.VERSION_NAME} · 发现新版本"
+                    is com.starreader.app.data.repo.UpdateUiState.UpToDate -> "当前 v${BuildConfig.VERSION_NAME} · 已是最新版本"
+                    else -> "当前 v${BuildConfig.VERSION_NAME} · 点击检查更新"
+                }, StarTokens.TintIndigo) {
+                scope.launch {
+                    updateManager.check(manual = true).onSuccess { info ->
+                        if (info == null) Toast.makeText(context, "当前已是最新版本", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "检查更新失败", Toast.LENGTH_SHORT).show()
                     }
-                )
-                StarIndentedDivider()
-                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("当前引擎", fontSize = 15.sp, modifier = Modifier.weight(1f))
-                    Text("Edge-TTS · Sherpa-ONNX · 本地", fontSize = 12.sp, color = StarTokens.TextSecondary)
                 }
             }
-            Spacer(Modifier.height(24.dp))
+        )
+    )
+    ProfileDashboard(sections, backHandler = { enabled, back -> BackHandler(enabled, back) },
+        userCard = { AppHeaderCard(readingSummary, onCircle) },
+        studio = { com.starreader.app.ui.starlight.StudioLinks() },
+        musicGame = { com.starreader.app.ui.starbeat.StarBeatCard(onStarBeat) },
+        appearancePicker = { com.starreader.app.ui.theme.AppearancePicker() },
+        intro = {
+            TourCard(ImageBitmap.imageResource(com.starreader.app.R.drawable.star_tour)) {
+                context.startActivity(android.content.Intent(context, TourActivity::class.java))
+            }
         }
-    }
+    )
 
     if (showReadingPreferences) {
-        AlertDialog(onDismissRequest = { showReadingPreferences = false },
-            title = { Text("阅读偏好") },
-            text = { Column {
-                Text("文字简繁")
+        ModalBottomSheet(
+            onDismissRequest = { showReadingPreferences = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Translate, null, tint = StarTokens.PrimaryDeep)
+                    Spacer(Modifier.width(10.dp))
+                    Text("阅读偏好", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    IconButton({ showReadingPreferences = false }) { Icon(Icons.Rounded.Close, "关闭阅读偏好") }
+                }
+                Spacer(Modifier.height(8.dp))
+                GroupTitle("文字简繁")
                 val modes = com.starreader.app.data.prefs.ChineseConvertMode.entries
                 StarSegmentedPill(
                     options = modes.map { it.label },
                     selectedIndex = modes.indexOf(readingSettings.chineseConvertMode),
-                    onSelect = { index ->
-                        scope.launch { app.container.preferences.setChineseConvertMode(modes[index]) }
-                    }
+                    onSelect = { index -> scope.launch { app.container.preferences.setChineseConvertMode(modes[index]) } }
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("优化台湾惯用词", modifier = Modifier.weight(1f))
-                    Switch(checked = readingSettings.convertTaiwanPhrases,
-                        onCheckedChange = { scope.launch { app.container.preferences.setConvertTaiwanPhrases(it) } })
+                Spacer(Modifier.height(12.dp))
+                PreferenceSwitch("优化台湾惯用词", "转换字形时一并调整常用词汇", readingSettings.convertTaiwanPhrases) {
+                    scope.launch { app.container.preferences.setConvertTaiwanPhrases(it) }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("搜书自动简繁补搜", modifier = Modifier.weight(1f))
-                    Switch(checked = readingSettings.autoSearchZhConvert,
-                        onCheckedChange = { scope.launch { app.container.preferences.setAutoSearchZhConvert(it) } })
+                androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                PreferenceSwitch("搜书自动简繁补搜", "搜索时也尝试另一种字形的关键词", readingSettings.autoSearchZhConvert) {
+                    scope.launch { app.container.preferences.setAutoSearchZhConvert(it) }
                 }
-            } },
-            confirmButton = { TextButton(onClick = { showReadingPreferences = false }) { Text("完成") } })
+                Spacer(Modifier.height(20.dp))
+            }
+        }
     }
 
     if (showRules) {
@@ -331,18 +296,13 @@ private fun ProfileContent(onOpenAiChat: () -> Unit, onCircle: () -> Unit) {
     }
 
     if(cloudOpen) CloudDialog(app.container) { cloudOpen=false }
-    if (showDownloadCenter) {
-        com.starreader.app.ui.downloads.DownloadCenterSheet(
-            onDismiss = { showDownloadCenter = false }
-        )
-    }
 
     if (showUpdateSource) {
         AlertDialog(
             onDismissRequest = { showUpdateSource = false },
             title = { Text("更新源配置") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(
                         "填 version.json 的地址；或 GitHub 的 api.github.com/repos/OWNER/REPO/releases/latest",
                         fontSize = 11.sp,
@@ -411,6 +371,19 @@ private fun ProfileContent(onOpenAiChat: () -> Unit, onCircle: () -> Unit) {
 }
 
 @Composable
+private fun PreferenceSwitch(title: String, detail: String, value: Boolean, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(value, role = Role.Switch, onValueChange = change)
+        .padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(checked = value, onCheckedChange = null)
+    }
+}
+
+@Composable
 private fun AppHeaderCard(summary: ProfileReadingSummary, onCircle: () -> Unit) {
     val vm: com.starreader.app.ui.circle.CircleViewModel = viewModel()
     val me by vm.identity.collectAsStateWithLifecycle()
@@ -435,83 +408,16 @@ private fun AppHeaderCard(summary: ProfileReadingSummary, onCircle: () -> Unit) 
         },
         onLogout = { editing = false; vm.logout() }
     )
-    val shape = RoundedCornerShape(24.dp)
-    Box(Modifier.fillMaxWidth().clip(shape).background(StarTokens.HeroGradient)) {
-        Starfield(Modifier.matchParentSize(), starCount = 30, seed = 66, density = 0.85f)
-        Column(Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.weight(1f).clickable { if (me.isJoined) editing = true else onCircle() },
-                    verticalAlignment = Alignment.CenterVertically) {
-                    if (me.isJoined) {
-                        com.starreader.app.ui.circle.CircleAvatar(profile?.avatarKey ?: me.avatarKey, 56.dp,
-                            photo = profile?.avatarUrl?.takeIf { it.isNotBlank() })
-                    } else {
-                        Box(Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)).background(StarTokens.AccentGradient),
-                            contentAlignment = Alignment.Center) {
-                            Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = Color.White)
-                        }
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(if (me.isJoined) profile?.nickname ?: me.nickname else "星阅 ✨",
-                            fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White,
-                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                        Text(if (me.isJoined) (profile?.bio ?: me.bio).ifBlank { "轻触编辑书圈名片" } else "和书友分享好书",
-                            fontSize = 12.sp, color = Color.White.copy(alpha = .85f), maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                        if (profile != null && me.isJoined) Text(
-                            (if (profile.isOwner) "圈主  ·  " else "") + "收到 ${profile.starsReceived} 颗星光",
-                            fontSize = 11.sp, color = Color.White.copy(alpha = .85f))
-                    }
-                }
-                Spacer(Modifier.width(6.dp))
-                Text(if (me.isJoined) "去书圈 ›" else "加入书圈 ›",
-                    Modifier.clip(RoundedCornerShape(24.dp)).background(Color.White.copy(alpha = .17f))
-                        .clickable(onClick = onCircle).padding(horizontal = 12.dp, vertical = 10.dp),
-                    color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            }
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val hours = String.format(java.util.Locale.CHINA, "%.1f", summary.readSeconds / 3600.0)
-                ProfileMetric("书架", "${summary.bookCount} 本", Modifier.weight(1f))
-                ProfileMetric("阅读", "${hours}h", Modifier.weight(1f))
-                ProfileMetric("连续", "${summary.streakDays} 天", Modifier.weight(1f))
-            }
-            if(me.isJoined) com.starreader.app.ui.circle.WishListButton(vm)
-        }
-    }
-}
-
-@Composable
-private fun ProfileMetric(label: String, value: String, modifier: Modifier) {
-    Column(
-        modifier.clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = .12f)).padding(8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+    ReaderProfile(
+        name=profile?.nickname ?: me.nickname,bio=profile?.bio ?: me.bio,
+        summary=profile?.let{ (if(it.isOwner)"圈主  ·  " else "")+"收到 ${it.starsReceived} 颗星光" },
+        joined=me.isJoined,books=summary.bookCount.toInt(),
+        hours=String.format(java.util.Locale.CHINA,"%.1f",summary.readSeconds/3600.0),
+        streak=summary.streakDays.toInt(),edit={ if(me.isJoined)editing=true else onCircle() },open=onCircle,
+        avatar={com.starreader.app.ui.circle.CircleAvatar(profile?.avatarKey ?: me.avatarKey,56.dp,
+            photo=profile?.avatarUrl?.takeIf{it.isNotBlank()})}
     ) {
-        Text(value, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-        Text(label, color = Color.White.copy(alpha = .75f), fontSize = 11.sp)
-    }
-}
-
-@Composable
-private fun GroupTitle(text: String) {
-    Row(
-        modifier = Modifier.padding(bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(width = 3.dp, height = 12.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(StarGradient)
-        )
-        Spacer(Modifier.width(7.dp))
-        Text(
-            text,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        if(me.isJoined)com.starreader.app.ui.circle.WishListButton(vm,onProfile=true,onExplore=onCircle)
     }
 }
 
@@ -535,14 +441,15 @@ private fun TtsDefaultsSheet(
     ) {
         Column(
             modifier = Modifier
+                .navigationBarsPadding().imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 4.dp)
         ) {
             Text("听书默认设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(4.dp))
             Text(
-                "统一配置 Edge 在线、本地系统与 Sherpa 离线 AI 三引擎声情听书",
-                fontSize = 11.5.sp,
+                "当前使用 ${settings.engine.label}，可切换引擎和调整声线。",
+                fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
@@ -580,7 +487,7 @@ private fun WebDavDialog(
         onDismissRequest = onDismiss,
         title = { Text("WebDAV 云同步") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
                     "坚果云地址形如 https://dav.jianguoyun.com/dav/ ，密码请用「应用密码」。",
                     fontSize = 11.sp,

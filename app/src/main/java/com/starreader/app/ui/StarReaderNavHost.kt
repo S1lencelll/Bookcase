@@ -78,10 +78,11 @@ fun StarReaderNavHost(incoming: com.starreader.app.util.IncomingBookBus) {
         }
 
         composable(
-            "ai_chat?bookId={bookId}&chapter={chapter}",
+            "ai_chat?bookId={bookId}&chapter={chapter}&offset={offset}",
             arguments = listOf(
                 navArgument("bookId") { type = NavType.LongType; defaultValue = 0L },
-                navArgument("chapter") { type = NavType.IntType; defaultValue = -1 }
+                navArgument("chapter") { type = NavType.IntType; defaultValue = -1 },
+                navArgument("offset") { type = NavType.IntType; defaultValue = 0 }
             )
         ) { entry ->
             val app = LocalContext.current.applicationContext as StarReaderApp
@@ -101,7 +102,7 @@ fun StarReaderNavHost(incoming: com.starreader.app.util.IncomingBookBus) {
             val chapter = entry.arguments?.getInt("chapter") ?: -1
             androidx.compose.runtime.LaunchedEffect(bookId, chapter) {
                 val summary = navController.previousBackStackEntry?.savedStateHandle?.remove<String>("ai_chat_summary")
-                viewModel.mountInitialBook(bookId, chapter, summary)
+                viewModel.mountInitialBook(bookId, chapter, summary, entry.arguments?.getInt("offset") ?: 0)
             }
             AiChatScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
         }
@@ -146,9 +147,9 @@ fun StarReaderNavHost(incoming: com.starreader.app.util.IncomingBookBus) {
                 bookId = bookId,
                 initialChapter = initialChapter,
                 initialOffset = initialOffset,
-                onOpenAiChat = { chapter, summary ->
+                onOpenAiChat = { chapter, offset, summary ->
                     navController.currentBackStackEntry?.savedStateHandle?.set("ai_chat_summary", summary?.take(6_000))
-                    navController.navigate("ai_chat?bookId=$bookId&chapter=$chapter")
+                    navController.navigate("ai_chat?bookId=$bookId&chapter=$chapter&offset=$offset")
                 },
                 onBack = { navController.popBackStack() }
             )

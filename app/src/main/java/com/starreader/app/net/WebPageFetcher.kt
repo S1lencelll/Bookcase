@@ -57,6 +57,8 @@ class WebPageFetcher(private val context: Context? = null) {
 
     private val webViewFetcher: WebViewFetcher? = context?.let { WebViewFetcher(it) }
 
+    internal suspend fun renderNovalpie(url: String) = requireNotNull(webViewFetcher).novalpie(url)
+
     /** 带元信息的原始响应（供书源引擎识别跳转登录页或 401 未登录状态） */
     data class RawFetchResponse(
         val body: String,

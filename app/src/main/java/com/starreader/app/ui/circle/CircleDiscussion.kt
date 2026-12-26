@@ -4,6 +4,8 @@ import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,32 +32,26 @@ internal fun WorkActions(vm: CircleViewModel, post: CirclePost, discussion: Bool
         FilterChip(selected=saved,onClick={
             local.save(key,if(saved) null else JSONObject().put("title",work.title)
                 .put("author",work.author).put("comic",work.comic).toString())
-        },label={Text(if(saved) "✓ 已想读" else "＋ 想读")})
+        },label={Text(if(saved) "已想读" else "想读")},leadingIcon={
+            Icon(if(saved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,null,Modifier.size(18.dp))
+        },shape=CircleUiTokens.pill)
     }
 }
 
 @Composable
-internal fun WishListButton(vm: CircleViewModel) {
+internal fun WishListButton(vm: CircleViewModel, onProfile: Boolean = false, onExplore: (() -> Unit)? = null) {
     val local=personal(vm)
-    val wishes=local.wishes()
-    var open by remember {mutableStateOf(false)}
-    TextButton(onClick={open=true},modifier=Modifier.fillMaxWidth()) {Text("想读清单  ·  "+wishes.size+" 本   ›")}
-    if(open) AlertDialog(onDismissRequest={open=false},title={Text("想读清单")},text={
-        LazyColumn(Modifier.heightIn(max=440.dp)) {
-            if(wishes.isEmpty()) item {Text("在圈友的推荐卡片上点「想读」，就能收藏到这里。")}
-            items(wishes.keys.toList(),key={it}) { id ->
-                val book=wishes.getValue(id)
-                Text(book.title,fontWeight=FontWeight.SemiBold)
-                if(book.author.isNotBlank()) Text(book.author,style=MaterialTheme.typography.bodySmall)
-                Row {
-                    if (!id.startsWith("wish:anime:")) DiscussionButton(book)
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick={local.save(id,null)}) {Text("移除")}
-                }
-                HorizontalDivider()
-            }
-        }
-    },confirmButton={TextButton(onClick={open=false}) {Text("关闭")}})
+    val wishes=remember(local,local.revision) { local.wishes() }
+    var open by remember(local) {mutableStateOf(false)}
+    if (onProfile) ProfileWishes(wishes.size) { open=true }
+    else FilledTonalButton(onClick={open=true}) {
+        Icon(Icons.Rounded.Bookmarks,null,Modifier.size(17.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("想读清单 · ${wishes.size}")
+    }
+    if(open) WishShelf(wishes, onExplore, remove={local.save(it,null)}, close={open=false}) { work ->
+        DiscussionButton(CircleWork(work.title, work.author, work.comic))
+    }
 }
 
 @Composable
@@ -107,11 +103,11 @@ private fun DiscussionSheet(work: CircleWork, close: ()->Unit) {
                     contentPadding=PaddingValues(bottom=28.dp)) {
                     item {
                         when {
-                            !me.isJoined -> Text("在「发现 → 书圈」登录后可查看讨论。现在可以先写草稿。")
+                            !me.isJoined -> CircleQuiet(Icons.Rounded.Forum, "登录后查看讨论", "现在可以先写一份草稿。")
                             work.key.isEmpty() -> Text("缺少作者，暂不合并同名作品。发帖时可以补上作者。")
                             state.refreshing || !ready -> LinearProgressIndicator(Modifier.fillMaxWidth())
                             state.error!=null -> TextButton(onClick={retry++}) {Text("加载失败，重试")}
-                            rows.isEmpty() -> Text("这里还没有讨论，来分享第一条读后感吧。")
+                            rows.isEmpty() -> CircleQuiet(Icons.Rounded.Forum, "还没有讨论", "点击「写讨论」，分享第一条读后感。")
                         }
                     }
                     if(ready && me.isJoined) items(rows,key={it.id}) { post ->

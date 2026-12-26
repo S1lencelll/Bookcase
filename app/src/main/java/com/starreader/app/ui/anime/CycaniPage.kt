@@ -55,13 +55,14 @@ internal fun CycaniPage(
     fun message(text: String) = Toast.makeText(context,text,Toast.LENGTH_SHORT).show()
     fun allowed(url:String)=if(rule==null) Cycani.allowedPage(url)
         else runCatching {RuleHttp.url(url).host in rule.hosts}.getOrDefault(false)
-    val web = remember {
+    val mediaRequests = remember(target) { RuleMedia() }
+    val web = remember(target) {
         WebView(context).apply {
             settings.apply {
-                // The site serves only an app download prompt in its mobile layout.
-                if(rule==null) userAgentString = userAgentString
-                    .replace(Regex("[(]Linux; Android [^)]*[)]"), "(X11; Linux x86_64)")
-                    .replace(" Mobile ", " ").replace("Version/4.0 ", "")
+                userAgentString = RuleMedia.playbackUserAgent(
+                    rule?.base?.host, userAgentString, rule?.json?.optString("userAgent").orEmpty()
+                )
+                if (rule != null && auto) mediaPlaybackRequiresUserGesture = false
                 useWideViewPort = true
                 loadWithOverviewMode = true
                 builtInZoomControls = true
@@ -73,6 +74,22 @@ internal fun CycaniPage(
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             }
             webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView, url: String, icon: android.graphics.Bitmap?) {
+                    mediaRequests.reset(url.takeIf { rule != null && allowed(it) })
+                    probeId++
+                    probePending = false
+                }
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                    if (rule != null && !request.isForMainFrame && request.method == "GET" &&
+                        request.url.lastPathSegment?.substringAfterLast('.')?.lowercase() in setOf("m3u8", "mp4", "webm")) {
+                        val headers = request.requestHeaders
+                        if (headers.keys.none { it.equals("authorization", true) }) {
+                            val from = headers.entries.firstOrNull { it.key.equals("referer", true) }?.value.orEmpty()
+                            mediaRequests.observe(request.url.toString(), from)
+                        }
+                    }
+                    return null
+                }
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     if (!request.isForMainFrame || allowed(request.url.toString())) return false
                     message("仅支持当前片源的站内页面")
@@ -111,14 +128,22 @@ internal fun CycaniPage(
 
     // The browser stays alive until the new player is ready. Pause only the selected video.
     val videoScript = """
-        const docs=[document];
-        for (const f of document.querySelectorAll('iframe')) {
-            try { if (f.clientWidth>120 && f.clientHeight>60 && f.contentDocument) docs.push(f.contentDocument); } catch (_) {}
+        const docs=[document], frames=[];
+        for(let i=0; i<docs.length && i<8; i++) {
+            for(const f of docs[i].querySelectorAll('iframe')) {
+                if (f.clientWidth<200 || f.clientHeight<105 || !f.getClientRects().length) continue;
+                if (docs[i].getElementById('iframeForVideo') && f.id !== 'iframeForVideo') continue;
+                try {
+                    if(f.contentDocument) docs.push(f.contentDocument);
+                    else if(f.src.startsWith('https://')) frames.push(f.src);
+                } catch (_) {}
+            }
         }
         const videos=docs.flatMap(d=>Array.from(d.querySelectorAll('video'))).filter(v=>
-            v.clientWidth>120 && v.clientHeight>60 && !v.ended && !v.error && v.readyState>0);
-        if (videos.length!==1) return null;
+            v.clientWidth>120 && v.clientHeight>60 && !v.ended && !v.error);
+        if (videos.length>1) return null;
         const v=videos[0];
+        const frame=frames.length===1 ? frames[0] : '';
     """
     fun returnToWeb() {
         auto = false
@@ -128,7 +153,7 @@ internal fun CycaniPage(
         retrying = false
         if (pending?.wasPlaying == true && onEpisode()) {
             web.evaluateJavascript("""(() => { $videoScript
-                if (v.dataset.starPaused === "1") {
+                if (v && v.dataset.starPaused === "1") {
                     delete v.dataset.starPaused;
                     v.play().catch(()=>{});
                 }
@@ -146,12 +171,14 @@ internal fun CycaniPage(
         probePending = true
         web.evaluateJavascript("""(() => {
             $videoScript
+            if (!v) return frame ? {frame, ms:0} : null;
+            if (!v.readyState && !v.currentSrc.startsWith('blob:')) return null;
             if ($initialPosition>0 && !v.dataset.starResumed && !v.paused) {
                 v.dataset.starResumed="1";
                 if (v.currentTime<5 && v.duration*1000>$initialPosition) v.currentTime=$initialPosition/1000;
             }
             const source=Array.from(v.querySelectorAll('source')).find(s=>s.src===v.currentSrc);
-            return {src:v.currentSrc, type:source?.type || v.getAttribute('type') || '',
+            return {src:v.currentSrc, frame:v.ownerDocument.URL, type:source?.type || v.getAttribute('type') || '',
                 dimensions:v.videoWidth>0 && v.videoHeight>0, playing:!v.paused,
                 encrypted:!!v.mediaKeys, duration:v.duration, ms:Math.floor(v.currentTime*1000)};
         })()""") { raw ->
@@ -168,10 +195,19 @@ internal fun CycaniPage(
                 json.optBoolean("dimensions"), json.optString("type"))
             if (!resolving && video.playing && video.positionMs > 0) onProgress(video.positionMs)
             if (!manual && !auto) return@evaluateJavascript
-            val candidate = video.candidate(manual, resolving, initialPosition)
+            val declared = video.candidate(manual, resolving, initialPosition)
+            val frame = json.optString("frame")
+            val embedded = video.src.isEmpty()
+            val candidate = if (declared != null) {
+                if (rule == null) declared else declared.copy(pageOrigin = RuleMedia.origin(frame))
+            } else if (current != null && rule != null && !video.protected && (manual || resolving || video.playing || embedded) &&
+                (embedded || video.src.startsWith("blob:")) && (video.durationSec <= 0 || video.durationSec >= 90)) {
+                mediaRequests.candidate(current, frame, if (video.positionMs > 1000) video.positionMs else initialPosition, video.playing)
+            } else null
             if (candidate != null) {
                 // The episode, the DOM element and its source must still match at handoff.
                 web.evaluateJavascript("""(() => { $videoScript
+                    if (!v) return $embedded && frame === ${JSONObject.quote(frame)};
                     if (v.mediaKeys || v.currentSrc !== ${JSONObject.quote(video.src)}) return false;
                     if (!v.paused) { v.dataset.starPaused="1"; v.pause(); }
                     return true;
@@ -185,7 +221,7 @@ internal fun CycaniPage(
                     }
                 }
                 probePending = true
-            } else if (manual) message("当前视频暂不支持原生播放，请在网页中观看")
+            } else if (manual) message("没有识别到可用的单集视频，请先播放本集或换源")
             else if (video.protected) returnToWeb()
         }
     }
@@ -193,7 +229,7 @@ internal fun CycaniPage(
     LaunchedEffect(active, resolving, failed) {
         if (failed) returnToWeb()
         if (active && resolving) {
-            delay(10_000)
+            delay(if (rule == null) 10_000L else 6_000L)
             resolving = false
         }
     }
@@ -231,7 +267,12 @@ internal fun CycaniPage(
                 if(rule==null) TextButton(onClick={failed=false;auto=allowAuto && context.animePrefs().getBoolean("autoNative",true);resolving=auto;web.loadUrl(target)}) { Text("本集",color=accent) }
                 TextButton(onClick={returnToWeb(); checkPlayback(true)}) { Text("切到星阅",color=accent) }
             } else TextButton(onClick=close) { Text("完成",color=accent) }
-            if (transfer == null) IconButton(onClick={failed=false;web.reload()}) { Icon(Icons.Rounded.Refresh,"重新加载",tint=accent) }
+            if (transfer == null) IconButton(onClick={
+                failed=false
+                auto=episode != null && context.animePrefs().getBoolean("autoNative",true)
+                resolving=auto
+                web.reload()
+            }) { Icon(Icons.Rounded.Refresh,"重新加载",tint=accent) }
         }
         if(rule!=null) Text(rule.name+"  ·  "+Uri.parse(target).host,Modifier.padding(horizontal=16.dp,vertical=4.dp),color=accent,fontSize=12.sp)
         if (progress < 100) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp),color=accent)
@@ -247,6 +288,7 @@ internal fun CycaniPage(
             if ((resolving || transfer != null) && !failed) Surface(Modifier.fillMaxSize(), color=Color(0xff19152b)) {
                 Box(contentAlignment=Alignment.Center) {
                     NightSky(Modifier.fillMaxSize())
+                    com.starreader.app.ui.theme.Starfield(Modifier.matchParentSize(), 58, 87)
                     Column(horizontalAlignment=Alignment.CenterHorizontally) {
                         CircularProgressIndicator(Modifier.size(32.dp),color=accent)
                         Text(when {

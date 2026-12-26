@@ -29,6 +29,5 @@ internal fun appDarkMode() = when (appearance().intValue) {
 @Composable
 internal fun AppearancePicker() {
     val prefs = LocalContext.current.getSharedPreferences("appearance",0)
-    StarSegmentedPill(options=listOf("跟随系统","星光浅色","深空暗夜"),
-        selectedIndex=appearance().intValue, onSelect={ prefs.edit().putInt("mode",it).apply() })
+    com.starreader.app.ui.profile.LookPicker(appearance().intValue){ prefs.edit().putInt("mode",it).apply() }
 }

@@ -14,10 +14,16 @@ import com.starreader.app.data.local.LegadoSourceEntity
 import com.starreader.app.data.repo.ExploreLoadResult
 import com.starreader.app.data.repo.LegadoRuleEngine
 import com.starreader.app.data.repo.LegadoService
+import com.starreader.app.data.repo.BookIntro
+import com.starreader.app.data.repo.BaoziComic
+import com.starreader.app.data.repo.TencentComic
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import com.starreader.app.data.repo.SourceBook
+import com.starreader.app.data.repo.Novalpie
+import com.starreader.app.data.repo.EsjZone
+import com.starreader.app.data.local.BookEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -48,6 +54,14 @@ data class ExploreState(
     val debugInfo: String? = null,
     val needLoginReason: String? = null
 )
+
+// ESJ 和 Novalpie 可能同名同作者，但译本、目录与离线进度彼此独立。
+internal fun SourceBook.onShelf(shelf: List<BookEntity>) = shelf.any { saved ->
+    saved.tocUrl == bookUrl || saved.bookInfoUrl == bookUrl ||
+        (saved.title.trim() == name.trim() && saved.author.trim() == author.trim() &&
+            !(sourceUrl == Novalpie.SITE && saved.originSourceUrl == EsjZone.SITE) &&
+            !(sourceUrl == EsjZone.SITE && saved.originSourceUrl == Novalpie.SITE))
+}
 
 class DiscoverViewModel @JvmOverloads constructor(application: Application, val comics: Boolean = false) : AndroidViewModel(application) {
 
@@ -598,15 +612,23 @@ class DiscoverViewModel @JvmOverloads constructor(application: Application, val 
         viewModelScope.launch { repository.shelfDao.visit(entry) }
     }
 
+    suspend fun details(book: SourceBook): SourceBook? {
+        return try {
+            val source = repository.getLegadoSource(book.sourceUrl) ?: return null
+            legado.loadBookInfo(source, book.bookUrl)
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { null }
+    }
+
     private val pendingAdds = mutableSetOf<String>()
-    fun addToShelf(book: SourceBook, onDone: (String) -> Unit) {
+    fun addToShelf(book: SourceBook, details: SourceBook? = null, onDone: (String) -> Unit) {
         if (!pendingAdds.add(book.bookUrl)) {
             onDone("正在加入书架")
             return
         }
         viewModelScope.launch {
             try {
-                if (repository.shelfDao.owned(book.bookUrl, book.name, book.author)) {
+                if (book.onShelf(shelf.first())) {
                     onDone("已在书架")
                     return@launch
                 }
@@ -616,7 +638,7 @@ class DiscoverViewModel @JvmOverloads constructor(application: Application, val 
                     return@launch
                 }
                 val (enrichedBook, chapters) = withContext(Dispatchers.IO) {
-                    val info = runCatching { legado.loadBookInfo(source, book.bookUrl) }.getOrNull()
+                    val info = details ?: if (source.bookSourceUrl == TencentComic.SITE) null else this@DiscoverViewModel.details(book)
                     val tocUrl = info?.bookUrl?.takeIf { it.isNotBlank() } ?: book.bookUrl
                     val covers = (listOfNotNull(book.coverUrl, info?.coverUrl) + info?.alternativeCoverUrls.orEmpty() + book.alternativeCoverUrls)
                         .filter { LegadoRuleEngine.isValidCoverUrl(it) }.distinct()
@@ -625,20 +647,26 @@ class DiscoverViewModel @JvmOverloads constructor(application: Application, val 
                         author = book.author.ifBlank { info?.author.orEmpty() },
                         coverUrl = covers.firstOrNull(),
                         alternativeCoverUrls = covers.drop(1),
-                        intro = book.intro ?: info?.intro
+                        intro = BookIntro.choose(book.intro, info?.intro)
                     )
-                    val list = legado.loadToc(source, tocUrl)
+                    val list = legado.loadToc(source, tocUrl, book.name)
                     mergedBook to list
                 }
                 if (chapters.isEmpty()) {
                     onDone("目录解析失败，书源规则可能不兼容")
                     return@launch
                 }
+                if (enrichedBook.bookUrl != book.bookUrl && TencentComic.isCatalog(enrichedBook.bookUrl) &&
+                    repository.shelfDao.owned(enrichedBook.bookUrl, book.name, book.author)) {
+                    onDone("已在书架")
+                    return@launch
+                }
                 val entry = book.visitEntry()
                 val position = repository.shelfDao.find(entry.entryKey)?.chapter ?: 0
                 repository.importLegadoBook(source, enrichedBook, chapters, book.bookUrl, position)
                 repository.shelfDao.forget(entry.entryKey)
-                onDone("已加入书架（${chapters.size} 章）")
+                val official = source.bookSourceUrl == BaoziComic.SITE && TencentComic.isChapter(chapters.first().url)
+                onDone(if (official) "原站已下架，已加入腾讯动漫目录（${chapters.size} 话）" else "已加入书架（${chapters.size} 章）")
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { onDone("加入失败：${e.message}") }
             finally { pendingAdds.remove(book.bookUrl) }

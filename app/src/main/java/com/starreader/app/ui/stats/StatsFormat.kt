@@ -34,29 +34,10 @@ object StatsFormat {
         return streak
     }
 
-    fun compactCount(count: Long): String = when {
-        count >= 100_000_000 -> String.format(Locale.CHINA, "%.1f亿", count / 100_000_000.0)
-        count >= 10_000 -> String.format(Locale.CHINA, "%.1f万", count / 10_000.0)
-        else -> count.toString()
-    }
+    fun compactCount(count: Long): String = badgeCount(count)
 
-    fun formatDuration(seconds: Long): String {
-        if (seconds <= 0L) return "0 分钟"
-        val hours = seconds / 3600
-        val minutes = (seconds % 3600) / 60
-        return when {
-            hours > 0 && minutes > 0 -> "${hours}小时${minutes}分"
-            hours > 0 -> "${hours}小时"
-            minutes > 0 -> "${minutes}分钟"
-            else -> "不足1分钟"
-        }
-    }
-
-    fun formatWords(words: Long): String = when {
-        words >= 10_000_000 -> String.format(Locale.US, "%.0f万字", words / 10_000f)
-        words >= 10_000 -> String.format(Locale.US, "%.1f万字", words / 10_000f)
-        else -> "${words}字"
-    }
+    fun formatDuration(seconds: Long) = StatsValues.formatDuration(seconds)
+    fun formatWords(words: Long) = StatsValues.formatWords(words)
 
     fun formatClock(seconds: Long): String {
         val h = seconds / 3600
@@ -79,14 +60,6 @@ object StatsFormat {
         weekdayNames[calendar.get(Calendar.DAY_OF_WEEK) - 1]
     }.getOrDefault("")
 
-    fun percent(value: Float): String = "${(value.coerceIn(0f, 1f) * 100).toInt()}%"
-
-    /** 热力图 5 档：0=无数据，1~4 由少到多 */
-    fun heatLevel(seconds: Long): Int = when {
-        seconds <= 0 -> 0
-        seconds < 15 * 60 -> 1
-        seconds < 45 * 60 -> 2
-        seconds < 90 * 60 -> 3
-        else -> 4
-    }
+    fun percent(value:Float) = StatsValues.percent(value)
+    fun heatLevel(seconds:Long) = StatsValues.heatLevel(seconds)
 }

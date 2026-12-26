@@ -1,237 +1,160 @@
 package com.starreader.app.ui.downloads
 
-import android.widget.Toast
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.starreader.app.StarReaderApp
-import com.starreader.app.data.repo.CrawlProgress
-import com.starreader.app.ui.theme.AccentRed
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import com.starreader.app.data.local.BookEntity
+import com.starreader.app.data.repo.*
+import com.starreader.app.ui.comic.ComicDownloads
 
-/**
- * 下载管理中心：查看后台缓存进度、暂停/继续/取消、重试失败章节。
- *
- * 从「我的 → 下载管理」打开。
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun DownloadCenterSheet(
-    onDismiss: () -> Unit,
-    onOpenBook: (Long) -> Unit = {}
-) {
-    val context = LocalContext.current
-    val container = (context.applicationContext as StarReaderApp).container
-    val engine = container.crawlerEngine
-    val repository = container.repository
+internal val LocalDownloadCenter = staticCompositionLocalOf<DownloadCenter> { error("Missing download center") }
 
-    val progress by engine.state.collectAsStateWithLifecycle()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+/** The activity hosts a single sheet, including when a notification is tapped over a reader. */
+internal class DownloadCenter {
+    private data class Request(val id: Long?, val index: Int?, val refresh: (() -> Unit)?)
+    private var request by mutableStateOf<Request?>(null)
 
-    var stats by remember { mutableStateOf<com.starreader.app.data.repo.LibraryRepository.DownloadStats?>(null) }
-
-    LaunchedEffect(progress.bookId) {
-        if (progress.bookId != 0L) {
-            stats = withContext(Dispatchers.IO) { repository.downloadStats(progress.bookId) }
-        }
+    fun open(bookId: Long? = null, readingIndex: Int? = null, refresh: (() -> Unit)? = null) {
+        if (request == null) request = Request(bookId, readingIndex, refresh)
     }
 
+    @Composable
+    fun Host() {
+        val current = request ?: return
+        DownloadCenterSheet({ request = null }, current.id, current.index, current.refresh?.let { refresh ->
+            { request = null; refresh() }
+        })
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DownloadCenterSheet(
+    onDismiss: () -> Unit,
+    initialBookId: Long? = null,
+    readingIndex: Int? = null,
+    onRefreshComic: (() -> Unit)? = null
+) {
+    val container = (LocalContext.current.applicationContext as StarReaderApp).container
+    val engine = container.crawlerEngine
+    val library by container.repository.books.collectAsStateWithLifecycle(initialValue = null)
+    val books = remember(library) { library.orEmpty().filter { it.isWebNovel || it.supportsOfflineComic } }
+    val progress by engine.state.collectAsStateWithLifecycle()
+    var selected by remember(initialBookId) { mutableStateOf(initialBookId) }
+    val book = books.firstOrNull { it.id == selected }
+    val canGoBack = initialBookId == null && selected != null
+    val listState = rememberLazyListState()
+    var search by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf(LibraryFilter.All) }
+    val colors = MaterialTheme.colorScheme
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.surfaceContainerLow,
+        dragHandle = { Box(Modifier.padding(top = 10.dp, bottom = 2.dp).size(36.dp, 4.dp)
+            .background(colors.outlineVariant, RoundedCornerShape(4.dp))) }
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.75f)
-                .padding(horizontal = 20.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("下载管理", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.width(8.dp))
-                if (progress.queued > 0) {
-                    Surface(color = AccentRed.copy(alpha = 0.12f), shape = RoundedCornerShape(8.dp)) {
-                        Text(
-                            "队列 ${progress.queued}",
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                            fontSize = 10.sp,
-                            color = AccentRed
-                        )
-                    }
+        BackHandler(enabled = canGoBack) { selected = null }
+        Column(Modifier.fillMaxWidth().fillMaxHeight(.92f).imePadding().padding(horizontal = 16.dp)) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (canGoBack) IconButton(onClick = { selected = null }) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回下载管理")
                 }
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = onDismiss) { Text("关闭", fontSize = 12.sp) }
+                Text(if (selected == null) "下载管理" else "章节缓存", Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, "关闭下载管理", tint = colors.onSurfaceVariant) }
             }
-
-            Spacer(Modifier.height(10.dp))
-            HorizontalDivider()
-
-            val comics = com.starreader.app.ui.comic.ComicDownloads.tasks
-            if(comics.isNotEmpty()) {
-                androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().heightIn(max=210.dp)) {
-                    comics.toMap().forEach { (id,task) ->
-                        item(key=id) {
-                            Row(verticalAlignment=Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("漫画 · "+task.title,maxLines=1)
-                                    Text(task.status,fontSize=12.sp)
-                                    LinearProgressIndicator(progress={task.progress},modifier=Modifier.fillMaxWidth())
-                                }
-                                TextButton(onClick={ if(task.running) task.job?.cancel() else comics.remove(id) }) {
-                                    Text(if(task.running) "停止" else "关闭")
-                                }
-                            }
-                        }
-                    }
+            when {
+                library == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                selected == null -> DownloadLibrary(books, container, progress, listState, search, { search = it },
+                    filter, { filter = it }, { selected = it })
+                book == null -> DownloadHint("书籍已移出书架或暂不支持离线缓存")
+                else -> key(book.id) {
+                    BookDownloads(book, readingIndex ?: book.lastReadChapterIndex, container, progress, onRefreshComic)
                 }
             }
-            if (progress.bookId == 0L && !progress.running && comics.isNotEmpty()) return@Column
-            if (progress.bookId == 0L && !progress.running) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        "当前没有缓存任务\n在目录里点「缓存后续 50 章」或「自定义区间」开始",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            } else {
-                Column(modifier = Modifier.padding(vertical = 14.dp)) {
-                    Text(
-                        progress.bookTitle.ifBlank { "缓存任务" },
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        buildString {
-                            append("已缓存 ${progress.done}/${progress.total} 章")
-                            if (progress.failed > 0) append(" · 失败 ${progress.failed}")
-                            if (progress.paused) append(" · 已暂停")
-                            progress.message?.let { append("\n").append(it) }
-                        },
-                        fontSize = 11.sp,
-                        lineHeight = 17.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    LinearProgressIndicator(
-                        progress = { progress.percent },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp)),
-                        color = AccentRed,
-                        trackColor = AccentRed.copy(alpha = 0.15f)
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "${(progress.percent * 100).toInt()}%",
-                        fontSize = 10.sp,
-                        color = AccentRed
-                    )
+        }
+    }
+}
 
-                    stats?.let { s ->
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "全书：已缓存 ${s.cached}/${s.total} 章" +
-                                if (s.failed > 0) " · 失败 ${s.failed} 章" else "",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (progress.running) {
-                        if (progress.paused) {
-                            OutlinedButton(onClick = { engine.resume() }) { Text("继续", fontSize = 11.sp) }
-                        } else {
-                            OutlinedButton(onClick = { engine.pause() }) { Text("暂停", fontSize = 11.sp) }
-                        }
-                        OutlinedButton(onClick = { engine.cancel() }) { Text("取消", fontSize = 11.sp) }
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            if (progress.bookId == 0L) {
-                                Toast.makeText(context, "还没有任务", Toast.LENGTH_SHORT).show()
-                                return@OutlinedButton
-                            }
-                            scope.launch {
-                                val reset = withContext(Dispatchers.IO) {
-                                    repository.resetFailedChapters(progress.bookId)
-                                }
-                                if (reset > 0) {
-                                    engine.enqueue(progress.bookId, 0, progress.total.coerceAtLeast(reset))
-                                    Toast.makeText(context, "已重试 $reset 个失败章节", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(context, "没有失败章节", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        }
-                    ) { Text("重试失败", fontSize = 11.sp) }
-                }
-
-                if (progress.queued > 0) {
-                    Spacer(Modifier.height(8.dp))
-                    TextButton(onClick = { engine.clearQueue() }) {
-                        Text("清空队列", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-
-                if (progress.bookId != 0L && !progress.running) {
-                    Spacer(Modifier.height(8.dp))
-                    TextButton(onClick = { onOpenBook(progress.bookId) }) {
-                        Text("打开这本书", fontSize = 11.sp)
-                    }
-                }
+internal fun LazyListScope.downloadTasks(
+    books: List<BookEntity>, engine: CrawlerEngine, progress: CrawlProgress, only: Long? = null,
+    open: ((Long) -> Unit)? = null
+) {
+    fun name(id: Long) = books.firstOrNull { it.id == id }?.title ?: "正在读取书籍"
+    if (progress.bookId != 0L && (only == null || only == progress.bookId)) {
+        item("current-${progress.taskId}") {
+            val label = when {
+                !progress.running -> progress.message.orEmpty()
+                progress.total == 0 -> "正在核对缓存…"
+                else -> (if (progress.paused) "已暂停" else "下载中") + " · ${progress.done}/${progress.total} 章" +
+                    if (progress.failed > 0) " · 失败 ${progress.failed}" else ""
             }
+            DownloadTask(progress.bookTitle.ifBlank { name(progress.bookId) }, label,
+                if (progress.running) progress.percent else null, progress.paused,
+                onClick = open?.let { { it(progress.bookId) } },
+                toggle = { engine.setPaused(progress.taskId, !progress.paused) },
+                close = { if (progress.running) engine.cancelCurrent(progress.taskId) else engine.dismissResult(progress.taskId) })
+        }
+    }
+    val queued = progress.waiting.filter { only == null || it.bookId == only }
+    items(queued, key = { "queue-${it.id}" }) { item ->
+        val range = if (item.custom) "已选 ${item.count} 章" else "从第 ${item.fromIndex + 1} 章起 · ${item.count} 章"
+        DownloadTask(name(item.bookId), "排队中 · $range", onClick = open?.let { { it(item.bookId) } },
+            closeLabel = "移出队列", close = { engine.removeQueued(item.id) })
+    }
+    ComicDownloads.tasks.toMap().forEach { (id, task) ->
+        if (only == null || only == id) item("comic-$id") {
+            DownloadTask(task.title, if (task.paused) "已暂停 · ${task.status}" else task.status,
+                if (task.running) task.progress else null, task.paused,
+                onClick = open?.let { { it(id) } }, toggle = { task.paused = !task.paused },
+                close = { if (task.running) task.job?.cancel() else ComicDownloads.tasks.remove(id) })
+        }
+    }
+}
 
-            Spacer(Modifier.height(20.dp))
+@Composable
+private fun DownloadTask(
+    title: String, label: String, fraction: Float? = null, paused: Boolean = false,
+    onClick: (() -> Unit)? = null, toggle: () -> Unit = {}, closeLabel: String? = null, close: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(shape = RoundedCornerShape(18.dp), color = colors.surface) {
+        Row(Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(start = 14.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(label, color = colors.primary, style = MaterialTheme.typography.bodySmall)
+                if (fraction != null) LinearProgressIndicator(progress = { fraction },
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp))
+            }
+            if (fraction != null) IconButton(onClick = toggle) {
+                Icon(if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                    if (paused) "继续下载" else "暂停下载", tint = colors.primary)
+            }
+            IconButton(onClick = close) {
+                Icon(Icons.Rounded.Close, closeLabel ?: if (fraction == null) "关闭结果" else "停止此任务",
+                    tint = colors.onSurfaceVariant, modifier = Modifier.size(19.dp))
+            }
         }
     }
 }

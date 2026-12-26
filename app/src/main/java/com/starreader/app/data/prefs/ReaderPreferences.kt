@@ -47,7 +47,8 @@ data class ReaderTheme(
     val backgroundArgb: Long,
     val textArgb: Long,
     val secondaryTextArgb: Long,
-    val isDark: Boolean
+    val isDark: Boolean,
+    val starlight: Boolean = false
 )
 
 object ReaderThemes {
@@ -62,10 +63,17 @@ object ReaderThemes {
         ReaderTheme("豆沙绿", 0xFFCCE8CF, 0xFF1D3322, 0xFF6A8A71, false),
         ReaderTheme("星光浅紫", 0xFFF3EFFB, 0xFF251F33, 0xFF857BA0, false),
         ReaderTheme("深邃星夜", 0xFF161929, 0xFFD6DCF0, 0xFF7E86A6, true),
-        ReaderTheme("OLED纯黑", 0xFF000000, 0xFFC8C8CC, 0xFF66666C, true)
+        ReaderTheme("OLED纯黑", 0xFF000000, 0xFFC8C8CC, 0xFF66666C, true),
+        ReaderTheme("星光", 0xFF1C1932, 0xFFE4DFF5, 0xFFAAA4C8, true, starlight = true)
     )
 
     fun of(index: Int): ReaderTheme = all.getOrElse(index) { all.first() }
+
+    /** Older installations may only have theme_index. Never use a light palette at night. */
+    internal fun rememberedIndex(dark: Boolean, saved: Int?, previous: Int): Int =
+        saved?.takeIf { all.getOrNull(it)?.isDark == dark }
+            ?: previous.takeIf { all.getOrNull(it)?.isDark == dark }
+            ?: if (dark) DEFAULT_DARK_INDEX else DEFAULT_LIGHT_INDEX
 }
 
 enum class ChineseConvertMode(val label: String) { NONE("原样"), T2S("繁转简"), S2T("简转繁") }
@@ -86,16 +94,17 @@ data class ReaderSettings(
     val brightness: Float = -1f,
     /** 阅读时保持屏幕常亮 */
     val keepScreenOn: Boolean = false,
-    /** 跟随系统深色模式自动切换日夜主题 */
-    val followSystemDark: Boolean = false,
+    /** 跟随星阅实际外观，沿用原有偏好键以保留手动关闭的选择。 */
+    val followSystemDark: Boolean = true,
     /** 仿真纸张微纹理（默认开启，仅后台渲染位图时绘制一次，零翻页开销） */
     val paperTextureEnabled: Boolean = true,
-    /** 上次选用的深色主题索引（跟随系统深色时自动启用，默认深邃星夜） */
+    /** 夜间背景，默认深邃星夜 */
     val lastDarkThemeIndex: Int = ReaderThemes.DEFAULT_DARK_INDEX,
-    /** 上次选用的亮色主题索引（跟随系统日间时自动恢复，默认纸白） */
+    /** 日间背景，默认纸白 */
     val lastLightThemeIndex: Int = ReaderThemes.DEFAULT_LIGHT_INDEX,
     /** 音量键翻页（听书播放时自动让给系统音量） */
     val volumeKeyTurnPage: Boolean = true,
+    val showReadingStatus: Boolean = true,
     /** 内置精选字体预设 */
     val fontPreset: ReaderFontPreset = ReaderFontPreset.DEFAULT,
     /** 自定义字体本地路径（非空时优先于内置预设） */
@@ -107,15 +116,10 @@ data class ReaderSettings(
 ) {
     val theme: ReaderTheme get() = ReaderThemes.of(themeIndex)
 
-    fun effectiveTheme(systemDark: Boolean): ReaderTheme {
+    fun effectiveTheme(appDark: Boolean): ReaderTheme {
         if (!followSystemDark) return theme
-        return if (systemDark) {
-            val candidate = ReaderThemes.of(lastDarkThemeIndex)
-            if (candidate.isDark) candidate else ReaderThemes.of(ReaderThemes.DEFAULT_DARK_INDEX)
-        } else {
-            val candidate = ReaderThemes.of(lastLightThemeIndex)
-            if (!candidate.isDark) candidate else ReaderThemes.of(ReaderThemes.DEFAULT_LIGHT_INDEX)
-        }
+        val saved = if (appDark) lastDarkThemeIndex else lastLightThemeIndex
+        return ReaderThemes.of(ReaderThemes.rememberedIndex(appDark, saved, themeIndex))
     }
 }
 
@@ -211,28 +215,28 @@ data class TtsSettings(
         )
 }
 
-class ReaderPreferences(context: Context) {
-
-    private val store = context.applicationContext.readerDataStore
+class ReaderPreferences internal constructor(private val store: DataStore<Preferences>) {
+    constructor(context: Context) : this(context.applicationContext.readerDataStore)
 
     val settings: Flow<ReaderSettings> = store.data.map { prefs ->
+        val selected = prefs[KEY_THEME]?.takeIf { it in ReaderThemes.all.indices }
+            ?: ReaderThemes.DEFAULT_LIGHT_INDEX
         ReaderSettings(
             fontSize = prefs[KEY_FONT_SIZE] ?: 18,
             lineSpacing = LineSpacing.entries.getOrElse(prefs[KEY_LINE_SPACING] ?: 1) { LineSpacing.NORMAL },
-            themeIndex = (prefs[KEY_THEME] ?: 0).coerceIn(0, ReaderThemes.all.lastIndex),
+            themeIndex = selected,
             pageMode = PageMode.entries.getOrElse(prefs[KEY_PAGE_MODE] ?: PageMode.CURL.ordinal) { PageMode.CURL },
             paragraphSpacingDp = (prefs[KEY_PARAGRAPH_SPACING] ?: 14).coerceIn(MIN_PARA_SPACING, MAX_PARA_SPACING),
             horizontalPaddingDp = (prefs[KEY_HORIZONTAL_PADDING] ?: 22).coerceIn(MIN_H_PADDING, MAX_H_PADDING),
             firstLineIndent = prefs[KEY_FIRST_LINE_INDENT] ?: true,
             brightness = prefs[KEY_BRIGHTNESS] ?: -1f,
             keepScreenOn = prefs[KEY_KEEP_SCREEN_ON] ?: false,
-            followSystemDark = prefs[KEY_FOLLOW_SYSTEM_DARK] ?: false,
+            followSystemDark = prefs[KEY_FOLLOW_SYSTEM_DARK] ?: true,
             paperTextureEnabled = prefs[KEY_PAPER_TEXTURE] ?: true,
-            lastDarkThemeIndex = (prefs[KEY_LAST_DARK_THEME] ?: ReaderThemes.DEFAULT_DARK_INDEX)
-                .coerceIn(0, ReaderThemes.all.lastIndex),
-            lastLightThemeIndex = (prefs[KEY_LAST_LIGHT_THEME] ?: ReaderThemes.DEFAULT_LIGHT_INDEX)
-                .coerceIn(0, ReaderThemes.all.lastIndex),
+            lastDarkThemeIndex = ReaderThemes.rememberedIndex(true, prefs[KEY_LAST_DARK_THEME], selected),
+            lastLightThemeIndex = ReaderThemes.rememberedIndex(false, prefs[KEY_LAST_LIGHT_THEME], selected),
             volumeKeyTurnPage = prefs[KEY_VOLUME_KEY_TURN] ?: true,
+            showReadingStatus = prefs[KEY_READING_STATUS] ?: true,
             fontPreset = ReaderFontPreset.entries.getOrElse(prefs[KEY_FONT_PRESET] ?: 0) { ReaderFontPreset.DEFAULT },
             customFontPath = prefs[KEY_CUSTOM_FONT_PATH] ?: "",
             chineseConvertMode = ChineseConvertMode.entries.getOrElse(prefs[KEY_CHINESE_MODE] ?: 0) { ChineseConvertMode.NONE },
@@ -276,16 +280,16 @@ class ReaderPreferences(context: Context) {
         store.edit { it[KEY_LINE_SPACING] = spacing.ordinal }
     }
 
-    suspend fun setTheme(index: Int) {
-        val safeIdx = index.coerceIn(0, ReaderThemes.all.size - 1)
-        val picked = ReaderThemes.of(safeIdx)
-        store.edit {
-            it[KEY_THEME] = safeIdx
-            if (picked.isDark) {
-                it[KEY_LAST_DARK_THEME] = safeIdx
-            } else {
-                it[KEY_LAST_LIGHT_THEME] = safeIdx
-            }
+    suspend fun setTheme(index: Int, appDark: Boolean) {
+        val picked = ReaderThemes.all.getOrNull(index) ?: return
+        store.edit { prefs ->
+            val previous = prefs[KEY_THEME] ?: ReaderThemes.DEFAULT_LIGHT_INDEX
+            val otherKey = if (picked.isDark) KEY_LAST_LIGHT_THEME else KEY_LAST_DARK_THEME
+            prefs[otherKey] = ReaderThemes.rememberedIndex(!picked.isDark, prefs[otherKey], previous)
+            prefs[if (picked.isDark) KEY_LAST_DARK_THEME else KEY_LAST_LIGHT_THEME] = index
+            prefs[KEY_THEME] = index
+            // 选了与当前外观相反的颜色时直接使用，避免点了色板却没有变化。
+            if (picked.isDark != appDark) prefs[KEY_FOLLOW_SYSTEM_DARK] = false
         }
     }
 
@@ -319,8 +323,23 @@ class ReaderPreferences(context: Context) {
         store.edit { it[KEY_KEEP_SCREEN_ON] = enabled }
     }
 
-    suspend fun setFollowSystemDark(enabled: Boolean) {
-        store.edit { it[KEY_FOLLOW_SYSTEM_DARK] = enabled }
+    suspend fun setFollowSystemDark(enabled: Boolean, appDark: Boolean) {
+        store.edit { prefs ->
+            if (!enabled && prefs[KEY_FOLLOW_SYSTEM_DARK] != false) {
+                // 关闭时固定屏幕上实际显示的配色，同时保全只有 theme_index 的旧设置。
+                val previous = prefs[KEY_THEME] ?: ReaderThemes.DEFAULT_LIGHT_INDEX
+                val light = ReaderThemes.rememberedIndex(false, prefs[KEY_LAST_LIGHT_THEME], previous)
+                val dark = ReaderThemes.rememberedIndex(true, prefs[KEY_LAST_DARK_THEME], previous)
+                prefs[KEY_LAST_LIGHT_THEME] = light
+                prefs[KEY_LAST_DARK_THEME] = dark
+                prefs[KEY_THEME] = if (appDark) dark else light
+            }
+            prefs[KEY_FOLLOW_SYSTEM_DARK] = enabled
+        }
+    }
+
+    suspend fun setShowReadingStatus(enabled: Boolean) {
+        store.edit { it[KEY_READING_STATUS] = enabled }
     }
 
     suspend fun setVolumeKeyTurnPage(enabled: Boolean) {
@@ -499,6 +518,7 @@ class ReaderPreferences(context: Context) {
         private val KEY_PAPER_TEXTURE = booleanPreferencesKey("paper_texture_enabled")
         private val KEY_LAST_DARK_THEME = intPreferencesKey("last_dark_theme_index")
         private val KEY_LAST_LIGHT_THEME = intPreferencesKey("last_light_theme_index")
+        private val KEY_READING_STATUS = booleanPreferencesKey("show_reading_status")
         private val KEY_VOLUME_KEY_TURN = booleanPreferencesKey("volume_key_turn")
         private val KEY_FONT_PRESET = intPreferencesKey("font_preset")
         private val KEY_CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")

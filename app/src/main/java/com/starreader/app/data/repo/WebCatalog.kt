@@ -73,33 +73,27 @@ internal data class WebCatalog(val url:String,val toc:WebNovelParser.TocResult,v
                 (body.length>=80 || ChapterLinkRepair.numbered(doc.selectFirst("h1")?.text().orEmpty()) ||
                     direct.entries.size<=3 && hasNav && links.any {label(it.text()).endsWith("章")})
             suspend fun pages(root:String,first:String):WebNovelParser.TocResult {
-                val visited=linkedSetOf<String>()
-                var url=root
-                var raw=first
-                val toc=WebNovelParser.parseToc(raw,url,rule)
-                val rows=linkedMapOf<String,WebNovelParser.TocEntry>()
-                while(visited.add(url)) {
-                    val current=Jsoup.parse(raw,url)
-                    checkPage(current)
-                    val list=if(url==root) toc else WebNovelParser.parseToc(raw,url,rule)
-                    val before=rows.size
-                    list.entries.filterNot {nav.matches(label(it.title)) || directory.matches(label(it.title))}
-                        .forEach {rows.putIfAbsent(it.url,it)}
-                    if(rows.size==before && url!=root) throw IOException("后续目录页无有效章节，请稍后重试")
-                    val options=current.select(".listpage select option[value]")
-                    if(options.isNotEmpty() && options.last()?.hasAttr("selected")==true) break
-                    val next=WebNovelParser.parseNextPage(raw,url,rule) ?:
-                        current.selectFirst("a.morechapter[href]")?.attr("href") ?: current.select("a[href]").firstOrNull {
-                        label(it.text()) in setOf("下一页","下一頁","下页","下頁") &&
-                            (it.closest(".page,.pages,.pagination,.pagelink,#pagelink,.listpage")!=null ||
-                                list.entries.count {e->ChapterLinkRepair.numbered(e.title)}>=3)
-                    }?.attr("href") ?: break
-                    val target=sameSite(url,next) ?: break
-                    if(target in visited || rows.containsKey(target)) break
-                    if(visited.size>=100) throw IOException("目录超过 100 页，未保存截断目录")
-                    raw=load(target);url=target
-                }
-                return toc.copy(entries=rows.values.toList())
+                val firstDoc = Jsoup.parse(first,root)
+                checkPage(firstDoc)
+                val complete = NovelToc.directory(root,firstDoc)
+                val page = complete ?: root
+                val text = if (complete == null) first else load(page)
+                val head = if (complete == null) firstDoc else Jsoup.parse(text,page)
+                checkPage(head)
+                val toc = WebNovelParser.parseToc(text,page,rule)
+                val chapters = NovelToc.collect(page, head, parse = { section, address ->
+                    val list = if (section === head) toc else WebNovelParser.parseToc(section.outerHtml(),address,rule)
+                    list.entries.filterNot { nav.matches(label(it.title)) || directory.matches(label(it.title)) }
+                        .map { SourceChapter(it.title,it.url) }
+                }, ruleNext = { section,_ ->
+                    rule?.nextPageSelector?.takeIf { it.isNotBlank() }?.let { selector ->
+                        runCatching { section.selectFirst(selector)?.attr("href") }.getOrNull()
+                    }
+                }, load = { target ->
+                    load(target).also { if (!it.trimStart().startsWith("d") || !target.contains("a=list.jsonp"))
+                        checkPage(Jsoup.parse(it,target)) }
+                })
+                return toc.copy(entries=chapters.map { WebNovelParser.TocEntry(it.title,it.url) })
             }
             if(chapter || direct.entries.size<2 && candidates.isNotEmpty()) {
                 var failure:Exception?=null

@@ -49,10 +49,17 @@ val keystoreProperties = Properties().apply {
 val hasReleaseKeystore = keystorePropertiesFile.exists() &&
     keystoreProperties.getProperty("storeFile")?.let { rootProject.file(it).exists() } == true
 
+// Xcode reads exactly the same two settings. Do not duplicate version numbers in either project.
+val mobileVersion = Properties().apply {
+    rootProject.file("mobile-version.xcconfig").reader(Charsets.UTF_8).use { load(it) }
+}
+
 android {
     namespace = "com.starreader.app"
     compileSdk = 35
     sourceSets.getByName("main").res.srcDir(networkRes)
+    sourceSets.getByName("main").res.srcDir(rootProject.file("shared/media/res"))
+    sourceSets.getByName("main").java.srcDir(rootProject.file("shared/src/commonMain/kotlin"))
 
     defaultConfig {
         buildConfigField("String", "CIRCLE_BASE_URL", "\"$circleUrl\"")
@@ -60,8 +67,10 @@ android {
         applicationId = "com.starreader.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 50
-        versionName = "2.4.0"
+        versionCode = mobileVersion.getProperty("CURRENT_PROJECT_VERSION").toInt()
+        versionName = mobileVersion.getProperty("MARKETING_VERSION").also {
+            require(it.matches(Regex("""\d+\.\d+(\.\d+)?"""))) { "请检查 mobile-version.xcconfig" }
+        }
         vectorDrawables { useSupportLibrary = true }
         ndk {
             // 仅保留主流 arm64-v8a，显著控制 Sherpa-ONNX 原生库体积（若需兼容老旧 32 位设备可追加 "armeabi-v7a"）

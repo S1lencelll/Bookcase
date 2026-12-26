@@ -21,16 +21,16 @@ import androidx.room.Index
     ]
 )
 data class ChapterEntity(
-    val bookId: Long,
+    override val bookId: Long,
     /** 0 基章节序号 */
-    val chapterIndex: Int,
-    val title: String,
+    override val chapterIndex: Int,
+    override val title: String,
     /** 章节正文在 UTF-8 文件中的起始字节偏移 */
     val startOffset: Long,
     /** 章节正文结束字节偏移（不含） */
     val endOffset: Long,
     /** 网页小说的章节链接 */
-    val chapterUrl: String? = null,
+    override val chapterUrl: String? = null,
     /** 网页拉取 / EPUB 解析后的章节缓存正文（有值时优先于文件区间） */
     val cachedContent: String? = null,
     /** AI 精校润色后的缓存文本（可与原文切换对照） */
@@ -39,10 +39,18 @@ data class ChapterEntity(
     val imagePathsJson: String? = null,
     /** 网页章节缓存状态：0=未缓存 1=已缓存 2=抓取失败 */
     val downloadStatus: Int = 0,
-    val tocLevel: Int = 0,
+    override val tocLevel: Int = 0,
     val richBlocksJson: String? = null,
     val href: String? = null,
     @androidx.room.ColumnInfo(defaultValue = "0") val contentRevision: Int = 0
-) {
+) : com.starreader.app.data.model.ChapterRowView {
     val byteLength: Long get() = (endOffset - startOffset).coerceAtLeast(0L)
 }
+
+/** Deliberately independent of the transient chapter rows rebuilt on a directory refresh. */
+@Entity(
+    tableName = "chapter_visits", primaryKeys = ["bookId", "chapterRef"],
+    foreignKeys = [ForeignKey(entity = BookEntity::class, parentColumns = ["id"],
+        childColumns = ["bookId"], onDelete = ForeignKey.CASCADE)]
+)
+data class ChapterVisit(val bookId: Long, val chapterRef: String)

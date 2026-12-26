@@ -2,16 +2,18 @@ package com.starreader.app.ui.discover
 
 import com.starreader.app.ui.displayAuthor
 
-import com.starreader.app.ui.components.StarSegmentedPill
+import com.starreader.app.ui.components.StarEmptyState
+import com.starreader.app.ui.components.StarSectionCard
+import androidx.compose.material.icons.rounded.ManageSearch
+import androidx.compose.material.icons.rounded.SearchOff
 import com.starreader.app.ui.components.StarLightPage
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material3.FilterChip
-import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 
@@ -42,15 +44,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Source
-import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -67,6 +65,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import com.starreader.app.data.repo.BookIntro
+import com.starreader.app.data.repo.BaoziComic
+import com.starreader.app.data.repo.TencentComic
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -100,6 +101,8 @@ import com.starreader.app.ui.theme.StarGradient
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DiscoverRoute(
+    onOpenDailyArt: () -> Unit = {},
+    onStarBeat: () -> Unit = {},
     circleOnly: Boolean, target: Int, query: String, consumed: () -> Unit, navigate: (Int,String) -> Unit,
     circleDraft: com.starreader.app.data.circle.CircleDraft? = null,
     clearDraft: () -> Unit = {},
@@ -125,7 +128,7 @@ fun DiscoverRoute(
             })
         } else holder.SaveableStateProvider(tab.intValue) {
             DiscoverContent(if (tab.intValue == 3) comicVm else viewModel,onOpenBook,tab,circleDraft,clearDraft,
-                manager,{ manager = it },if (target == tab.intValue) query else "", consumed, navigate, { newsOpen = true })
+                manager,{ manager = it },if (target == tab.intValue) query else "", consumed, navigate, { newsOpen = true }, onOpenDailyArt, onStarBeat)
         }
     }
 }
@@ -134,7 +137,7 @@ fun DiscoverRoute(
 @Composable
 private fun DiscoverContent(viewModel: DiscoverViewModel, onOpenBook: (Long) -> Unit,
     tab: androidx.compose.runtime.MutableIntState, circleDraft: com.starreader.app.data.circle.CircleDraft?, clearDraft: () -> Unit,
-    manager: Boolean, setManager: (Boolean) -> Unit, requested: String, consumed: () -> Unit, navigate: (Int,String) -> Unit, openNews: () -> Unit) {
+    manager: Boolean, setManager: (Boolean) -> Unit, requested: String, consumed: () -> Unit, navigate: (Int,String) -> Unit, openNews: () -> Unit, onOpenDailyArt: () -> Unit, onStarBeat: () -> Unit) {
     val sources by viewModel.sources.collectAsStateWithLifecycle()
     val filteredSources by viewModel.filteredSources.collectAsStateWithLifecycle()
     val groups by viewModel.groups.collectAsStateWithLifecycle()
@@ -174,16 +177,15 @@ private fun DiscoverContent(viewModel: DiscoverViewModel, onOpenBook: (Long) -> 
     var picker by remember { mutableStateOf(false) }
     var aggregate by rememberSaveable { mutableStateOf(false) }
     val adding = remember { androidx.compose.runtime.mutableStateListOf<String>() }
-    fun add(book: SourceBook) {
+    fun add(book: SourceBook, details: SourceBook? = null) {
         if (book.bookUrl in adding) return
         adding.add(book.bookUrl)
-        viewModel.addToShelf(book) {
+        viewModel.addToShelf(book, details) {
             adding.remove(book.bookUrl)
             Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
         }
     }
-    fun owned(book: SourceBook) = shelf.any { it.tocUrl == book.bookUrl || it.bookInfoUrl == book.bookUrl ||
-        (it.title.trim() == book.name.trim() && it.author.trim() == book.author.trim()) }
+    fun owned(book: SourceBook) = book.onShelf(shelf)
     LaunchedEffect(requested, sources, viewModel) {
         if (discoverTab in listOf(0,3) && requested.isNotBlank() && sources.isNotEmpty()) {
             keyword = requested
@@ -222,97 +224,17 @@ private fun DiscoverContent(viewModel: DiscoverViewModel, onOpenBook: (Long) -> 
             .statusBarsPadding()
             .padding(horizontal = 16.dp)
     ) {
-        // ---- 顶栏：标题 + 徽标 + 右侧操作 ----
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(when(discoverTab){2 -> "书圈";1 -> "OPDS";else -> "发现"}, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = if(discoverTab==2) CircleUiTokens.TextPrimary else StarPalette.Title)
-            Spacer(Modifier.width(8.dp))
-            if(discoverTab==2 && circleIdentity.isJoined) CircleMembers(circleViewModel,circleUiState.profiles) {
-                navigate(0,it)
-            } else StarCountBadge(
-                when (discoverTab) {
-                    0 -> "$enabledCount 源"
-                    3 -> "$enabledCount 图源"
-                    4 -> "番剧"
-                    1 -> "${opdsCatalogs.size} 库"
-                    else -> if (circleIdentity.isJoined && circleUiState.profiles.isNotEmpty()) {
-                        "${circleUiState.profiles.size} 友"
-                    } else "书圈"
-                }
-            )
-            Spacer(Modifier.weight(1f))
-            if (discoverTab in listOf(0,3,4)) {
-                androidx.compose.material3.TextButton(onClick = openNews,
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(4.dp)) {
-                    Text("资讯", fontWeight = FontWeight.SemiBold, color = StarPalette.Primary)
-                }
+        DiscoveryHeader(discoverTab, enabledCount, opdsCatalogs.size,
+            select = { discoverTab = it }, onStarBeat = onStarBeat, onOpenDailyArt = onOpenDailyArt, openNews = openNews,
+            manage = { if (discoverTab == 4) animeSetup = true else setManager(true) },
+            addCatalog = { opdsAddTick++ }, joined = circleIdentity.isJoined, memberCount = circleUiState.profiles.size,
+            members = { CircleMembers(circleViewModel, circleUiState.profiles) { navigate(0, it) } },
+            circleActions = {
+                com.starreader.app.ui.circle.DirectChat(circleViewModel)
+                CircleBell(circleViewModel,circleUiState)
+                CircleSettings(circleViewModel)
             }
-            when (discoverTab) {
-                4 -> androidx.compose.material3.TextButton(onClick = { animeSetup = true }) {
-                    Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
-                    Text("片源管理")
-                }
-                0, 3 -> {
-                    if (discoverTab == 0) {
-                        androidx.compose.material3.TextButton(onClick={ discoverTab = 1 }) { Text("OPDS  ›") }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(StarPalette.SoftPurple)
-                            .clickable { setManager(true) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Filled.Source,
-                            contentDescription = "书源管理",
-                            tint = StarPalette.Primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-                1 -> {
-                    Row(
-                        modifier = Modifier
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(StarPalette.Primary)
-                            .clickable { opdsAddTick++ }
-                            .padding(start = 10.dp, end = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("添加书库", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-                else -> {
-                    if (circleIdentity.isJoined) {
-                        com.starreader.app.ui.circle.DirectChat(circleViewModel)
-                        CircleBell(circleViewModel,circleUiState)
-                        CircleSettings(circleViewModel)
-                    } else {
-                        Spacer(Modifier.size(40.dp))
-                    }
-                }
-            }
-        }
-
-        if (discoverTab == 1) androidx.compose.material3.TextButton(onClick={ discoverTab=0 }) { Text("‹  返回小说") }
-        if (discoverTab in listOf(0,3,4))
-        StarSegmentedPill(
-            options = listOf("小说", "漫画", "动漫"),
-            selectedIndex = listOf(0,3,4).indexOf(discoverTab),
-            onSelect = { discoverTab = listOf(0,3,4)[it] },
-            modifier = Modifier.padding(top = 4.dp).height(40.dp),
-            dark = CircleUiTokens.dark
         )
-        Spacer(Modifier.height(12.dp))
 
         if (discoverTab == 4) {
             com.starreader.app.ui.anime.AnimePane(animeSetup,requested,consumed) { animeSetup = false }
@@ -337,7 +259,7 @@ private fun DiscoverContent(viewModel: DiscoverViewModel, onOpenBook: (Long) -> 
             val state = rememberLazyGridState()
             var lastList by rememberSaveable { mutableStateOf("") }
             LaunchedEffect(submitted, explore.source?.bookSourceUrl, explore.category, grid) {
-                val listId = "$submitted|${explore.source?.bookSourceUrl}|${explore.category}|$grid"
+                val listId = "$submitted|${explore.source?.bookSourceUrl}|${explore.category}|$grid|$aggregate"
                 if (lastList.isNotEmpty() && lastList != listId) state.scrollToItem(0)
                 lastList = listId
             }
@@ -349,33 +271,28 @@ private fun DiscoverContent(viewModel: DiscoverViewModel, onOpenBook: (Long) -> 
                     viewModel.loadMore()
                 }
             }
-            LazyVerticalGrid(columns = GridCells.Fixed(if (grid) 3 else 1), state = state,
+            fun browse(source: LegadoSourceEntity) {
+                picker = false
+                aggregate = false
+                keyword = ""
+                viewModel.clearSearch()
+                viewModel.selectExplore(source)
+            }
+            LazyVerticalGrid(columns = if (grid) GridCells.Adaptive(94.dp) else GridCells.Fixed(1), state = state,
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp)) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    Column {
-                        StarSearchBar(keyword, {
-                            keyword = it
-                            if (it.isBlank()) viewModel.clearSearch()
-                        }, if (viewModel.comics) "搜漫画 / 作者" else "书名 / 作者", { viewModel.search(keyword) }, searching = searching, leading = {
-                            Text((if (aggregate || search) "全源聚合" else explore.source?.bookSourceName ?: "全源聚合").take(6) + " ▾",
-                                Modifier.padding(horizontal = 6.dp).clip(RoundedCornerShape(24.dp)).background(CircleUiTokens.inset)
-                                    .clickable { picker = true }.padding(horizontal = 9.dp, vertical = 6.dp),
-                                maxLines = 1, fontSize = 12.sp, color = CircleUiTokens.PrimaryDeep)
-                        })
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            if (search) Text(searchHint ?: "${results.size} 本 · 全源搜索", Modifier.weight(1f),
-                                fontSize = 12.sp, color = CircleUiTokens.TextSecondary)
-                            else LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (aggregate || explore.categories.isEmpty()) item {
-                                    Text(if (aggregate) "输入关键词搜索全部启用书源" else "此书源仅支持搜索", fontSize = 12.sp)
-                                } else items(explore.categories.size) { i ->
-                                    GroupChip(explore.categories[i].title, i == explore.category) {
-                                        viewModel.selectExplore(explore.source, i)
-                                    }
-                                }
-                            }
+                    CatalogBar(
+                        keyword = keyword, change = { keyword = it; if (it.isBlank()) viewModel.clearSearch() },
+                        submit = { viewModel.search(keyword) }, searching = searching, comics = viewModel.comics,
+                        search = search, searchHint = searchHint ?: "${results.size} 本 · 全源搜索",
+                        source = explore.source?.bookSourceName, enabledCount = enabledCount, aggregate = aggregate,
+                        categories = explore.categories.map { it.title }, selected = explore.category,
+                        select = { viewModel.selectExplore(explore.source, it) }, picker = { picker = true },
+                        login = explore.source?.let { current -> { loginTarget = current } },
+                        grid = grid, toggleGrid = { viewModel.toggleGrid() }
+                    ) {
                             if (search && !viewModel.comics && !searching && searchVerifyHints.none {
                                 it.source.bookSourceUrl==com.starreader.app.data.repo.LinovelibSearch.SITE
                             }) sources.firstOrNull { it.enabled && it.bookSourceUrl==com.starreader.app.data.repo.LinovelibSearch.SITE }?.let { bili ->
@@ -385,16 +302,6 @@ private fun DiscoverContent(viewModel: DiscoverViewModel, onOpenBook: (Long) -> 
                                     loginTarget=bili
                                 }) { Text("哔哩补搜",fontSize=12.sp,color=CircleUiTokens.PrimaryDeep) }
                             }
-                            if (!search && !aggregate) explore.source?.let { current ->
-                                IconButton(onClick={loginTarget=current}) {
-                                    Icon(Icons.Filled.AccountCircle,"当前源登录与验证",tint=CircleUiTokens.PrimaryDeep)
-                                }
-                            }
-                            androidx.compose.material3.IconButton(onClick = { viewModel.toggleGrid() }) {
-                                Icon(if (grid) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView,
-                                    if (grid) "切换列表" else "切换网格", tint = CircleUiTokens.PrimaryDeep)
-                            }
-                        }
                     }
                 }
                 if (search) {
@@ -441,7 +348,39 @@ private fun DiscoverContent(viewModel: DiscoverViewModel, onOpenBook: (Long) -> 
                 }
 
                     if (results.isEmpty() && !searching && searchVerifyHints.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                        Text("未搜到相关书籍", Modifier.padding(vertical = 24.dp))
+                        StarSectionCard {
+                            StarEmptyState(Icons.Rounded.SearchOff, "没有搜到相关作品",
+                                "试着缩短关键词，或在管理页检查可用的${if (viewModel.comics) "图源" else "书源"}。",
+                                actionLabel = "管理来源", onAction = { setManager(true) })
+                        }
+                    }
+                }
+                if (!search && (aggregate || explore.categories.isEmpty())) item(span = { GridItemSpan(maxLineSpan) }) {
+                    StarSectionCard {
+                        val available = enabledCount > 0
+                        StarEmptyState(if (available) Icons.Rounded.ManageSearch else Icons.Filled.Source,
+                            when {
+                                !available -> "还没有启用的来源"
+                                viewModel.comics -> "今天想看哪本漫画？"
+                                else -> "今天想读哪本书？"
+                            },
+                            if (available) "输入作品名或作者，搜索已启用的来源。" else "从管理页启用已有来源，或导入书源文件。",
+                            actionLabel = if (available && exploreSources.isNotEmpty()) null else "管理来源",
+                            onAction = { setManager(true) })
+                        if (exploreSources.isNotEmpty()) {
+                            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = StarPalette.Divider)
+                            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("按来源逛书单", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                                TextButton(onClick = { picker = true }) { Text("全部来源", color = StarPalette.PrimaryDeep) }
+                            }
+                            LazyRow(Modifier.fillMaxWidth().padding(bottom = 16.dp),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(exploreSources, key = { it.bookSourceUrl }) { source ->
+                                    GroupChip(source.bookSourceName, false) { browse(source) }
+                                }
+                            }
+                        }
                     }
                 }
                 if (search || !aggregate) items(books.size) { index ->
@@ -451,8 +390,7 @@ private fun DiscoverContent(viewModel: DiscoverViewModel, onOpenBook: (Long) -> 
                         onAdd = { add(book) }, onClick = { selectedBook = book })
                 }
                 if (!search && !aggregate) item(span = { GridItemSpan(maxLineSpan) }) {
-                    if (explore.source == null) EmptyDiscover()
-                    else if (explore.categories.isNotEmpty()) {
+                    if (explore.categories.isNotEmpty()) {
                             val exploreSource = explore.source
                             if (explore.needLoginReason != null && exploreSource != null) {
                                 NeedLoginGuideCard(
@@ -516,26 +454,14 @@ private fun DiscoverContent(viewModel: DiscoverViewModel, onOpenBook: (Long) -> 
                     }
                 }
             }
-            if (picker) ModalBottomSheet(onDismissRequest = { picker = false }) {
-                LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
-                    item { Text("切换书源", fontWeight = FontWeight.Bold, fontSize = 18.sp) }
-                    item { Text("全源聚合", Modifier.fillMaxWidth().clickable {
-                        aggregate = true
-                        picker = false
-                        if (keyword.isNotBlank()) viewModel.search(keyword)
-                    }.padding(vertical = 16.dp), color = CircleUiTokens.PrimaryDeep) }
-                    items(sources.filter { it.enabled }, key = { it.bookSourceUrl }) { source ->
-                        Text(source.bookSourceName, Modifier.fillMaxWidth().clickable {
-                            picker = false
-                            aggregate = false
-                            keyword = ""
-                            viewModel.clearSearch()
-                            viewModel.selectExplore(source)
-                        }.padding(vertical = 14.dp), color = if (source == explore.source && !aggregate && !search)
-                            CircleUiTokens.PrimaryDeep else CircleUiTokens.TextPrimary)
-                    }
-                }
-            }
+            if (picker) SourcePicker(sources.map { SourceOption(it.bookSourceUrl, it.bookSourceName, it.bookSourceGroup,
+                it.enabled, it.exploreUrl.isNotBlank()) }, if (aggregate || search) null else explore.source?.bookSourceUrl,
+                onDismiss = { picker = false }, onManage = { picker = false; setManager(true) },
+                onAll = {
+                    aggregate = true
+                    picker = false
+                    if (keyword.isNotBlank()) viewModel.search(keyword)
+                }, onPick = { option -> sources.find { it.bookSourceUrl == option.bookSourceUrl }?.let(::browse) })
         }
     }
 
@@ -611,8 +537,15 @@ private fun DiscoverContent(viewModel: DiscoverViewModel, onOpenBook: (Long) -> 
     val current = selectedBook
     if (current != null && loginTarget == null) {
         LaunchedEffect(current) { viewModel.visit(current.visitEntry()) }
+        var details by remember(current) { mutableStateOf<SourceBook?>(null) }
+        val savedIntro = shelf.firstOrNull { it.bookInfoUrl == current.bookUrl && it.originSourceUrl == current.sourceUrl }?.intro
+        LaunchedEffect(current) {
+            if (!viewModel.comics || current.sourceUrl == BaoziComic.SITE) details = viewModel.details(current)
+        }
         BookActionDialog(
-            openComic = shelf.firstOrNull { it.isComic && it.bookInfoUrl == current.bookUrl }?.let { saved ->
+            intro = BookIntro.choose(BookIntro.choose(current.intro, savedIntro), details?.intro),
+            official = current.sourceUrl == TencentComic.SITE || (current.sourceUrl == BaoziComic.SITE && TencentComic.isCatalog(details?.bookUrl)),
+            openComic = shelf.firstOrNull { it.isComic && (it.bookInfoUrl == current.bookUrl || it.tocUrl == current.bookUrl || (TencentComic.isCatalog(details?.bookUrl) && it.tocUrl == details?.bookUrl)) }?.let { saved ->
                 { selectedBook = null; onOpenBook(saved.id) }
             },
             comic = viewModel.comics, book = current, variants = viewModel.sourcesFor(current), owned = owned(current),
@@ -623,7 +556,7 @@ private fun DiscoverContent(viewModel: DiscoverViewModel, onOpenBook: (Long) -> 
             },
             onDismiss = { selectedBook = null },
             onAddToShelf = {
-                add(current)
+                add(current, details)
                 selectedBook = null
             }
         )
@@ -699,7 +632,7 @@ private fun ExploreDiagnostics(info: String?) {
         Text(
             text = if (expanded) "收起诊断信息 ▴" else "查看诊断信息 ▾",
             fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+            color = StarPalette.PrimaryDeep,
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
                 .clickable { expanded = !expanded }
@@ -710,36 +643,10 @@ private fun ExploreDiagnostics(info: String?) {
                 text = info,
                 modifier = Modifier.padding(top = 4.dp, start = 8.dp, end = 8.dp),
                 fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
         }
-    }
-}
-
-@Composable
-private fun EmptyDiscover() {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .fillMaxHeight(0.7f),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(
-            Icons.Filled.Language,
-            contentDescription = null,
-            modifier = Modifier.size(56.dp),
-            tint = MaterialTheme.colorScheme.outline
-        )
-        Spacer(Modifier.height(14.dp))
-        Text("输入书名或作者，一次搜遍所有书源", fontSize = 13.sp)
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "还没有书源？点右上角图标导入 Legado 书源 JSON",
-            fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
     }
 }
 
@@ -764,91 +671,38 @@ private fun JmCover(book: SourceBook, modifier: Modifier) {
 @Composable
 private fun ResultRow(book: SourceBook, grid: Boolean, count: Int, owned: Boolean, adding: Boolean,
     first: Boolean, last: Boolean, onAdd: () -> Unit, onClick: () -> Unit) {
-    val cover: @Composable () -> Unit = {
-            Box(
-                modifier = (if (grid) Modifier.fillMaxWidth().aspectRatio(.75f) else Modifier.size(54.dp, 72.dp))
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-            ) {
-                Text("✦\n" + book.name.take(4), Modifier.align(Alignment.Center),
-                    color = MaterialTheme.colorScheme.primary, fontSize = 10.sp, maxLines = 2)
-                if (book.sourceUrl == com.starreader.app.data.repo.JmComic.SITE) {
-                    JmCover(book, Modifier.fillMaxSize())
-                } else if (!book.coverUrl.isNullOrBlank()) {
-                    val imgCtx = LocalContext.current
-                    val request = remember(book.coverUrl, book.sourceUrl) {
-                        coil.request.ImageRequest.Builder(imgCtx)
-                            .data(book.coverUrl)
-                            .addHeader(
-                                "User-Agent",
-                                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-                            )
-                            .apply {
-                                if (book.sourceUrl.isNotBlank()) addHeader("Referer", book.sourceUrl)
-                            }
-                            .crossfade(true)
-                            .build()
-                    }
-                    AsyncImage(
-                        model = request,
-                        contentDescription = book.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+    CatalogEntry(book, grid, count, owned, adding, first, last, onAdd, onClick) {
+        if (book.sourceUrl == com.starreader.app.data.repo.JmComic.SITE) {
+            JmCover(book, Modifier.fillMaxSize())
+        } else if (!book.coverUrl.isNullOrBlank()) {
+            val imgCtx = LocalContext.current
+            val request = remember(book.coverUrl, book.sourceUrl) {
+                coil.request.ImageRequest.Builder(imgCtx)
+                    .data(book.coverUrl)
+                    .addHeader(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
                     )
-                }
+                    .apply {
+                        if (book.sourceUrl.isNotBlank()) addHeader("Referer", book.sourceUrl)
+                    }
+                    .crossfade(true)
+                    .build()
             }
-
-    }
-    val author = book.author.displayAuthor()
-    if (grid) {
-        Column(Modifier.padding(bottom = 12.dp).clickable(onClick = onClick)) {
-            Box {
-                cover()
-                if (count > 0) Text("$count 源", Modifier.align(Alignment.TopEnd).background(CircleUiTokens.PrimaryPurple,
-                    RoundedCornerShape(6.dp)).padding(4.dp), color = Color.White, fontSize = 10.sp)
-            }
-            Text(book.name, Modifier.padding(top = 4.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold)
-            if (author != null) Text(author, fontSize = 11.sp, maxLines = 1, color = CircleUiTokens.TextSecondary, overflow = TextOverflow.Ellipsis)
+            AsyncImage(
+                model = request,
+                contentDescription = book.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
         }
-        return
-    }
-    val top = if (first) 16.dp else 0.dp
-    val bottom = if (last) 16.dp else 0.dp
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(top, top, bottom, bottom))
-        .background(CircleUiTokens.CardBg).clickable(onClick = onClick)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 92.dp).padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            cover()
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(book.name, Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, lineHeight = 19.sp)
-                    if (count > 0) Text("$count 源", Modifier.background(CircleUiTokens.inset, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 6.dp), fontSize = 11.sp, color = CircleUiTokens.PrimaryDeep)
-                }
-                book.intro?.takeIf { it.isNotBlank() }?.let {
-                    Text(it.trim(), maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 12.sp,
-                        lineHeight = 16.sp, color = CircleUiTokens.TextSecondary)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(listOfNotNull(author, book.kind?.takeIf { it.isNotBlank() } ?: book.latestChapter?.takeIf { it.isNotBlank() }).joinToString(" · "),
-                        Modifier.weight(1f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = CircleUiTokens.TextMuted)
-                    Text(if (owned) "已在书架" else if (adding) "加入中" else "+ 书架",
-                        Modifier.clip(RoundedCornerShape(18.dp)).background(CircleUiTokens.inset)
-                            .clickable(enabled = !owned && !adding, onClick = onAdd).padding(horizontal = 9.dp, vertical = 3.dp),
-                        fontSize = 11.sp, lineHeight = 15.sp, color = if (owned) CircleUiTokens.TextMuted else CircleUiTokens.PrimaryDeep)
-                }
-            }
-        }
-        if (!last) androidx.compose.material3.HorizontalDivider(Modifier.padding(start = 74.dp), .5.dp, CircleUiTokens.CardBorder)
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BookActionDialog(
+    intro: String?, official: Boolean,
     openComic: (() -> Unit)?, comic: Boolean, onLogin: () -> Unit,
     book: SourceBook, variants: List<SourceBook>, owned: Boolean, onSwitch: (SourceBook) -> Unit,
     onDismiss: () -> Unit,
@@ -901,7 +755,7 @@ private fun BookActionDialog(
                 items(variants) { option -> GroupChip(option.sourceName, option == book) { onSwitch(option) } }
             }
             if (!comic) {
-            Text(book.name, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+            Text(book.name, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(4.dp))
             Text(
                 listOfNotNull(book.author.displayAuthor(),book.sourceName.takeIf { it.isNotBlank() }?.let { "来自 $it" }).joinToString(" · "),
@@ -910,20 +764,27 @@ private fun BookActionDialog(
             )
             Spacer(Modifier.height(10.dp))
             }
-            if (!book.intro.isNullOrBlank()) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        book.intro,
-                        fontSize = 12.sp,
-                        lineHeight = 19.sp,
-                        modifier = Modifier.padding(12.dp),
-                        maxLines = 6,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            if (official) {
+                Text((if (book.sourceUrl == BaoziComic.SITE) "包子漫画已下架本作章节。" else "") +
+                    "腾讯动漫官方阅读，目录可筛选免费章节，部分章节需登录或付费。",
+                    color = MaterialTheme.colorScheme.primary, fontSize = 13.sp, modifier = Modifier.padding(bottom = 10.dp))
+            }
+            if (!intro.isNullOrBlank()) {
+                var expanded by remember(book) { mutableStateOf(false) }
+                var expandable by remember(book, intro) { mutableStateOf(false) }
+                Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(intro, fontSize = 14.sp, lineHeight = 22.sp,
+                            maxLines = if (expanded) Int.MAX_VALUE else 6,
+                            overflow = TextOverflow.Ellipsis,
+                            onTextLayout = { if (!expanded) expandable = it.hasVisualOverflow })
+                        if (expandable || expanded) {
+                            TextButton(onClick = { expanded = !expanded }, modifier = Modifier.align(Alignment.End)) {
+                                Text(if (expanded) "收起简介" else "展开简介")
+                            }
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -944,22 +805,6 @@ private fun BookActionDialog(
             }
             Spacer(Modifier.height(24.dp))
         }
-    }
-}
-
-@Composable
-private fun GroupChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) AccentRed.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant
-    ) {
-        Text(
-            label,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            fontSize = 10.sp,
-            color = if (selected) AccentRed else MaterialTheme.colorScheme.onSurfaceVariant
-        )
     }
 }
 
@@ -1032,73 +877,74 @@ private fun SourceManageSheet(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = { showUrlDialog = true },
-                    modifier = Modifier.weight(1f)
-                ) { Text("订阅 URL", fontSize = 11.sp) }
-                OutlinedButton(
-                    onClick = { fileLauncher.launch(arrayOf("application/json", "*/*")) },
-                    modifier = Modifier.weight(1f)
-                ) { Text("本地文件", fontSize = 11.sp) }
-                OutlinedButton(
-                    onClick = {
-                        val text = clipboard.getText()?.text.orEmpty()
-                        if (text.isBlank()) {
-                            pasteText = ""
-                        } else {
-                            pasteText = text
-                        }
-                        showPasteDialog = true
-                    },
-                    modifier = Modifier.weight(1f)
-                ) { Text("粘贴导入", fontSize = 11.sp) }
-            }
-
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onTestAll, enabled = !testing && sources.isNotEmpty()) {
-                    if (testing) {
-                        CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.5.dp)
-                        Spacer(Modifier.width(6.dp))
-                    }
-                    Text("一键测活", fontSize = 11.sp)
-                }
-                OutlinedButton(onClick = onCleanInvalid, enabled = sources.isNotEmpty()) {
-                    Text("清理失效", fontSize = 11.sp)
-                }
-                OutlinedButton(onClick = onExport, enabled = sources.isNotEmpty()) {
-                    Text("导出分享", fontSize = 11.sp)
-                }
-            }
-
-            if (groups.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    item {
-                        GroupChip(
-                            label = "全部",
-                            selected = groupFilter == null,
-                            onClick = { onSelectGroup(null) }
-                        )
-                    }
-                    items(groups) { group ->
-                        GroupChip(
-                            label = group,
-                            selected = groupFilter == group,
-                            onClick = { onSelectGroup(group) }
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
-            HorizontalDivider()
-
             LazyColumn(modifier = Modifier.weight(1f)) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { showUrlDialog = true },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("订阅 URL", fontSize = 11.sp) }
+                        OutlinedButton(
+                            onClick = { fileLauncher.launch(arrayOf("application/json", "*/*")) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("本地文件", fontSize = 11.sp) }
+                        OutlinedButton(
+                            onClick = {
+                                val text = clipboard.getText()?.text.orEmpty()
+                                if (text.isBlank()) {
+                                    pasteText = ""
+                                } else {
+                                    pasteText = text
+                                }
+                                showPasteDialog = true
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("粘贴导入", fontSize = 11.sp) }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onTestAll, enabled = !testing && sources.isNotEmpty()) {
+                            if (testing) {
+                                CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.5.dp)
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text("一键测活", fontSize = 11.sp)
+                        }
+                        OutlinedButton(onClick = onCleanInvalid, enabled = sources.isNotEmpty()) {
+                            Text("清理失效", fontSize = 11.sp)
+                        }
+                        OutlinedButton(onClick = onExport, enabled = sources.isNotEmpty()) {
+                            Text("导出分享", fontSize = 11.sp)
+                        }
+                    }
+
+                    if (groups.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item {
+                                GroupChip(
+                                    label = "全部",
+                                    selected = groupFilter == null,
+                                    onClick = { onSelectGroup(null) }
+                                )
+                            }
+                            items(groups) { group ->
+                                GroupChip(
+                                    label = group,
+                                    selected = groupFilter == group,
+                                    onClick = { onSelectGroup(group) }
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    HorizontalDivider()
+                }
                 items(sources, key = { it.bookSourceUrl }) { source ->
                     Row(
                         modifier = Modifier
@@ -1174,20 +1020,19 @@ private fun SourceManageSheet(
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
                 }
-            }
-
-            if (sources.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        "还没有书源，从 URL / 文件 / 剪贴板导入 Legado 书源",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                if (sources.isEmpty()) item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "还没有书源，从 URL / 文件 / 剪贴板导入 Legado 书源",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -1223,7 +1068,7 @@ private fun SourceManageSheet(
             onDismissRequest = { showPasteDialog = false },
             title = { Text("粘贴书源 JSON") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(
                         "支持单个书源对象，或书源数组",
                         fontSize = 11.sp,

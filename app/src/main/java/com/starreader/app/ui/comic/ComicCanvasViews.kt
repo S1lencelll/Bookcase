@@ -26,9 +26,11 @@ private fun ComicPage(vm: ComicReaderViewModel, index: Int, width: Int, strip: B
     val frame = if (strip) Modifier.fillMaxWidth() else Modifier.fillMaxSize()
     val scale = if (strip) ContentScale.FillWidth else ContentScale.Fit
     @Composable fun placeholder(failed: Boolean) {
-        Box(Modifier.fillMaxWidth().height(240.dp),contentAlignment=Alignment.Center) {
+        val bounds = if (strip) Modifier.fillMaxWidth().height(240.dp) else Modifier.fillMaxSize()
+        Box(bounds, contentAlignment=Alignment.Center) {
+            if (!failed) com.starreader.app.ui.theme.LoadingSky(Modifier.matchParentSize(), index + 41, strip)
             if (failed) TextButton(onClick={retry++}) { Text("第 ${index+1} 页加载失败 · 点击重试",color=Color.White) }
-            else CircularProgressIndicator(Modifier.size(24.dp))
+            else CircularProgressIndicator(Modifier.size(24.dp),color=Color(0xFFD5CBFF))
         }
     }
     val trim = strip && vm.trim

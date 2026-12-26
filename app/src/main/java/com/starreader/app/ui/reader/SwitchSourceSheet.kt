@@ -1,8 +1,13 @@
 package com.starreader.app.ui.reader
 
+import androidx.compose.foundation.layout.navigationBarsPadding
 import com.starreader.app.ui.displayAuthor
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Source
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -53,6 +58,7 @@ fun SwitchSourceSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .fillMaxHeight(0.8f)
                 .padding(horizontal = 18.dp)
         ) {
@@ -92,11 +98,8 @@ fun SwitchSourceSheet(
                         .weight(1f),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        "没有找到其他可用书源",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    com.starreader.app.ui.components.StarEmptyState(Icons.Filled.Source, "没有找到其他可用书源",
+                        "可以去发现页检查已启用的书源，或稍后再试。", Modifier.verticalScroll(rememberScrollState()))
                 }
             } else {
                 LazyColumn(modifier = Modifier.weight(1f)) {

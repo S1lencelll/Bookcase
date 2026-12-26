@@ -28,31 +28,7 @@ object ChapterParser {
         val totalChars: Long
     )
 
-    private const val FALLBACK_CHARS_PER_SECTION = 4000
-
-    /** 没有自定义规则时的默认规则（与内置预设保持一致） */
-    val DEFAULT_RULES: List<ChapterRule> = listOf(
-        ChapterRule(
-            name = "常规网文（第X章）",
-            pattern = "^[\\s\\u3000]*第[\\s\\u3000]*[零一二三四五六七八九十百千万两〇0-9]+[\\s\\u3000]*[章回节卷集部篇话].*",
-            maxTitleLength = 45
-        ),
-        ChapterRule(
-            name = "轻小说 / 特殊章节",
-            pattern = "^[\\s\\u3000]*(序章|楔子|引子|幕间|间章|番外|后记|终章|尾声)([\\s\\u3000]|$|[:：\\-—·]).*",
-            maxTitleLength = 45
-        ),
-        ChapterRule(
-            name = "英文 / 数字序号",
-            pattern = "^[\\s\\u3000]*(Chapter[\\s\\u3000]+\\d+|Prologue|Epilogue|\\d{1,4}[\\.、][\\s\\u3000]*\\S+).*",
-            maxTitleLength = 45
-        ),
-        ChapterRule(
-            name = "Markdown / 符号分割",
-            pattern = "^[\\s\\u3000]*(#{1,3}[\\s\\u3000]+\\S+|===+.*===+).*",
-            maxTitleLength = 45
-        )
-    )
+    val DEFAULT_RULES = ChapterRules.DEFAULT_RULES
 
     /** 返回 null 表示合法；否则返回给用户看的中文错误 */
     fun validatePattern(pattern: String): String? {
@@ -74,18 +50,11 @@ object ChapterParser {
         val totalLength = file.length()
         if (totalLength <= 0L) return ParseResult(emptyList(), 0L)
 
-        val compiled = rules.mapNotNull { rule ->
-            runCatching { CompiledRule(rule, Regex(rule.pattern)) }.getOrNull()
-        }
+        val matcher = ChapterRules(rules)
+        if (!matcher.usable) return ParseResult(fallbackSplit(file, totalLength), countTotalChars(file))
 
-        if (compiled.isEmpty()) {
-            // 没有可用规则，直接按字数切
-            return ParseResult(fallbackSplit(file, totalLength), countTotalChars(file))
-        }
-
-        val maxTitleBytes = compiled.maxOf { it.rule.maxTitleLength.coerceIn(4, 200) } * 4
+        val maxTitleBytes = matcher.maxTitleBytes
         val titleStarts = ArrayList<Pair<Long, ChapterRange>>(512)
-        val ruleHitCounts = HashMap<String, Int>()
         var totalChars = 0L
 
         LineScanner(file).forEachLine { line ->
@@ -94,50 +63,25 @@ object ChapterParser {
             if (line.truncated || line.length == 0 || line.length > maxTitleBytes) return@forEachLine
 
             val text = String(line.bytes, 0, line.length, Charsets.UTF_8).trim()
-            if (text.isEmpty()) return@forEachLine
-
-            val hit = compiled.firstOrNull { candidate ->
-                text.length <= candidate.rule.maxTitleLength.coerceIn(4, 200) &&
-                    candidate.regex.containsMatchIn(text)
-            } ?: return@forEachLine
-
-            ruleHitCounts[hit.rule.name] = (ruleHitCounts[hit.rule.name] ?: 0) + 1
+            val hit = matcher.match(text) ?: return@forEachLine
             titleStarts.add(
                 line.startOffset to ChapterRange(
-                    title = cutTitle(text, hit.rule.maxTitleLength),
+                    title = text,
                     startOffset = line.startOffset,
                     endOffset = line.startOffset,
                     charCount = 0L,
-                    ruleName = hit.rule.name
+                    ruleName = hit.name
                 )
             )
         }
 
-        // 若主规则（第一条，如「常规网文（第X章）」）已稳定命中 >= 3 章，
-        // 则仅保留主规则与明确的特殊章节（序章/番外/后记/终章等），过滤掉正文里易误判的数字序号或符号行
-        val filteredStarts = if (compiled.size > 1) {
-            val primaryName = compiled.first().rule.name
-            val primaryHits = ruleHitCounts[primaryName] ?: 0
-            if (primaryHits >= 3) {
-                titleStarts.filter { (_, range) ->
-                    range.ruleName == primaryName ||
-                        range.ruleName == "轻小说 / 特殊章节"
-                }
-            } else {
-                titleStarts
-            }
-        } else {
-            titleStarts
-        }
-
+        val filteredStarts = matcher.filter(titleStarts) { it.second.ruleName }
         if (filteredStarts.size >= 2) {
             return ParseResult(buildRanges(filteredStarts, totalLength), totalChars)
         }
 
         return ParseResult(fallbackSplit(file, totalLength), totalChars)
     }
-
-    private class CompiledRule(val rule: ChapterRule, val regex: Regex)
 
     private fun buildRanges(
         starts: List<Pair<Long, ChapterRange>>,
@@ -164,7 +108,7 @@ object ChapterParser {
 
         LineScanner(file).forEachLine { line ->
             val chars = countChars(line.bytes, line.length)
-            if (segmentChars >= FALLBACK_CHARS_PER_SECTION && line.startOffset > segmentStart) {
+            if (segmentChars >= ChapterRules.FALLBACK_CHARS_PER_SECTION && line.startOffset > segmentStart) {
                 result.add(
                     ChapterRange(
                         title = "第 $index 节",
@@ -203,11 +147,6 @@ object ChapterParser {
             total += countChars(line.bytes, line.length)
         }
         return total
-    }
-
-    private fun cutTitle(text: String, limit: Int): String {
-        val safeLimit = limit.coerceIn(4, 200)
-        return if (text.length <= safeLimit) text else text.substring(0, safeLimit) + "…"
     }
 
     /** UTF-8 字符数 = 非续字节（非 0b10xxxxxx）的个数 */

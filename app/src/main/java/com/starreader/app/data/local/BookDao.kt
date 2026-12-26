@@ -7,6 +7,8 @@ import androidx.room.Query
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
+data class ShelfMembership(val id: Long, val groupName: String)
+
 @Dao
 interface BookDao {
     @Query("UPDATE books SET markedFinished = :finished WHERE id IN (:ids)")
@@ -54,11 +56,14 @@ interface BookDao {
     @Query("UPDATE books SET coverPath = :coverPath, coverImagePath = NULL WHERE id = :bookId")
     suspend fun setCover(bookId: Long, coverPath: String?)
 
-    @Query("UPDATE books SET groupName = :groupName WHERE id = :bookId")
-    suspend fun setGroup(bookId: Long, groupName: String)
+    @Query("SELECT id, groupName FROM books WHERE id IN (:bookIds) AND $BOOK_IS_COMIC = :isComic")
+    suspend fun groupMembership(isComic: Boolean, bookIds: List<Long>): List<ShelfMembership>
 
-    @Query("UPDATE books SET groupName = :groupName WHERE id IN (:bookIds)")
-    suspend fun setGroupBatch(bookIds: List<Long>, groupName: String)
+    @Query("UPDATE books SET groupName = :groupName WHERE id IN (:bookIds) AND $BOOK_IS_COMIC = :isComic")
+    suspend fun setGroupBatch(bookIds: List<Long>, isComic: Boolean, groupName: String)
+
+    @Query("UPDATE books SET groupName = :groupName WHERE id IN (:bookIds) AND $BOOK_IS_COMIC = :isComic AND groupName = :target")
+    suspend fun restoreGroupBatch(bookIds: List<Long>, isComic: Boolean, groupName: String, target: String): Int
 
     @Query("DELETE FROM books WHERE id IN (:bookIds)")
     suspend fun deleteBatch(bookIds: List<Long>)

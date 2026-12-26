@@ -1,5 +1,7 @@
 package com.starreader.app.ui.reader
 
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -84,6 +86,7 @@ fun AiToolsSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
+                .navigationBarsPadding().imePadding()
                 .verticalScroll(rememberScrollState())
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -105,7 +108,7 @@ fun AiToolsSheet(
                 )
             }
             Text(
-                "只把已读内容交给模型，不会剧透后面",
+                "伴读默认读到当前段落，可在发送前预览原文范围",
                 fontSize = 10.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 3.dp, bottom = 8.dp)
@@ -115,7 +118,7 @@ fun AiToolsSheet(
             ToolRow(
                 icon = Icons.Filled.AutoAwesome,
                 title = "问 AI 伴读",
-                subtitle = "带着当前章节上下文聊天",
+                subtitle = "精读本段、梳理人物关系与故事时间线",
                 onClick = {
                     onDismiss()
                     onAskAi()
@@ -131,7 +134,7 @@ fun AiToolsSheet(
             ToolRow(
                 icon = Icons.Filled.Groups,
                 title = "人物卡",
-                subtitle = "从已读章节整理人物与关系",
+                subtitle = "查看人物概况、别名与关系图",
                 onClick = {
                     onDismiss()
                     onOpenCharacters()

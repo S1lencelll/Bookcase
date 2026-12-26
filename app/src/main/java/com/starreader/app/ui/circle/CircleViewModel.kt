@@ -32,6 +32,9 @@ data class CircleUiState(
     val filter: CircleFeedFilter = CircleFeedFilter.ALL,
     val profiles: List<CircleProfile> = emptyList(),
     val posts: List<CirclePost> = emptyList(),
+    val board: Map<String,CircleInvite> = emptyMap(),
+    val boardError:String? = null, val boardBusy:Boolean = false,
+    val weekError:String? = null, val weekBusy:Boolean = false,
     val refreshing: Boolean = false,
     val loadingMore: Boolean = false,
     val hasMore: Boolean = true,
@@ -71,6 +74,23 @@ class CircleViewModel(application: Application) : AndroidViewModel(application) 
 
     val shelfBooks: StateFlow<List<BookEntity>> = container.database.bookDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    internal val connected=kotlinx.coroutines.flow.MutableStateFlow(false)
+    internal val liveTick=kotlinx.coroutines.flow.MutableStateFlow(0L)
+    internal suspend fun realtime(cfg:CircleCloudConfig,me:CircleIdentity) {
+        var retry=5000L
+        while(true) {
+            try {
+                api.live(cfg,me).collect { event ->
+                    if(event=="ready") { connected.value=true;retry=5000L }
+                    liveTick.value++
+                }
+            } catch(e:kotlinx.coroutines.CancellationException) { throw e }
+            catch(_:Exception) { /* 网络或反向代理不支持长连接时保留轮询 */ }
+            finally { connected.value=false }
+            kotlinx.coroutines.delay(retry)
+            retry=(retry*2).coerceAtMost(120000L)
+        }
+    }
 
     private val _uiState = MutableStateFlow(CircleUiState())
     val uiState: StateFlow<CircleUiState> = _uiState.asStateFlow()
@@ -196,6 +216,11 @@ class CircleViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update { it.copy(busyAuth = false, error = null) }
                     _message.value = "欢迎回来，${auth.profile.nickname} ✨"
                     refresh()
+                    val session = store.getIdentity()
+                    if (session.userId == auth.profile.userId) launch(kotlinx.coroutines.Dispatchers.IO) {
+                        com.starreader.app.data.circle.CircleSocial(getApplication(),cfg,session.userId)
+                            .restoreOnLogin { api.cloud(cfg,session) }
+                    }
                 }
                 .onFailure { e ->
                     _uiState.update { it.copy(busyAuth = false, error = e.message) }
@@ -476,7 +501,9 @@ class CircleViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private suspend fun decorate(cfg: CircleCloudConfig, me: CircleIdentity, posts: List<CirclePost>): List<CirclePost> {
+        var reactions = emptyMap<String,com.starreader.app.data.circle.PostReactions>()
         val previews = coroutineScope {
+            val likes = async { api.reactions(cfg,me,posts.map { it.id }) }
             val batch = async { api.votes(cfg,me,posts) }
             val comments = api.previews(cfg, me.authToken, posts.map { it.id }).getOrNull().orEmpty()
             batch.await().onSuccess { totals ->
@@ -484,9 +511,10 @@ class CircleViewModel(application: Application) : AndroidViewModel(application) 
                     state.copy(votes=state.votes + totals.filterKeys { it !in state.voting })
                 }
             }
+            reactions = likes.await().getOrNull().orEmpty()
             comments
         }
-        return posts.map { it.copy(isLikedByMe = it.id in likedIds, preview = previews[it.id].orEmpty()) }
+        return posts.map { it.copy(isLikedByMe = it.id in likedIds, preview = previews[it.id].orEmpty(), reactions=reactions[it.id] ?: it.reactions) }
     }
 
     private fun showFirst(cfg: CircleCloudConfig, me: CircleIdentity, page: List<CirclePost>, request: Int): List<CirclePost> {
@@ -496,7 +524,7 @@ class CircleViewModel(application: Application) : AndroidViewModel(application) 
                 state.copy(posts = state.posts.map { post ->
                     val fresh = loaded[post.id]
                     if (fresh == null || fresh.commentsCount != post.commentsCount) post
-                    else post.copy(preview = fresh.preview)
+                    else post.copy(preview = fresh.preview, reactions = if (post.id in likesInFlight) post.reactions else fresh.reactions)
                 })
             }
         }
@@ -532,6 +560,51 @@ class CircleViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /** 下拉刷新（好友在读 + 首屏动态 + 已赞集合） */
+    fun loadBoard() = viewModelScope.launch {
+        val me = identity.value
+        val cfg = config.value ?: return@launch
+        if (!me.isJoined) return@launch
+        val result = api.bulletins(cfg,me)
+        if (identity.value.userId==me.userId && config.value==cfg)
+            result.onSuccess { rows -> _uiState.update { it.copy(board=rows) } }
+    }
+
+    fun saveBoard(note:String, topic:String, done:()->Unit) = viewModelScope.launch {
+        val cfg = config.value ?: return@launch
+        val me = identity.value
+        val rows = uiState.value.board
+        _uiState.update { it.copy(boardBusy=true,boardError=null) }
+        val result = runCatching {
+            for ((key,value) in mapOf("announcement" to note, "weekly_topic" to topic)) {
+                val item=rows.getValue(key)
+                if (item.value!=value) api.setBulletin(cfg,me,item,value).getOrThrow()
+            }
+        }
+        _uiState.update { it.copy(boardBusy=false,boardError=result.exceptionOrNull()?.message) }
+        loadBoard()
+        if(result.isSuccess) done()
+    }
+
+    fun syncWeek(enabled:Boolean, automatic:Boolean=false) {
+        val me = identity.value
+        val cfg = config.value ?: return
+        val previous=uiState.value.profiles.firstOrNull { it.userId==me.userId }?.weekly ?: return
+        if(uiState.value.weekBusy || !me.isJoined || (automatic && ReadingWeek.parse(previous)==null)) return
+        _uiState.update { it.copy(weekBusy=true,weekError=null) }
+        viewModelScope.launch {
+            val result=runCatching {
+                val raw=if(enabled) ReadingWeek.collect(container.database.readingLogDao()).encode() else ""
+                if(raw!=previous) api.updateWeek(cfg,me,raw).getOrThrow()
+                raw
+            }
+            if (identity.value.userId!=me.userId || config.value!=cfg) return@launch
+            _uiState.update { current ->
+                current.copy(weekBusy=false,weekError=if(automatic) null else result.exceptionOrNull()?.message,
+                    profiles=current.profiles.map { if(it.userId==me.userId && result.isSuccess) it.copy(weekly=result.getOrThrow()) else it })
+            }
+        }
+    }
+
     fun refresh() {
         val request = ++generation
         loadInbox()
@@ -587,6 +660,8 @@ class CircleViewModel(application: Application) : AndroidViewModel(application) 
                         error = err
                     )
                 }
+                syncWeek(true, automatic=true)
+                loadBoard()
             }
         }
     }
@@ -687,15 +762,16 @@ class CircleViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun toggleLike(post: CirclePost) {
+    fun toggleLike(post: CirclePost, reaction:String?=null) {
         if (!likesInFlight.add(post.id)) return
         viewModelScope.launch {
             val cfg = store.getCloudConfig()
             val me = store.getIdentity()
             if (!me.isJoined || me.authToken.isBlank()) return@launch
 
-            val targetLiked = !post.isLikedByMe
-            val delta = if (targetLiked) 1 else -1
+            val replacing=post.isLikedByMe && reaction!=null
+            val targetLiked = !post.isLikedByMe || replacing
+            val delta = if(replacing) 0 else if (targetLiked) 1 else -1
             likedIds = if (targetLiked) likedIds + post.id else likedIds - post.id
             applyPostUpdate(post.id) {
                 it.copy(
@@ -704,17 +780,23 @@ class CircleViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
 
-            val result = if (targetLiked) {
-                api.likePost(cfg, me.authToken, post.id, me.userId)
+            val result = if (replacing) api.react(cfg,me,post.id,requireNotNull(reaction))
+            else if (targetLiked) {
+                api.likePost(cfg, me.authToken, post.id, me.userId,reaction ?: "star")
             } else {
                 api.unlikePost(cfg, me.authToken, post.id, me.userId)
             }
-            if (result.isSuccess && targetLiked) notify(cfg,me,post.userId,"like",post.id,post.content)
+            if (result.isSuccess) {
+                if(targetLiked && !replacing) notify(cfg,me,post.userId,"like",post.id,post.content)
+                api.reactions(cfg,me,listOf(post.id)).onSuccess { rows ->
+                    applyPostUpdate(post.id) { it.copy(reactions=rows[post.id] ?: com.starreader.app.data.circle.PostReactions()) }
+                }
+            }
             result.onFailure { e ->
-                likedIds = if (targetLiked) likedIds - post.id else likedIds + post.id
+                likedIds = if (post.isLikedByMe) likedIds + post.id else likedIds - post.id
                 applyPostUpdate(post.id) {
                     it.copy(
-                        isLikedByMe = !targetLiked,
+                        isLikedByMe = post.isLikedByMe,
                         likesCount = (it.likesCount - delta).coerceAtLeast(0)
                     )
                 }
@@ -734,6 +816,7 @@ class CircleViewModel(application: Application) : AndroidViewModel(application) 
         content: String,
         spoilerText: String,
         extras: PostExtras,
+        editing:CirclePost?=null,
         onPublished: () -> Unit
     ) {
         if (_uiState.value.busyPost) return
@@ -746,9 +829,23 @@ class CircleViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(busyPost = true) }
             val cfg = store.getCloudConfig()
             val me = store.getIdentity()
-            val remoteCover = bookCover.trim().takeIf {
-                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
-            }.orEmpty()
+            val remoteCover = com.starreader.app.data.circle.CircleCover.forPost(
+                bookCover, shelfBooks.value, bookTitle, bookAuthor)
+            if(editing!=null) {
+                val updated=editing.copy(bookTitle=bookTitle,bookAuthor=bookAuthor,
+                    bookCover=if(bookCover==editing.bookCover) bookCover else remoteCover,rating=rating,
+                    tags=tags,content=content,spoilerText=spoilerText,workKey=CircleWork(bookTitle,bookAuthor,"漫画" in tags).key)
+                api.editPost(cfg,me,updated).onSuccess { row ->
+                    applyPostUpdate(row.id) { row.copy(preview=it.preview,isLikedByMe=it.isLikedByMe,reactions=it.reactions) }
+                    val previous=mentionMembers(editing.content,_uiState.value.profiles).map { it.userId }.toSet()
+                    mentionMembers(content,_uiState.value.profiles).filterNot { it.userId in previous }
+                        .forEach { notify(cfg,me,it.userId,"mention",row.id,content) }
+                    onPublished()
+                    _message.value="动态已更新"
+                }.onFailure { _message.value=it.message ?: "保存失败" }
+                _uiState.update { it.copy(busyPost=false) }
+                return@launch
+            }
             api.createPost(
                 config = cfg,
                 authToken = me.authToken,
@@ -765,6 +862,7 @@ class CircleViewModel(application: Application) : AndroidViewModel(application) 
                 authorAvatarKey = me.avatarKey,
                 extras = extras.copy(workKey=CircleWork(bookTitle,bookAuthor,"漫画" in tags).key), resolver = getApplication<Application>().contentResolver
             ).onSuccess { created ->
+                mentionMembers(content,_uiState.value.profiles).forEach { notify(cfg,me,it.userId,"mention",created.id,content) }
                 if (created.pollOptions.isNotEmpty()) _uiState.update {
                     it.copy(votes=it.votes+(created.id to VoteSummary(List(created.pollOptions.size){0},null)))
                 }
@@ -869,8 +967,10 @@ class CircleViewModel(application: Application) : AndroidViewModel(application) 
                 myNickname = me.nickname,
                 myAvatarKey = me.avatarKey
             ).onSuccess { comment ->
-                if (reply != null) notify(cfg,me,reply.userId,"reply",postId,text,comment.id)
-                else notify(cfg,me,author,"comment",postId,text,comment.id)
+                val mentioned=mentionMembers(text,_uiState.value.profiles).map { it.userId }
+                mentioned.forEach { notify(cfg,me,it,"mention",postId,text,comment.id) }
+                if(reply!=null && reply.userId !in mentioned) notify(cfg,me,reply.userId,"reply",postId,text,comment.id)
+                if(reply==null && author !in mentioned) notify(cfg,me,author,"comment",postId,text,comment.id)
                 _uiState.update { state ->
                     val nextComments = if (state.detailPost?.id == postId) state.comments + comment else state.comments
                     state.copy(sendingComment = false, comments = nextComments)

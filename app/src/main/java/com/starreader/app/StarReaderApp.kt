@@ -78,6 +78,7 @@ class StarReaderApp : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        com.starreader.app.service.CrawlerForegroundService.removeNotification(this)
         val process = ProcessLifecycleOwner.get()
         process.lifecycleScope.launch {
             process.repeatOnLifecycle(Lifecycle.State.STARTED) {

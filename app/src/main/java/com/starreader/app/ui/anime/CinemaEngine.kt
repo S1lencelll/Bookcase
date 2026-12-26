@@ -11,6 +11,13 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -166,19 +173,73 @@ internal object CinemaEngine {
             .followSslRedirects(false).build()
     }
 
-    fun sources(context: Context) = DefaultDataSource.Factory(context, OkHttpDataSource.Factory(http))
+    private var cache: SimpleCache? = null
 
-    fun builder(ctx: Context, options: PlaybackOptions): ExoPlayer.Builder {
+    @Synchronized
+    private fun videoCache(ctx: Context) = cache ?: SimpleCache(
+        ctx.cacheDir.resolve("public-video"), LeastRecentlyUsedCacheEvictor(128L * 1024 * 1024),
+        StandaloneDatabaseProvider(ctx.applicationContext)
+    ).also { cache = it }
+
+    fun sources(context: Context, pageOrigin: String? = null): DataSource.Factory {
+        val app = context.applicationContext
+        val network = DefaultDataSource.Factory(app, OkHttpDataSource.Factory(http).apply {
+            pageOrigin?.let { setDefaultRequestProperties(mapOf("Referer" to it)) }
+        })
+        // Session-bound streams, manifests, live segments and keys stay out of persistent caching.
+        if (pageOrigin != null) return network
+        return DataSource.Factory {
+            object : DataSource {
+                private val listeners = mutableListOf<TransferListener>()
+                private var delegate: DataSource? = null
+                override fun addTransferListener(listener: TransferListener) {
+                    listeners.add(listener)
+                    delegate?.addTransferListener(listener)
+                }
+                override fun open(spec: DataSpec): Long {
+                    val uri = spec.uri
+                    val eligible = uri.scheme == "https" && uri.encodedUserInfo == null &&
+                        uri.encodedQuery == null && spec.httpMethod == DataSpec.HTTP_METHOD_GET &&
+                        spec.httpRequestHeaders.isEmpty() && uri.path.orEmpty().endsWith(".mp4", true)
+                    val source = if (eligible) runCatching {
+                        CacheDataSource.Factory().setCache(videoCache(app)).setUpstreamDataSourceFactory(network)
+                            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR).createDataSource()
+                    }.getOrNull() else null
+                    val selected = source ?: network.createDataSource()
+                    delegate = selected
+                    listeners.forEach(selected::addTransferListener)
+                    return selected.open(spec)
+                }
+                override fun getUri() = delegate?.uri
+                override fun getResponseHeaders() = delegate?.responseHeaders.orEmpty()
+                override fun read(buffer: ByteArray, offset: Int, length: Int) =
+                    requireNotNull(delegate).read(buffer, offset, length)
+                override fun close() {
+                    val current = delegate
+                    delegate = null
+                    current?.close()
+                }
+            }
+        }
+    }
+
+    fun tourPlayer(ctx: Context) = ExoPlayer.Builder(ctx)
+        .setMediaSourceFactory(DefaultMediaSourceFactory(sources(ctx)))
+        .setLoadControl(DefaultLoadControl.Builder()
+            .setBufferDurationsMs(12_000, 35_000, 600, 1600).build())
+        .build()
+
+    fun builder(ctx: Context, options: PlaybackOptions, pageOrigin: String? = null): ExoPlayer.Builder {
         val renderers = object : DefaultRenderersFactory(ctx) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean) =
                 DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(LevelProcessor(options.leveler)))
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams).build()
         }
         val buffer = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 50_000, 900, 1800)
-            .setBackBuffer(12_000, true)
+            .setBufferDurationsMs(25_000, 60_000, 750, 2500)
+            .setBackBuffer(15_000, true)
             .build()
         return ExoPlayer.Builder(ctx,renderers).setLoadControl(buffer)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(sources(ctx)))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(sources(ctx, pageOrigin)))
     }
 }

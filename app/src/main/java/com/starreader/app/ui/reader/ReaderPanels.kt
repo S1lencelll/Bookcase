@@ -1,6 +1,11 @@
 package com.starreader.app.ui.reader
 
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.imePadding
 import com.starreader.app.ui.components.StarSegmentedPill
+import com.starreader.app.ui.components.StarEmptyState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.layout.heightIn
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -90,6 +95,7 @@ import com.starreader.app.data.prefs.PageMode
 import com.starreader.app.data.prefs.ReaderFontPreset
 import com.starreader.app.data.prefs.ReaderPreferences
 import com.starreader.app.data.prefs.ReaderSettings
+import com.starreader.app.data.prefs.ReaderTheme
 import com.starreader.app.data.prefs.ReaderThemes
 import com.starreader.app.data.repo.BookSearchHit
 import com.starreader.app.ui.theme.SparkleIcon
@@ -153,6 +159,7 @@ fun TocSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding().imePadding()
                 .fillMaxHeight(0.82f)
                 .padding(horizontal = 18.dp)
         ) {
@@ -275,58 +282,58 @@ fun TocSheet(
                         )
                     }
                 }
-            }
-
-            if (isWebNovel) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onRefreshToc,
-                        enabled = !refreshingToc,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(if (refreshingToc) "刷新中…" else "刷新追更", fontSize = 12.sp)
+                if (isWebNovel) item(key = "chapter_actions") {
+                    Column(Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onRefreshToc,
+                                    enabled = !refreshingToc,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(if (refreshingToc) "刷新中…" else "刷新追更", fontSize = 12.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = onCacheNext,
+                                    enabled = !offlineCaching,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(if (offlineCaching) "缓存中…" else "缓存后续 50 章", fontSize = 12.sp)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onSwitchSource,
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("一键换源", fontSize = 12.sp) }
+                                OutlinedButton(
+                                    onClick = onExportTxt,
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("导出 TXT", fontSize = 12.sp) }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { showRangeDialog = true },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("自定义区间", fontSize = 12.sp) }
+                            }
                     }
-                    OutlinedButton(
-                        onClick = onCacheNext,
-                        enabled = !offlineCaching,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(if (offlineCaching) "缓存中…" else "缓存后续 50 章", fontSize = 12.sp)
-                    }
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onSwitchSource,
-                        modifier = Modifier.weight(1f)
-                    ) { Text("一键换源", fontSize = 12.sp) }
-                    OutlinedButton(
-                        onClick = onExportTxt,
-                        modifier = Modifier.weight(1f)
-                    ) { Text("导出 TXT", fontSize = 12.sp) }
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { showRangeDialog = true },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("自定义区间", fontSize = 12.sp) }
                 }
             }
-
             Spacer(Modifier.height(16.dp))
         }
     }
@@ -336,7 +343,7 @@ fun TocSheet(
             onDismissRequest = { showRangeDialog = false },
             title = { Text("自定义缓存区间") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text("本书共 ${chapters.size} 章", fontSize = 11.sp)
                     Spacer(Modifier.height(8.dp))
                     androidx.compose.material3.OutlinedTextField(
@@ -383,7 +390,15 @@ fun BookSearchSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var query by remember { mutableStateOf("") }
+    var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var submitted by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    fun search() {
+        if (query.isBlank() || searching) return
+        focusManager.clearFocus()
+        submitted = query.trim()
+        onSearch(submitted)
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -393,6 +408,7 @@ fun BookSearchSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding().imePadding()
                 .fillMaxHeight(0.8f)
                 .padding(horizontal = 18.dp)
         ) {
@@ -409,6 +425,8 @@ fun BookSearchSheet(
                     modifier = Modifier.weight(1f),
                     placeholder = { Text("输入人名、情节或关键词") },
                     singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { search() }),
                     trailingIcon = {
                         if (query.isNotEmpty()) {
                             IconButton(onClick = { query = "" }) {
@@ -425,8 +443,8 @@ fun BookSearchSheet(
                     shape = RoundedCornerShape(12.dp)
                 )
                 Spacer(Modifier.width(8.dp))
-                Button(onClick = { onSearch(query) }, enabled = query.isNotBlank() && !searching) {
-                    Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                Button(onClick = ::search, enabled = query.isNotBlank() && !searching) {
+                    Icon(Icons.Filled.Search, contentDescription = "搜索全书", modifier = Modifier.size(18.dp))
                 }
             }
 
@@ -449,18 +467,18 @@ fun BookSearchSheet(
                     }
                 }
 
-                hits.isEmpty() -> {
+                hits.isEmpty() || submitted.isEmpty() || submitted != query.trim() -> {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = if (query.isBlank()) "输入关键词后点击搜索按钮" else "没有找到匹配内容",
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        val noResults = submitted.isNotEmpty() && query.trim() == submitted
+                        StarEmptyState(Icons.Filled.Search,
+                            if (noResults) "没有找到匹配内容" else "查找书中片段",
+                            if (noResults) "把关键词缩短一些再试试。" else "输入人名或一句话，点搜索定位到原文。",
+                            Modifier.verticalScroll(rememberScrollState()))
                     }
                 }
 
@@ -513,6 +531,7 @@ fun BookSearchSheet(
 fun SettingsSheet(
     rate: Int, changeRate: (Int) -> Unit,
     settings: ReaderSettings,
+    activeTheme: ReaderTheme,
     onDismiss: () -> Unit,
     onChineseConvertModeChange: (com.starreader.app.data.prefs.ChineseConvertMode) -> Unit,
     onChineseConvertOverrideChange: (Boolean) -> Unit,
@@ -529,6 +548,7 @@ fun SettingsSheet(
     onFollowSystemDarkChange: (Boolean) -> Unit,
     onPaperTextureChange: (Boolean) -> Unit = {},
     onVolumeKeyTurnChange: (Boolean) -> Unit,
+    onReadingStatusChange: (Boolean) -> Unit,
     onFontPresetChange: (ReaderFontPreset) -> Unit,
     onPickCustomFont: () -> Unit,
     onResetCustomFont: () -> Unit,
@@ -553,6 +573,7 @@ fun SettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding().imePadding()
                 .fillMaxHeight(0.86f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp, vertical = 4.dp),
@@ -620,7 +641,7 @@ fun SettingsSheet(
                 }
             }
 
-            // 卡片 1：屏幕亮度与 8 款护眼背景主题（2 行 × 4 列对称网格）
+            // 普通主题色板与动态背景预览
             SettingsGroupCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SectionLabel("屏幕亮度")
@@ -642,15 +663,24 @@ fun SettingsSheet(
                 )
                 Spacer(Modifier.height(10.dp))
                 SectionLabel("背景主题")
+                ToggleRow("跟随应用深浅色", settings.followSystemDark, onFollowSystemDarkChange)
+                if (settings.followSystemDark) {
+                    Text(
+                        "日间 · ${settings.effectiveTheme(false).label}    夜间 · ${settings.effectiveTheme(true).label}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ReaderThemes.all.chunked(4).forEachIndexed { rowIdx, rowThemes ->
+                    ReaderThemes.all.filterNot { it.starlight }.chunked(4).forEach { rowThemes ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            rowThemes.forEachIndexed { colIdx, theme ->
-                                val index = rowIdx * 4 + colIdx
-                                val selected = settings.themeIndex == index
+                            rowThemes.forEach { theme ->
+                                val index = ReaderThemes.all.indexOf(theme)
+                                val selected = activeTheme == theme
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
@@ -696,6 +726,24 @@ fun SettingsSheet(
                             repeat(4 - rowThemes.size) {
                                 Spacer(Modifier.weight(1f))
                             }
+                        }
+                    }
+                    val sky = ReaderThemes.all.first { it.starlight }
+                    val shape = RoundedCornerShape(16.dp)
+                    Box(Modifier.fillMaxWidth().clip(shape)
+                        .then(if (activeTheme.starlight) Modifier.border(2.dp, StarGradient, shape) else Modifier)
+                        .background(Brush.horizontalGradient(listOf(Color(sky.backgroundArgb), Color(0xFF453770))))
+                        .clickable { onThemeChange(ReaderThemes.all.indexOf(sky)) }) {
+                        com.starreader.app.ui.theme.Starfield(Modifier.matchParentSize(), 22, 123, .85f)
+                        Row(Modifier.fillMaxWidth().padding(16.dp, 12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            SparkleIcon(Modifier.size(19.dp), color = StarGold)
+                            Spacer(Modifier.width(10.dp))
+                            Text(sky.label, color = Color.White, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.width(10.dp))
+                            Text("书页两侧轻柔闪烁",
+                                modifier = Modifier.weight(1f), color = Color(0xFFE2DBFF), fontSize = 12.sp)
+                            if (activeTheme.starlight) Icon(Icons.Filled.Check, "已选中", tint = StarGold)
                         }
                     }
                 }
@@ -760,6 +808,7 @@ fun SettingsSheet(
                         )
                     }
                 }
+                ToggleRow("页脚显示时间和电量", settings.showReadingStatus, onReadingStatusChange)
                 ToggleRow("音量键翻页（听书时自动调音量）", settings.volumeKeyTurnPage, onVolumeKeyTurnChange)
                 if(settings.pageMode == PageMode.SCROLL) {
                     SectionLabel("自动滚屏 · 本次阅读")
@@ -874,8 +923,6 @@ fun SettingsSheet(
                 ToggleRow("首行缩进两字", settings.firstLineIndent, onFirstLineIndentChange)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 ToggleRow("阅读时屏幕常亮", settings.keepScreenOn, onKeepScreenOnChange)
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                ToggleRow("跟随系统深色模式", settings.followSystemDark, onFollowSystemDarkChange)
             }
             }
 
@@ -904,11 +951,13 @@ private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .toggleable(checked, role = androidx.compose.ui.semantics.Role.Switch, onValueChange = onCheckedChange)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(label, fontSize = 13.sp, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 
@@ -931,6 +980,7 @@ fun BookmarkSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .fillMaxHeight(0.7f)
                 .padding(horizontal = 18.dp)
         ) {
@@ -948,23 +998,24 @@ fun BookmarkSheet(
                         .weight(1f),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        "还没有书签，阅读时点右上角书签图标即可添加",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 13.sp
-                    )
+                    StarEmptyState(Icons.Filled.BookmarkBorder, "还没有书签",
+                        "阅读时点右上角的书签图标，就能把这一页留在这里。",
+                        Modifier.verticalScroll(rememberScrollState()))
                 }
             } else {
-                LazyColumn(modifier = Modifier.weight(1f)) {
+                LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     itemsIndexed(bookmarks, key = { _, item -> item.id }) { _, bookmark ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
                                 .clickable { onSelect(bookmark) }
-                                .padding(vertical = 12.dp, horizontal = 6.dp),
+                                .padding(start = 12.dp, top = 12.dp, bottom = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Icon(Icons.Filled.BookmarkBorder, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
@@ -999,7 +1050,6 @@ fun BookmarkSheet(
                                 )
                             }
                         }
-                        HorizontalDivider()
                     }
                 }
             }

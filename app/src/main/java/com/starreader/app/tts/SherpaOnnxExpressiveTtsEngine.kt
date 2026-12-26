@@ -246,7 +246,7 @@ class SherpaOnnxExpressiveTtsEngine(
         val initResult = initialize(config)
         if (initResult.isFailure) return@withContext initResult
 
-        val slot = if (roleType == TtsRoleType.DIALOGUE) RoleSlot.FEMALE_YOUNG else RoleSlot.NARRATOR
+        val slot = if (roleType == TtsRoleType.DIALOGUE) RoleSlot.DEFAULT_DIALOGUE else RoleSlot.NARRATOR
         val seg = TtsSegment(text, roleType, slot, TtsEmotion.NEUTRAL, 1.0f, 1.0f, 0L, 0)
         val generated = withContext(inferDispatcher) {
             val tts = offlineTts ?: return@withContext null
@@ -337,7 +337,7 @@ class SherpaOnnxExpressiveTtsEngine(
     private fun resolveSingleSpeakerPitch(segment: TtsSegment): Float {
         val rolePitch = when (segment.roleSlot) {
             RoleSlot.NARRATOR -> 1.00f
-            RoleSlot.FEMALE_YOUNG -> 1.05f
+            RoleSlot.DEFAULT_DIALOGUE, RoleSlot.FEMALE_YOUNG -> 1.05f
             RoleSlot.FEMALE_MATURE -> 1.02f
             RoleSlot.MALE_YOUNG -> 0.99f
             RoleSlot.MALE_ELDER -> 0.95f

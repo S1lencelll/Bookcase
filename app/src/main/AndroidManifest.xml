@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -12,6 +16,8 @@
 
     <!-- Android 11+ 包可见性声明：允许查询系统已安装的文字转语音(TTS)引擎，否则 TextToSpeech 会初始化失败 -->
     <queries>
+        <package android:name="com.netease.cloudmusic" />
+        <package android:name="com.tencent.qqmusic" />
         <package android:name="com.mg.tool.p3" />
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
@@ -29,6 +35,9 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/Theme.StarReader">
 
+        <activity android:name=".ui.profile.TourActivity" android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
         <activity android:name=".ui.anime.AnimePlayerActivity" android:supportsPictureInPicture="true" android:resizeableActivity="true"
             android:exported="false" android:theme="@android:style/Theme.Material.NoActionBar"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
@@ -51,6 +60,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="content" />
                 <data android:scheme="file" />
+                <data android:mimeType="audio/*" />
                 <data android:mimeType="text/plain" />
                 <data android:mimeType="application/epub+zip" />
                 <data android:mimeType="application/pdf" />
@@ -97,6 +107,25 @@
         </activity>
 
         <service
+            android:name=".data.music.MusicService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <!-- Only used to authorize MediaSessionManager. No notification content is needed. -->
+        <service
+            android:name=".data.music.CloudSessionListener"
+            android:label="星光音乐 · 网易云播放联动"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+            <meta-data android:name="android.service.notification.default_filter_types" android:value="" />
+            <meta-data android:name="android.service.notification.disabled_filter_types"
+                android:value="conversations|alerting|silent|ongoing" />
+        </service>
+
+        <service
             android:name=".tts.TtsService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
@@ -106,6 +135,11 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <provider
+            android:name=".ui.starlight.StudioAssets"
+            android:authorities="${applicationId}.studio"
+            android:exported="false"
+            android:grantUriPermissions="false" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

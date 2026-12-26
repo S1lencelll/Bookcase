@@ -1,5 +1,7 @@
 package com.starreader.app.ui.reader
 
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.imePadding
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -93,6 +95,7 @@ fun RuleSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding().imePadding()
                 .fillMaxHeight(0.9f)
         ) {
             if (state.inEditor) {
@@ -142,47 +145,50 @@ private fun RuleList(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "开启需要的规则后，点击下方按钮即可按新规则重新切分当前书籍目录。",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(10.dp))
-        Surface(
-            onClick = onApplyEnabled,
-            enabled = applyingRuleId == null,
-            shape = RoundedCornerShape(12.dp),
-            color = Color.Transparent,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(StarGradientHorizontal, RoundedCornerShape(12.dp))
-                    .padding(vertical = 11.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                if (applyingRuleId == -1L) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = Color.White
-                    )
-                } else {
+        LazyColumn(modifier = Modifier.weight(1f)) {
+            item(key = "apply_rules") {
+                Column(Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.height(6.dp))
                     Text(
-                        "按当前启用规则重新分章",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
+                        "开启需要的规则后，点击下方按钮即可按新规则重新切分当前书籍目录。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        onClick = onApplyEnabled,
+                        enabled = applyingRuleId == null,
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color.Transparent,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(StarGradientHorizontal, RoundedCornerShape(12.dp))
+                                .padding(vertical = 11.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (applyingRuleId == -1L) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.White
+                                )
+                            } else {
+                                Text(
+                                    "按当前启用规则重新分章",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider()
                 }
             }
-        }
-        Spacer(Modifier.height(10.dp))
-        HorizontalDivider()
-
-        LazyColumn(modifier = Modifier.weight(1f)) {
             items(rules, key = { it.id }) { rule ->
                 Row(
                     modifier = Modifier

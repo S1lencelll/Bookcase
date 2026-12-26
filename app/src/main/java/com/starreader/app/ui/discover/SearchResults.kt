@@ -27,23 +27,9 @@ internal class SearchResults {
     }
 
     fun rank(books: List<SourceBook>, keyword: String): List<SourceBook> {
-        val query = normalize(keyword)
-        if (query.isEmpty()) return emptyList()
-        val tokens=keyword.trim().split(Regex("""\s+""")).map(::normalize).filter { it.isNotBlank() }
-        fun score(book: SourceBook): Int {
-            val name=normalize(book.name)
-            val author=normalize(book.author)
-            return when {
-                query==name -> 6
-                query==author -> 5
-                name.startsWith(query) -> 4
-                query in name -> 3
-                query in author -> 2
-                tokens.size>1 && tokens.all {it in name || it in author} -> 1
-                else -> 0
-            }
-        }
-        return books.map { it to score(it) }.filter { it.second > 0 }
+        val query = SearchQuery(keyword, ::normalize)
+        if (query.empty) return emptyList()
+        return books.map { it to query.score(it.name, it.author) }.filter { it.second > 0 }
             .sortedWith(compareByDescending<Pair<SourceBook, Int>> { it.second }
                 .thenBy { it.first.name.length }.thenBy { it.first.name }
                 .thenByDescending { !it.first.coverUrl.isNullOrBlank() })

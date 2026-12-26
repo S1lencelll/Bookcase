@@ -9,7 +9,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
-data class ScannedBook(val uri: Uri, val name: String, val parent: String, val size: Long)
+typealias ScannedBook = com.starreader.app.data.model.ScanFile<Uri>
 
 /** Scan just the tree selected by the user, with one metadata query per directory. */
 object LocalTxtScanner {

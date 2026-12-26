@@ -216,15 +216,13 @@ class AppUpdateManager(
                 val dlResult = com.starreader.app.net.FastGitHubDownloader.download(
                     rawUrl = info.apkUrl,
                     target = tmp,
+                    expectedSize = info.sizeBytes,
+                    expectedSha256 = info.sha256,
                     customMirrorPrefix = customMirror,
                     userAgent = "StarReader-Updater/${BuildConfig.VERSION_NAME}",
                     onStatus = { hint ->
-                        _state.value = UpdateUiState.Downloading(
-                            progress = 0f,
-                            downloadedBytes = 0L,
-                            totalBytes = info.sizeBytes,
-                            statusHint = hint
-                        )
+                        val active = _state.value as? UpdateUiState.Downloading
+                        if (active != null) _state.value = active.copy(statusHint = hint)
                     },
                     onProgress = { p ->
                         val total = if (p.totalBytes > 0L) p.totalBytes else info.sizeBytes
@@ -325,7 +323,10 @@ class AppUpdateManager(
                 val dir = File(context.cacheDir, "updates")
                 if (!dir.exists()) return@runCatching
                 dir.listFiles()?.forEach { file ->
-                    if (file.name.endsWith(".apk") || file.name.endsWith(".tmp")) {
+                    val oldPart = file.name.matches(Regex("""update_.+\.apk\.tmp\.part[0-4]""")) &&
+                        System.currentTimeMillis() - file.lastModified() > 7L * 86_400_000L
+                    if (file.name.endsWith(".apk") || file.name.endsWith(".tmp") ||
+                        file.name.endsWith(".tmp.transfer") || oldPart) {
                         file.delete()
                     }
                 }

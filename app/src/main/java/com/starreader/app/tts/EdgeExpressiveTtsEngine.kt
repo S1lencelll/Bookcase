@@ -108,7 +108,8 @@ class EdgeExpressiveTtsEngine(
                         withContext(Dispatchers.Main) { onError(err) }
                         return@launch
                     }
-                    idx++
+                    // 重试当前句。不能把合成失败当作播放完毕，尤其是最后一句。
+                    delay(200)
                     continue
                 }
 
@@ -155,15 +156,8 @@ class EdgeExpressiveTtsEngine(
     ): Result<Unit> = withContext(Dispatchers.IO) {
         previewJob?.cancel()
         releasePlayer()
-        val seg = TtsSegment(
-            text = text,
-            roleType = roleType,
-            rateMultiplier = 1.0f,
-            pitchMultiplier = 1.0f,
-            pauseAfterMs = 0L,
-            paragraphIndex = 0
-        )
-        val file = synthesizeSegment(seg, config)
+        val seg = ExpressiveTtsScriptBuilder.preview(text, roleType, config.expressiveProsodyEnabled)
+        val file = synthesizeSegment(seg, config.copy(dualRoleEnabled = true, multiRoleEnabled = false))
             ?: return@withContext Result.failure(IllegalStateException(rawEngine.lastError ?: "Edge 在线语音试听失败"))
         playAudioFileSuspend(file)
         Result.success(Unit)
@@ -219,7 +213,7 @@ class EdgeExpressiveTtsEngine(
             val params = resolveParams(seg, config)
             val key = cache.keyOf(seg.text, params.voice, params.ratePercent, params.pitchHz)
             if (cache.has(key) || inFlight.containsKey(key)) continue
-            val deferred = scope.async {
+            val deferred = scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                 try {
                     val target = cache.fileOf(key)
                     val ok = rawEngine.synthesize(
@@ -239,11 +233,12 @@ class EdgeExpressiveTtsEngine(
                     throw e
                 } catch (_: Exception) {
                     null
-                } finally {
-                    inFlight.remove(key)
                 }
             }
-            inFlight[key] = deferred
+            if (inFlight.putIfAbsent(key, deferred) == null) {
+                deferred.invokeOnCompletion { inFlight.remove(key, deferred) }
+                deferred.start()
+            } else deferred.cancel()
         }
     }
 
@@ -251,12 +246,12 @@ class EdgeExpressiveTtsEngine(
         val params = resolveParams(segment, config)
         val key = cache.keyOf(segment.text, params.voice, params.ratePercent, params.pitchHz)
         val target = cache.fileOf(key)
-        if (cache.has(key)) return target
 
         val pending = inFlight[key]
         if (pending != null) {
-            return runCatching { pending.await() }.getOrNull()
+            return pending.await()
         }
+        if (cache.has(key)) return target
 
         val ok = rawEngine.synthesize(
             text = segment.text,

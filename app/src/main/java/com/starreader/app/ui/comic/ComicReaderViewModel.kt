@@ -22,13 +22,12 @@ internal class ComicReaderViewModel(app: StarReaderApp, val id: Long, start: Int
     var book by mutableStateOf<BookEntity?>(null)
     var toc by mutableStateOf<List<ChapterEntity>>(emptyList())
     var chapter by mutableIntStateOf(0)
+    val officialUrl: String? get() = toc.getOrNull(chapter)?.chapterUrl
+        ?.takeIf { com.starreader.app.data.repo.TencentComic.isChapter(it) }
     var page by mutableIntStateOf(0)
     var pages by mutableStateOf<List<String>>(emptyList())
     var error by mutableStateOf("")
     var message by mutableStateOf("")
-    val progress get() = ComicDownloads.tasks[id]?.progress ?: 0f
-    val downloading get() = ComicDownloads.tasks[id]?.running == true
-    val downloadStatus get() = ComicDownloads.tasks[id]?.status.orEmpty()
     private var pending: Job? = null
     private var loading: Job? = null
     private val validated = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
@@ -38,11 +37,8 @@ internal class ComicReaderViewModel(app: StarReaderApp, val id: Long, start: Int
     private val writes = CoroutineScope(lifetime + Dispatchers.IO.limitedParallelism(1))
     private val saveLock = Mutex()
 
-    private fun ordered(rows: List<ChapterEntity>): List<ChapterEntity> {
-        if (book?.originSourceUrl != com.starreader.app.data.repo.CopyMangaComic.SITE || rows.size < 3) return rows
-        if (!rows[1].title.matches(Regex("第0*1[话話]")) || (rows.first().title.filter { it.isDigit() }.toIntOrNull() ?: 0) < 3) return rows
-        return if (rows.first().title == rows.last().title) rows.drop(1) else rows.drop(1) + rows.first()
-    }
+    private fun ordered(rows: List<ChapterEntity>) =
+        com.starreader.app.data.repo.comicOrder(book?.originSourceUrl, rows) { it.title }
 
     init {
         viewModelScope.launch {
@@ -50,6 +46,7 @@ internal class ComicReaderViewModel(app: StarReaderApp, val id: Long, start: Int
             book = b
             toc = ordered(repo.getChapters(id))
             if (b == null || toc.isEmpty()) { error = "漫画或目录不存在"; return@launch }
+            repo.markOpened(id)
             if (b.originSourceUrl == com.starreader.app.data.repo.JmComic.SITE && b.displayCoverPath.isNullOrBlank()) {
                 launch { repo.repairJmCover(b) }
             }
@@ -83,6 +80,13 @@ internal class ComicReaderViewModel(app: StarReaderApp, val id: Long, start: Int
         error = ""
         pages = emptyList()
         chapter = idx.coerceIn(toc.indices)
+        if (officialUrl != null) {
+            page = 0
+            dirty = true
+            tracker.onInteraction()
+            flush()
+            return
+        }
         page = target
         loading = viewModelScope.launch {
             try {
@@ -108,7 +112,7 @@ internal class ComicReaderViewModel(app: StarReaderApp, val id: Long, start: Int
     }
 
     fun flush() {
-        if (!dirty || pages.isEmpty()) return
+        if (!dirty || (pages.isEmpty() && officialUrl == null)) return
         dirty = false
         val ch = toc[chapter].chapterIndex
         val n = page
@@ -126,9 +130,4 @@ internal class ComicReaderViewModel(app: StarReaderApp, val id: Long, start: Int
         }
     }
 
-    fun cancelDownload() { ComicDownloads.tasks[id]?.job?.cancel() }
-    fun download(range: IntRange) {
-        val b = book ?: return
-        ComicDownloads.start(container,b,toc,range)
-    }
 }

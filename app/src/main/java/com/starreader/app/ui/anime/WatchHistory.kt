@@ -13,11 +13,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
-import coil.compose.AsyncImage
 import com.starreader.app.ui.discover.StarPalette as P
 import org.json.JSONArray
 
@@ -65,7 +63,7 @@ internal fun WatchHistory(prefs:SharedPreferences,version:Int,dismiss:()->Unit,p
                     .clickable {play(item)}.padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
                     Box(Modifier.size(54.dp,74.dp).clip(RoundedCornerShape(10.dp)).background(P.SoftPurple),contentAlignment=Alignment.Center) {
                         Icon(Icons.Rounded.PlayArrow,null,tint=P.Primary)
-                        if(item.cover.isNotBlank()) AsyncImage(item.cover,null,Modifier.matchParentSize(),contentScale=ContentScale.Crop)
+                        AnimeCover(item,Modifier.matchParentSize())
                     }
                     Column(Modifier.weight(1f).padding(start=12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                         Text(item.name,color=P.Title,maxLines=1,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Bold)

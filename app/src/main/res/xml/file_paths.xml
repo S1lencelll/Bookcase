@@ -3,4 +3,6 @@
     <!-- 自更新下载的 APK 落在 cacheDir/updates/，通过 FileProvider 暴露给系统安装器 -->
     <cache-path name="updates" path="updates/" />
     <cache-path name="badge_cards" path="badge_cards/" />
+    <cache-path name="daily_art" path="daily_art/" />
+    <cache-path name="starbeat" path="starbeat/" />
 </paths>

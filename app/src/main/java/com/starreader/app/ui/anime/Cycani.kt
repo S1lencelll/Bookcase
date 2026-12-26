@@ -38,7 +38,7 @@ internal object Cycani {
             val id = video.optLong("video_id")
             val title = video.optString("title").trim()
             if (id <= 0 || title.isBlank()) return@mapNotNull null
-            Series("$SITE/anime/$id", title, AnimeCatalog.secure(video.optString("cover_url")).orEmpty(),
+            Series("$SITE/anime/$id", title, AnimeArtwork.json(video, SITE).orEmpty(),
                 video.optString("description").trim())
         }.distinctBy { it.id }
     }

@@ -11,14 +11,15 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     entities = [
         BookEntity::class, ShelfGroupEntity::class, BrowsingHistoryEntity::class,
         OpdsCatalogEntity::class,
-        ChapterEntity::class,
+        ChapterEntity::class, ChapterVisit::class,
         BookmarkEntity::class,
         RegexRuleEntity::class,
         ReadingStatEntity::class,
         AiSessionEntity::class,
         AiMessageEntity::class,
         WebRuleEntity::class,
-        CharacterCardEntity::class,
+        CharacterCardEntity::class, CharacterEvent::class, CharacterProgress::class,
+        StoryClue::class, StoryLink::class,
         ReplaceRuleEntity::class,
         LegadoSourceEntity::class,
         ReadingLogEntity::class,
@@ -27,7 +28,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AchievementEntity::class,
         AiReportEntity::class
     ],
-    version = 12,
+    version = 17,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -44,6 +45,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun aiMessageDao(): AiMessageDao
     abstract fun webRuleDao(): WebRuleDao
     abstract fun characterCardDao(): CharacterCardDao
+    abstract fun storyDao(): StoryDao
     abstract fun replaceRuleDao(): ReplaceRuleDao
     abstract fun legadoSourceDao(): LegadoSourceDao
     abstract fun readingLogDao(): ReadingLogDao
@@ -360,6 +362,86 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** 分组按书籍类型独立。保留原书的 groupName，避免改动进度和其他书籍数据。 */
+        internal val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE shelf_groups RENAME TO shelf_groups_v12")
+                db.execSQL("CREATE TABLE shelf_groups (name TEXT NOT NULL, isComic INTEGER NOT NULL, isPinned INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(name, isComic))")
+                // 旧备份可能只有 books.groupName，没有对应的分组记录。
+                db.execSQL("""
+                    INSERT INTO shelf_groups(name, isComic)
+                    SELECT DISTINCT groupName, $BOOK_IS_COMIC FROM books WHERE groupName <> ''
+                """)
+                // 旧空组无法推断类型，在两种书架各保留一份。
+                db.execSQL("""
+                    INSERT INTO shelf_groups(name, isComic)
+                    SELECT name, kind FROM shelf_groups_v12 CROSS JOIN (SELECT 0 AS kind UNION ALL SELECT 1)
+                    WHERE name <> '' AND name NOT IN (SELECT groupName FROM books WHERE groupName <> '')
+                """)
+                db.execSQL("DROP TABLE shelf_groups_v12")
+            }
+        }
+
+        internal val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE ai_messages ADD COLUMN readingJson TEXT")
+                db.execSQL("ALTER TABLE ai_messages ADD COLUMN starred INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE character_cards ADD COLUMN importance INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE character_cards ADD COLUMN roleOverride INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE character_cards ADD COLUMN appearances INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("""CREATE TABLE character_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, cardId INTEGER NOT NULL,
+                    chapterIndex INTEGER NOT NULL, chapterTitle TEXT NOT NULL,
+                    startOffset INTEGER NOT NULL, endOffset INTEGER NOT NULL, detail TEXT NOT NULL,
+                    FOREIGN KEY(cardId) REFERENCES character_cards(id) ON UPDATE NO ACTION ON DELETE CASCADE)""")
+                db.execSQL("CREATE INDEX index_character_events_cardId ON character_events(cardId)")
+                // A legacy summary spans an unknown range. Keep it without claiming chapter coverage.
+                db.execSQL("""INSERT INTO character_events(cardId,chapterIndex,chapterTitle,startOffset,endOffset,detail)
+                    SELECT id,lastUpdatedChapterIndex,'旧版概况',-1,-1,summary FROM character_cards WHERE summary <> ''""")
+                db.execSQL("""CREATE TABLE character_progress (bookId INTEGER NOT NULL, chapterIndex INTEGER NOT NULL,
+                    chapterTitle TEXT NOT NULL, through INTEGER NOT NULL, complete INTEGER NOT NULL,
+                    PRIMARY KEY(bookId,chapterIndex))""")
+            }
+        }
+
+        internal val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""CREATE TABLE story_links (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, source INTEGER NOT NULL, target INTEGER NOT NULL,
+                    chapterIndex INTEGER NOT NULL, startOffset INTEGER NOT NULL, endOffset INTEGER NOT NULL,
+                    label TEXT NOT NULL, evidence TEXT NOT NULL,
+                    FOREIGN KEY(source) REFERENCES character_cards(id) ON UPDATE NO ACTION ON DELETE CASCADE,
+                    FOREIGN KEY(target) REFERENCES character_cards(id) ON UPDATE NO ACTION ON DELETE CASCADE)""")
+                db.execSQL("CREATE INDEX index_story_links_source ON story_links(source)")
+                db.execSQL("CREATE INDEX index_story_links_target ON story_links(target)")
+                db.execSQL("""CREATE TABLE story_clues (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, bookId INTEGER NOT NULL, chapterIndex INTEGER NOT NULL,
+                    startOffset INTEGER NOT NULL, title TEXT NOT NULL, keyword TEXT NOT NULL, setup TEXT NOT NULL,
+                    quote TEXT NOT NULL, answerChapter INTEGER NOT NULL, answerOffset INTEGER NOT NULL,
+                    answer TEXT NOT NULL, proof TEXT NOT NULL, seen INTEGER NOT NULL, mutedChapter INTEGER NOT NULL,
+                    FOREIGN KEY(bookId) REFERENCES books(id) ON UPDATE NO ACTION ON DELETE CASCADE)""")
+                db.execSQL("CREATE INDEX index_story_clues_bookId ON story_clues(bookId)")
+            }
+        }
+
+        internal val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Keep the original text until we can rebuild this book from its saved material.
+                db.execSQL("ALTER TABLE character_cards ADD COLUMN overviewReady INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        internal val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // The last open page gives no evidence that preceding chapters were read.
+                db.execSQL("""CREATE TABLE IF NOT EXISTS chapter_visits (
+                    bookId INTEGER NOT NULL, chapterRef TEXT NOT NULL,
+                    PRIMARY KEY(bookId, chapterRef),
+                    FOREIGN KEY(bookId) REFERENCES books(id) ON DELETE CASCADE
+                )""")
+            }
+        }
+
         fun get(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -377,7 +459,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_7_8,
                         MIGRATION_8_9,
                         MIGRATION_9_10,
-                        MIGRATION_10_11, MIGRATION_11_12
+                        MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15,
+                        MIGRATION_15_16, MIGRATION_16_17
                     )
                     .build()
                     .also { instance = it }

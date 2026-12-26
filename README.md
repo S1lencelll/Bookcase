@@ -8,6 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/S1lencelll/Bookcase/releases/latest"><strong>下载 Android 安装包</strong></a> ·
+  <a href="https://github.com/S1lencelll/Bookcase/actions/workflows/mobile.yml">双端构建与 iPhone 预览</a> ·
   <a href="#本地构建">从源码构建</a> ·
   <a href="https://github.com/S1lencelll/Bookcase/issues">反馈问题</a> ·
   <a href="LICENSE">MIT 许可证</a>
@@ -15,7 +16,9 @@
 
 ---
 
-星阅是用 Kotlin 和 Jetpack Compose 开发的 Android 阅读器。可以只用它读手机上的 TXT、EPUB，也可以接入自己的 OPDS 书库、订阅内容源，或用耳机接着听上一章。**读本地书无需注册账号。**
+星阅是一款支持 Android 和 iOS 的开源阅读器，使用 Kotlin 和 Compose Multiplatform。可以只用它读手机上的 TXT、EPUB，也可以接入自己的 OPDS 书库、订阅内容源，或用耳机接着听上一章。**读本地书无需注册账号。**
+
+Android 和 iOS 共用书架、发现页组件、书圈、阅历、我的和主题工坊的界面代码。iOS 仍在适配中，文件授权、系统语音、视频播放、后台任务等由各自系统提供。支持范围和构建方法见 [双端开发指南](tools/mobile/README.md)。
 
 ## 从书架开始
 
@@ -30,9 +33,11 @@
 
 ## 下载安装
 
-前往 [GitHub Releases](https://github.com/S1lencelll/Bookcase/releases/latest)，在附件中下载 `StarReader-v*.apk`。使用 **Android 8.0（API 26）或更高版本**，离线 Sherpa 运行库面向 arm64-v8a 设备。
+**Android**　前往 [GitHub Releases](https://github.com/S1lencelll/Bookcase/releases/latest)，在附件中下载 `StarReader-v*.apk`。使用 **Android 8.0（API 26）或更高版本**，离线 Sherpa 运行库面向 arm64-v8a 设备。
 
 自己编译的调试包与发布版使用不同签名。切换安装来源前，请先备份书架、进度和笔记。
+
+**iOS**　在 [双端构建](https://github.com/S1lencelll/Bookcase/actions/workflows/mobile.yml) 中打开一次成功的构建，下载 `ios-` 开头的附件。解压后的 `StarReader-unsigned.ipa` 需要自行签名安装，`StarReader-Simulator.zip` 仅供 Mac 模拟器使用。`iphone-screens-` 附件展示同一次构建在模拟器上的实际界面，使用离线示例数据。新版本仍需重新签名安装。
 
 ## 本地构建
 
@@ -48,7 +53,7 @@ Windows PowerShell 下最后一步使用 `.\gradlew.bat testDebugUnitTest assemb
 
 ### 可选服务与数据边界
 
-- **书圈与云端备份**　公开仓库提供 Android 客户端。自行部署兼容的 PocketBase 服务后，复制 [配置模板](starreader.local.properties.example) 为根目录的 `starreader.local.properties`，将 `circleBaseUrl` 设为自己的 HTTPS 服务根地址并重新构建。线上数据库、账号、服务端脚本及运维配置不随源码分发。
+- **书圈与云端备份**　公开仓库提供 Android 和 iOS 客户端。自行部署兼容的 PocketBase 服务后，复制 [配置模板](starreader.local.properties.example) 为根目录的 `starreader.local.properties`，将 `circleBaseUrl` 设为自己的 HTTPS 服务根地址并重新构建。线上数据库、账号、服务端脚本及运维配置不随源码分发。
 - **听书**　未配置在线语音客户端标识时默认使用系统语音。也可以在应用内配置自己的 HTTP 语音服务。在线合成会把朗读文本发送到所选服务。
 - **AI 伴读**　在「我的」中配置兼容接口和个人密钥。使用摘要、问答等功能时，相关文本会发送到你选择的服务。请勿提交包含密钥或个人阅读内容的截图和日志。
 - **内容来源**　书源、图源和视频规则的可用性取决于对应站点。请只接入有权使用的内容与服务。仓库不分发书籍、漫画或视频文件。
@@ -59,6 +64,8 @@ Windows PowerShell 下最后一步使用 `.\gradlew.bat testDebugUnitTest assemb
 
 | 模块 | 主要内容 |
 | --- | --- |
+| [双端界面与业务逻辑](shared/src/commonMain/kotlin/com/starreader/app) | 共享主题、阅读控件、书架、书圈、阅历、发现与书源解析 |
+| [跨平台客户端](shared/src/portableMain/kotlin/com/starreader/mobile) · [iOS 宿主](iosApp/StarReader) | 阅读状态与存储、系统文件、音视频和网络适配 |
 | [阅读器](app/src/main/java/com/starreader/app/ui/reader) · [书架](app/src/main/java/com/starreader/app/ui/bookshelf) | 分页与翻页、阅读设置、分组管理 |
 | [数据层](app/src/main/java/com/starreader/app/data) · [网络层](app/src/main/java/com/starreader/app/net) | Room、DataStore、文档解析、内容源与网络请求 |
 | [听书](app/src/main/java/com/starreader/app/tts) · [放映室](app/src/main/java/com/starreader/app/ui/anime) | 语音合成、媒体服务、Media3 播放与观看历史 |
@@ -67,7 +74,7 @@ Windows PowerShell 下最后一步使用 `.\gradlew.bat testDebugUnitTest assemb
 
 ## 参与开发
 
-欢迎提交 Issue 或 Pull Request。反馈问题时，请附应用版本、Android 版本、复现步骤和预期结果。涉及账户、网络或导入问题时，请用虚构样本替换个人信息。
+欢迎提交 Issue 或 Pull Request。反馈问题时，请附应用版本、系统及版本号、复现步骤和预期结果。涉及账户、网络或导入问题时，请用虚构样本替换个人信息。
 
 ## 许可与致谢
 

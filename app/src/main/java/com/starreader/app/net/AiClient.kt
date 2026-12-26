@@ -9,6 +9,12 @@ import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -69,6 +75,7 @@ sealed interface AiStreamEvent {
 class AiClient(
     private val client: OkHttpClient = defaultClient()
 ) {
+    private class RequestFailure(val code: Int, message: String) : IOException(message)
 
     /** 流式对话：逐字返回，取消 Flow 即中断请求 */
     fun streamChat(
@@ -129,10 +136,11 @@ class AiClient(
     /** 非流式补全（用于摘要、人物卡、润色这类一次性任务；若中转站仅支持流式或返回空正文则自动回退流式聚合） */
     suspend fun complete(
         profile: AiProfile,
-        messages: List<ChatMessage>
+        messages: List<ChatMessage>,
+        options: ChatOptions = ChatOptions()
     ): Result<String> = withContext(Dispatchers.IO) {
         val direct = runCatching {
-            val body = buildRequestBody(profile, messages, stream = false)
+            val body = buildRequestBody(profile, messages, stream = false, options = options)
             val request = Request.Builder()
                 .url(profile.chatCompletionsUrl)
                 .header("Authorization", "Bearer ${profile.apiKey}")
@@ -140,12 +148,27 @@ class AiClient(
                 .post(body)
                 .build()
 
-            client.newCall(request).execute().use { response ->
-                val text = runCatching { response.body?.string() }.getOrNull().orEmpty()
-                if (!response.isSuccessful) throw IOException(httpError(response.code, text))
-                extractContent(text)
+            suspendCancellableCoroutine<String> { continuation ->
+                val call = client.newCall(request)
+                continuation.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) = continuation.resumeWith(Result.failure(e))
+                    override fun onResponse(call: Call, response: Response) {
+                        continuation.resumeWith(runCatching {
+                            response.use {
+                                val text = it.body?.string().orEmpty()
+                                if (!it.isSuccessful) throw RequestFailure(it.code, httpError(it.code, text))
+                                extractContent(text)
+                            }
+                        })
+                    }
+                })
             }
         }
+        currentCoroutineContext().ensureActive()
+        // Retrying an exhausted quota or invalid key with streaming only repeats the failure.
+        val error = direct.exceptionOrNull()
+        if (error is RequestFailure && error.code in listOf(401,403,429)) return@withContext direct
         val directText = direct.getOrNull().orEmpty().trim()
         if (directText.isNotEmpty()) return@withContext Result.success(directText)
 
@@ -153,7 +176,7 @@ class AiClient(
         runCatching {
             val sb = StringBuilder()
             var streamErr: String? = null
-            streamChat(profile, messages).collect { event ->
+            streamChat(profile, messages, options).collect { event ->
                 when (event) {
                     is AiStreamEvent.Tools, is AiStreamEvent.Usage -> Unit
                     is AiStreamEvent.Delta -> sb.append(event.text)

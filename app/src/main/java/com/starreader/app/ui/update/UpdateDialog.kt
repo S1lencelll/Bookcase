@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,6 +21,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Button
+import com.starreader.app.ui.theme.StarTokens
+import com.starreader.app.ui.theme.StarGold
+import com.starreader.app.ui.theme.Starfield
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -72,11 +75,11 @@ fun UpdateDialog(
         )
     ) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(StarTokens.CardRadius),
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(22.dp)) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp)) {
                 when (state) {
                     is UpdateUiState.Checking -> CheckingContent()
                     is UpdateUiState.Available -> AvailableContent(
@@ -151,74 +154,44 @@ private fun AvailableContent(
     info: com.starreader.app.data.repo.UpdateInfo,
     onDismiss: () -> Unit
 ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Surface(color = AccentRed.copy(alpha = 0.10f), shape = RoundedCornerShape(8.dp)) {
-            Text(
-                "NEW",
-                color = AccentRed,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-            )
+    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(StarTokens.HeroGradient)) {
+        Starfield(Modifier.matchParentSize(), starCount = 16, density = .75f, twinkle = false)
+        Column(Modifier.padding(16.dp)) {
+            Text(if (info.forceUpdate) "需要更新" else "发现新版本", color = StarGold,
+                style = MaterialTheme.typography.labelLarge)
+            Text("星阅 v${info.versionName}", style = MaterialTheme.typography.headlineSmall, color = Color.White)
+            Spacer(Modifier.height(4.dp))
+            Text("当前 v${manager.currentVersionName}" +
+                if (info.sizeBytes > 0) " · ${formatSize(info.sizeBytes)}" else "",
+                style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = .86f))
         }
-        Spacer(Modifier.width(8.dp))
-        Text(
-            "发现新版本 v${info.versionName}",
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Bold
-        )
     }
-    Spacer(Modifier.height(6.dp))
-    Text(
-        "当前 v${manager.currentVersionName}" +
-            if (info.sizeBytes > 0) " · ${formatSize(info.sizeBytes)}" else "",
-        fontSize = 11.sp,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
-    )
-    Spacer(Modifier.height(12.dp))
-
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 220.dp)
-    ) {
-        Text(
-            text = info.releaseNotes.ifBlank { "（这个版本没有写更新说明）" },
-            fontSize = 12.sp,
-            lineHeight = 19.sp,
-            modifier = Modifier
-                .verticalScroll(rememberScrollState())
-                .padding(12.dp)
-        )
-    }
-
     Spacer(Modifier.height(16.dp))
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.End,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (!info.forceUpdate) {
-            TextButton(onClick = manager::ignoreCurrentVersion) {
-                Text("忽略此版本", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text("更新内容", style = MaterialTheme.typography.titleSmall)
+    Spacer(Modifier.height(8.dp))
+    val notes = remember(info.releaseNotes) {
+        info.releaseNotes.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
+    }
+    Column(Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        if (notes.isEmpty()) Text("这个版本没有附加说明。", style = MaterialTheme.typography.bodyMedium)
+        notes.forEach { line ->
+            Row(Modifier.fillMaxWidth()) {
+                Box(Modifier.padding(top = 7.dp).size(6.dp).background(StarTokens.PrimaryDeep, RoundedCornerShape(3.dp)))
+                Spacer(Modifier.width(9.dp))
+                Text(line.removePrefix("- ").removePrefix("• "), style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            TextButton(onClick = onDismiss) { Text("暂不更新", fontSize = 13.sp) }
         }
-        Spacer(Modifier.width(4.dp))
-        Surface(
-            onClick = manager::download,
-            shape = RoundedCornerShape(20.dp),
-            color = AccentRed
-        ) {
-            Text(
-                "立即更新",
-                color = Color.White,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
-            )
+    }
+    Spacer(Modifier.height(16.dp))
+    Button(onClick = manager::download, modifier = Modifier.fillMaxWidth()) { Text("立即更新") }
+    if (!info.forceUpdate) {
+        Row(Modifier.fillMaxWidth()) {
+            TextButton(onClick = manager::ignoreCurrentVersion, modifier = Modifier.weight(1f)) {
+                Text("忽略此版本", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            TextButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("暂不更新") }
         }
     }
 }
@@ -342,19 +315,7 @@ private fun ReadyContent(
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         TextButton(onClick = onDismiss) { Text("稍后", fontSize = 13.sp) }
         Spacer(Modifier.width(4.dp))
-        Surface(
-            onClick = { startInstall() },
-            shape = RoundedCornerShape(20.dp),
-            color = AccentRed
-        ) {
-            Text(
-                "立即安装",
-                color = Color.White,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
-            )
-        }
+        Button(onClick = { startInstall() }) { Text("立即安装") }
     }
 }
 

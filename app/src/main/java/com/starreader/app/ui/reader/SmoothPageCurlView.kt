@@ -27,6 +27,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -1023,7 +1025,7 @@ fun BitmapPagedReader(
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { notePopup = null },
             title = { androidx.compose.material3.Text("脚注") },
-            text = { androidx.compose.material3.Text(note) },
+            text = { androidx.compose.material3.Text(note, Modifier.verticalScroll(rememberScrollState())) },
             confirmButton = { androidx.compose.material3.TextButton(onClick = { notePopup = null }) {
                 androidx.compose.material3.Text("关闭")
             } }

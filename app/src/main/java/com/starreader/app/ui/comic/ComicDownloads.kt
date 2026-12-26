@@ -1,69 +1,108 @@
 package com.starreader.app.ui.comic
 
 import androidx.compose.runtime.*
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
-import com.starreader.app.StarReaderApp
-import com.starreader.app.data.local.*
+import com.starreader.app.AppContainer
+import com.starreader.app.data.local.BookEntity
+import com.starreader.app.data.repo.CacheChapter
+import com.starreader.app.data.repo.TencentComic
+import com.starreader.app.data.repo.supportsOfflineComic
+import com.starreader.app.data.repo.downloadWindow
 import kotlinx.coroutines.*
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import org.json.JSONArray
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.io.IOException
 
 internal object ComicDownloads {
+    private val imageSlots = Semaphore(4)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    val tasks = mutableStateMapOf<Long,Task>()
-    class Task(val title:String) {
+    val tasks = mutableStateMapOf<Long, Task>()
+
+    class Task(val title: String) {
         var status by mutableStateOf("准备缓存")
         var running by mutableStateOf(true)
+        var paused by mutableStateOf(false)
         var progress by mutableFloatStateOf(0f)
-        var job:Job?=null
+        var job: Job? = null
+
+        suspend fun awaitResume() {
+            currentCoroutineContext().ensureActive()
+            while (paused) delay(200)
+        }
     }
-    fun start(container:com.starreader.app.AppContainer,b:BookEntity,toc:List<ChapterEntity>,range:IntRange) {
-        val id=b.id
-        if(tasks[id]?.running==true || range.isEmpty()) return
-        val repo=container.repository
-        val loader=container.comicImages
-        val task=Task(b.title)
-        tasks[id]=task
-        with(task) {
-        job = scope.launch {
+
+    fun start(container: AppContainer, book: BookEntity, selection: List<CacheChapter>) {
+        val id = book.id
+        if (!book.supportsOfflineComic || tasks[id]?.running == true) return
+        val targets = selection.filterNot { it.cached || TencentComic.isChapter(it.url) }
+        if (targets.isEmpty()) return
+        val repo = container.repository
+        val task = Task(book.title)
+        tasks[id] = task
+        task.job = scope.launch {
             var failures = 0
             try {
-                val source = repo.getLegadoSource(b.originSourceUrl.orEmpty())
-                for ((pos,i) in range.withIndex()) {
-                    var list = emptyList<String>()
+                val source = requireNotNull(repo.getLegadoSource(book.originSourceUrl.orEmpty()))
+                for ((pos, entry) in targets.withIndex()) {
+                    task.awaitResume()
+                    val chapter = repo.getChapter(id, entry.index)
+                    if (chapter == null || chapter.chapterUrl != entry.url || chapter.title != entry.title) {
+                        task.status = "目录已变更，请重新选择"
+                        return@launch
+                    }
                     try {
-                        status = "正在获取第 ${i+1} 话"
-                        val chapter = requireNotNull(repo.getChapter(id,toc[i].chapterIndex))
-                        if(chapter.downloadStatus==1) {
-                            progress = (pos+1f)/range.count()
-                            continue
+                        task.status = "获取图片 · ${pos + 1}/${targets.size} 话"
+                        val pages = container.legadoService.loadComicImages(source, requireNotNull(chapter.chapterUrl))
+                        check(pages.isNotEmpty())
+                        var completed = 0
+                        downloadWindow(pages.size, 3, load = { n ->
+                            var attempt = 0
+                            while (true) {
+                                task.awaitResume()
+                                try {
+                                    val saved = imageSlots.withPermit {
+                                        if (task.paused) return@withPermit false
+                                        container.comicImages.save(book, chapter, n, pages[n], source)
+                                        true
+                                    }
+                                    if (saved) break
+                                } catch (error: IOException) {
+                                    if (++attempt > 1) throw error
+                                    delay(450)
+                                }
+                            }
+                        }) { _, _ ->
+                            completed++
+                            task.status = "缓存 ${pos + 1}/${targets.size} 话 · $completed/${pages.size} 页"
+                            task.progress = (pos + completed.toFloat() / pages.size) / targets.size
+                            null
                         }
-                        list = container.legadoService.loadComicImages(requireNotNull(source),requireNotNull(chapter.chapterUrl))
-                        check(list.isNotEmpty())
-                        list.forEachIndexed { n,url ->
-                            ensureActive()
-                            status = "缓存 ${pos+1}/${range.count()} 话 · ${n+1}/${list.size} 页"
-                            loader.save(b,toc[i],n,url,source)
-                            progress = (pos + (n+1f)/list.size) / range.count()
+                        task.awaitResume()
+                        val current = repo.getChapter(id, entry.index)
+                        if (current == null || current.chapterUrl != entry.url || current.title != entry.title) {
+                            task.status = "目录已变更，请重新选择"
+                            return@launch
                         }
-                        repo.comicPages(id,toc[i].chapterIndex,list,1)
-                    } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) {
+                        repo.comicPages(id, entry.index, pages, 1)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
                         failures++
-                        if (list.isNotEmpty()) repo.comicPages(id,toc[i].chapterIndex,list,2)
-                        else if (toc[i].imagePathsJson == null) repo.comicPages(id,toc[i].chapterIndex,emptyList(),2)
+                        val latest = repo.getChapter(id, entry.index)
+                        if (latest?.chapterUrl == entry.url && latest?.title == entry.title) repo.markComicFailure(id, entry.index)
+                        task.progress = (pos + 1f) / targets.size
                     }
                 }
-                status = if (failures == 0) "已缓存 ${range.count()} 话" else "$failures 话失败，可重新缓存"
-            } catch(e:CancellationException) { throw e }
-            catch(_:Exception) { status="缓存失败，请检查图源后重试" }
-            finally {
-                if (!isActive) status = "缓存已停止"
-                running = false
+                task.status = "已缓存 ${targets.size - failures} 话" +
+                    if (failures > 0) " · $failures 话失败，可重试" else ""
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                task.status = "缓存失败，请检查图源后重试"
+            } finally {
+                if (!isActive) task.status = "已停止，已下载的图片会保留"
+                task.running = false
+                task.paused = false
             }
-        }
         }
     }
 }

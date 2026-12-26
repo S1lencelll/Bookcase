@@ -396,6 +396,9 @@ class TtsService : Service() {
         publish(playing = true)
 
         val config = currentSettings.toPlaybackConfig()
+        val spokenBook = bookId
+        val spokenChapter = chapterIndex
+        var visitSent = false
         targetEngine.playSegments(
             segments = segments,
             startIndex = safeIdx,
@@ -403,6 +406,10 @@ class TtsService : Service() {
             onSegmentStarted = { idx, seg ->
                 currentIndex = idx
                 publish(playing = true, role = seg.roleType, slot = seg.roleSlot, emotion = seg.emotion)
+                if (!visitSent) {
+                    visitSent = true
+                    scope.launch { repository.markChapterShown(spokenBook, spokenChapter, null) }
+                }
                 syncProgress(seg)
             },
             onCompleted = {
@@ -413,6 +420,8 @@ class TtsService : Service() {
                 val isOnlineEngine = targetEngine.engineType == TtsEngineType.EDGE_ONLINE ||
                     targetEngine.engineType == TtsEngineType.CUSTOM_HTTP
                 if (isOnlineEngine && !forceOffline) {
+                    val retryIndex = targetEngine.playbackState.value.currentSegmentIndex
+                        .takeIf { it in safeIdx..segments.lastIndex } ?: currentIndex
                     // 优先无缝降级到已就绪的 Sherpa-ONNX 离线 AI，否则降级到本地系统 TTS
                     val hasSherpaModel = sherpaModelManager.runtime.installed.value &&
                         sherpaModelManager.refreshInstalledModels().isNotEmpty()
@@ -421,7 +430,7 @@ class TtsService : Service() {
                     val targetLabel = if (hasSherpaModel) "Sherpa 离线 AI" else "本地系统语音"
                     Toast.makeText(
                         applicationContext,
-                        "Edge 在线接口暂不可用，已自动切换离线语音",
+                        "在线语音暂不可用，已切换到离线语音",
                         Toast.LENGTH_SHORT
                     ).show()
                     _state.update {
@@ -431,7 +440,7 @@ class TtsService : Service() {
                             message = "在线接口暂不可用（$errMsg），已自动切换「$targetLabel」"
                         )
                     }
-                    startEngineFrom(currentIndex)
+                    startEngineFrom(retryIndex)
                 } else {
                     stopEverything(errMsg)
                 }

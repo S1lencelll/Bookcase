@@ -1,402 +1,345 @@
 package com.starreader.app.net
 
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.Dns
-import okhttp3.OkHttpClient
-import okhttp3.Request
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import okhttp3.*
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
-import java.io.RandomAccessFile
 import java.net.Inet4Address
 import java.net.InetAddress
-import java.net.URI
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
 
-/**
- * 统一高速 GitHub 资源下载器（供软件自动更新 APK 与 Sherpa-ONNX 离线 AI 语音包共享）：
- * 1. 并发 256KB 真实吞吐量竞速测速（而非仅测 HEAD 延迟），2.5 秒内一步锁定带宽最高的镜像线路；
- * 2. 10 分钟内自动复用已测出的最快线路，避免每次重复等待逐个切换；
- * 3. 支持 4 线程 HTTP Range 分片并发下载，国内 5G / Wi-Fi 提速 3~5 倍，实时回报速率（MB/s）与当前线路名。
- */
+/** GitHub 的公开安装包和语音资源共用。自建更新源、带查询或凭据的地址只直连。 */
 object FastGitHubDownloader {
-
-    val DEFAULT_MIRRORS: List<String> = listOf(
-        "https://ghfast.top/",
-        "https://gh-proxy.com/",
-        "https://ghproxy.net/",
-        "https://mirror.ghproxy.com/",
-        "https://gh.llkk.cc/",
-        "https://v6.gh-proxy.com/",
-        "" // GitHub 直连兜底
+    val DEFAULT_MIRRORS = listOf(
+        "", "https://gh-proxy.com/", "https://ghproxy.net/", "https://ghfast.top/",
+        "https://mirror.ghproxy.com/", "https://gh.llkk.cc/", "https://v6.gh-proxy.com/"
     )
+    private const val SAMPLE = 64 * 1024L
+    private const val PARTS = 4
+    private const val SEGMENT_AT = 2 * 1024 * 1024L
+    private const val PREFIX_TTL_NS = 600_000_000_000L
+    private val rangeHeader = Regex("""bytes (\d+)-(\d+)/(\d+)""", RegexOption.IGNORE_CASE)
+    private val hashFormat = Regex("[a-f0-9]{64}")
+    private val locks = List(32) { Mutex() }
+    @Volatile private var winner: Pair<String, Long>? = null
 
-    private const val PROBE_BYTES = 262_144L // 256 KB 真实吞吐探针
-    private const val PROBE_TIMEOUT_MS = 2_800L
-    private const val CHUNK_COUNT = 4
-    private const val MIN_CHUNKED_SIZE = 2L * 1024L * 1024L // >= 2MB 启用 4 线程分片
-    private const val BEST_MIRROR_TTL_MS = 10 * 60 * 1000L
-
-    @Volatile
-    private var cachedBestPrefix: String? = null
-
-    @Volatile
-    private var cachedBestTimestamp: Long = 0L
-
-    private val ipv4FirstDns = object : Dns {
-        override fun lookup(hostname: String): List<InetAddress> {
-            val all = Dns.SYSTEM.lookup(hostname)
-            val v4 = all.filterIsInstance<Inet4Address>()
-            val others = all.filterNot { it is Inet4Address }
-            return if (v4.isNotEmpty()) v4 + others else all
-        }
-    }
-
-    private val probeClient = OkHttpClient.Builder()
-        .dns(ipv4FirstDns)
-        .connectTimeout(3, TimeUnit.SECONDS)
-        .readTimeout(3, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
+    private val http = OkHttpClient.Builder()
+        .dns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> =
+                Dns.SYSTEM.lookup(hostname).sortedBy { it !is Inet4Address }
+        })
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(9, TimeUnit.SECONDS)
+        .followSslRedirects(false)
         .build()
-
-    private val downloadClient = OkHttpClient.Builder()
-        .dns(ipv4FirstDns)
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val probeHttp = http.newBuilder().callTimeout(2900, TimeUnit.MILLISECONDS).build()
 
     data class DownloadProgress(
-        val downloadedBytes: Long,
-        val totalBytes: Long,
-        val speedBytesPerSec: Long,
-        val mirrorLabel: String
+        val downloadedBytes: Long, val totalBytes: Long, val speedBytesPerSec: Long, val mirrorLabel: String
     ) {
-        val fraction: Float
-            get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f
+        val fraction: Float get() = if (totalBytes > 0) (downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f
     }
 
-    private data class ProbeResult(
-        val prefix: String,
-        val url: String,
-        val supportsRange: Boolean,
-        val totalLength: Long,
-        val bytesPerSec: Long
-    )
+    internal fun prefixes(url: String, custom: String): List<String> {
+        val address = url.toHttpUrlOrNull() ?: return listOf("")
+        if (!address.isHttps || address.port != 443 || address.query != null || address.fragment != null ||
+            address.username.isNotEmpty() || address.password.isNotEmpty() ||
+            address.host !in setOf("github.com", "raw.githubusercontent.com", "objects.githubusercontent.com")) return listOf("")
+        val extra = custom.trim().toHttpUrlOrNull()?.takeIf {
+            it.isHttps && it.username.isEmpty() && it.password.isEmpty() && it.query == null && it.fragment == null
+        }?.toString()?.trimEnd('/')?.plus("/")
+        return (listOfNotNull(extra) + DEFAULT_MIRRORS).distinct()
+    }
 
-    /**
-     * 并发竞速并高速下载到 [target]（支持 4 线程 Range 分片并发 + 失败自动切次优线路）。
-     */
     suspend fun download(
-        rawUrl: String,
-        target: File,
-        customMirrorPrefix: String = "",
-        userAgent: String = "StarReader-Android/2.1",
-        onStatus: (String) -> Unit = {},
-        onProgress: (DownloadProgress) -> Unit = {}
+        rawUrl: String, target: File, customMirrorPrefix: String = "",
+        userAgent: String = "StarReader-Android", expectedSize: Long = 0, expectedSha256: String = "",
+        onStatus: (String) -> Unit = {}, onProgress: (DownloadProgress) -> Unit = {}
     ): Result<File> = withContext(Dispatchers.IO) {
-        val isGitHub = rawUrl.contains("github.com", ignoreCase = true) ||
-            rawUrl.contains("githubusercontent.com", ignoreCase = true)
-
-        val prefixes = if (isGitHub) {
-            buildList {
-                val custom = normalizePrefix(customMirrorPrefix)
-                if (custom.isNotEmpty()) add(custom)
-                val cached = cachedBestPrefix
-                if (cached != null && (System.currentTimeMillis() - cachedBestTimestamp) < BEST_MIRROR_TTL_MS) {
-                    add(cached)
-                }
-                addAll(DEFAULT_MIRRORS)
-            }.distinct()
-        } else {
-            listOf("")
-        }
-
-        // 1) 并发 256KB 吞吐量竞速测速（一步直接锁定最快带宽线路）
-        onStatus("正在并发测速优选最快线路…")
-        val ranked = raceMirrors(rawUrl, prefixes, userAgent)
-        val candidates = if (ranked.isNotEmpty()) {
-            // 记住本轮最快的镜像前缀
-            cachedBestPrefix = ranked.first().prefix
-            cachedBestTimestamp = System.currentTimeMillis()
-            ranked
-        } else {
-            prefixes.map { ProbeResult(it, applyPrefix(rawUrl, it), false, -1L, 0L) }
-        }
-
-        var lastError: Exception? = null
-        for (candidate in candidates) {
-            currentCoroutineContext().ensureActive()
-            val label = mirrorLabelOf(candidate.prefix)
-            onStatus("已锁定高速线路（$label），开始下载…")
-            if (target.exists()) target.delete()
-            target.parentFile?.mkdirs()
-
+        val routes = prefixes(rawUrl, customMirrorPrefix)
+        locks[target.absolutePath.hashCode() and 31].withLock {
             try {
-                if (candidate.supportsRange && candidate.totalLength >= MIN_CHUNKED_SIZE) {
-                    downloadChunked4Threads(
-                        url = candidate.url,
-                        totalLength = candidate.totalLength,
-                        target = target,
-                        mirrorLabel = label,
-                        userAgent = userAgent,
-                        onProgress = onProgress
-                    )
-                } else {
-                    downloadSingleStream(
-                        url = candidate.url,
-                        expectedLength = candidate.totalLength,
-                        target = target,
-                        mirrorLabel = label,
-                        userAgent = userAgent,
-                        onProgress = onProgress
-                    )
-                }
-                if (target.exists() && target.length() > 1024L) {
-                    cachedBestPrefix = candidate.prefix
-                    cachedBestTimestamp = System.currentTimeMillis()
-                    return@withContext Result.success(target)
-                }
-                lastError = IOException("下载文件不完整")
-            } catch (e: CancellationException) {
-                runCatching { target.delete() }
-                throw e
-            } catch (e: Exception) {
-                lastError = e
-                runCatching { target.delete() }
-            }
-        }
-
-        Result.failure(lastError ?: IOException("所有镜像线路均不可用，请检查网络或更换加速代理"))
-    }
-
-    /** 并发探测所有候选镜像的真实 256KB 下载速度与 Range 支持情况 */
-    private suspend fun raceMirrors(
-        rawUrl: String,
-        prefixes: List<String>,
-        userAgent: String
-    ): List<ProbeResult> = coroutineScope {
-        prefixes.map { prefix ->
-            async(Dispatchers.IO) {
-                val url = applyPrefix(rawUrl, prefix)
-                withTimeoutOrNull(PROBE_TIMEOUT_MS) {
-                    runCatching {
-                        val req = Request.Builder()
-                            .url(url)
-                            .header("User-Agent", userAgent)
-                            .header("Range", "bytes=0-${PROBE_BYTES - 1}")
-                            .build()
-                        val startNs = System.nanoTime()
-                        probeClient.newCall(req).execute().use { resp ->
-                            if (!resp.isSuccessful && resp.code != 206) return@use null
-                            val body = resp.body ?: return@use null
-                            val supportsRange = resp.code == 206 ||
-                                resp.header("Accept-Ranges").equals("bytes", ignoreCase = true)
-                            val totalLength = parseTotalLength(resp.header("Content-Range"), body.contentLength())
-                            // 读取最多 256KB 计算真实下载吞吐量（而非只看响应头延迟）
-                            val buf = ByteArray(16 * 1024)
-                            var readTotal = 0L
-                            body.byteStream().use { ins ->
-                                while (readTotal < PROBE_BYTES) {
-                                    val n = ins.read(buf)
-                                    if (n <= 0) break
-                                    readTotal += n
+                val hash = expectedSha256.trim().lowercase()
+                if (hash.isNotEmpty() && !hashFormat.matches(hash)) throw IOException("更新源文件摘要格式有误")
+                target.parentFile?.mkdirs()
+                onStatus(if (routes.size > 1) "正在选择下载线路…" else "正在连接下载站…")
+                val best = winner?.takeIf { routes.size > 1 && it.first in routes && System.nanoTime() - it.second < PREFIX_TTL_NS }
+                val previous = best?.let { withTimeoutOrNull(1250) { sample(it.first + rawUrl, userAgent, expectedSize) } }
+                val ranked = if (previous != null) listOf(previous) else race(routes.map { it + rawUrl }, userAgent, expectedSize)
+                val order = (ranked.map { it.url } + routes.map { it + rawUrl }).distinct()
+                val scratch = File(target.path + ".transfer")
+                var last: IOException? = null
+                try {
+                    for ((index, url) in order.withIndex()) {
+                        ensureActive()
+                        val prefix = url.removeSuffix(rawUrl)
+                        val label = if (prefix.isEmpty()) "直连" else prefix.toHttpUrlOrNull()?.host ?: "自定义线路"
+                        onStatus((if (index == 0) "正在下载 · " else "正在切换线路 · ") + label)
+                        try {
+                            val route = ranked.find { it.url == url } ?: if (ranked.isEmpty()) null else sample(url, userAgent, expectedSize)
+                            val total = expectedSize.takeIf { it > 0 } ?: route?.size ?: -1
+                            val tracker = Tracker(label, total, index < order.lastIndex, onProgress)
+                            val canSplit = route?.ranges == true && total >= SEGMENT_AT && (hash.isNotEmpty() || route.tag != null)
+                            if (canSplit) {
+                                try {
+                                    segmented(route!!, userAgent, hash, target, scratch, tracker, onStatus)
+                                } catch (invalid: InvalidRange) {
+                                    onStatus("线路不支持分片，已切换为单连接 · $label")
+                                    stream(url, userAgent, total, scratch, tracker)
                                 }
+                            } else stream(url, userAgent, total, scratch, tracker)
+                            ensureActive()
+                            if (scratch.length() <= 1024 || (total > 0 && scratch.length() != total)) throw IOException("下载文件不完整")
+                            if (hash.isNotEmpty() && sha256(scratch) != hash) {
+                                reset(target)
+                                throw IOException("文件 SHA-256 校验失败")
                             }
-                            if (readTotal < 1024L) return@use null
-                            val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
-                            val bps = (readTotal * 1000L) / elapsedMs
-                            ProbeResult(prefix, url, supportsRange, totalLength, bps)
-                        }
-                    }.getOrNull()
-                }
-            }
-        }.awaitAll()
-            .filterNotNull()
-            .sortedByDescending { it.bytesPerSec }
-    }
-
-    /** 4 线程 HTTP Range 分片并发下载 */
-    private suspend fun downloadChunked4Threads(
-        url: String,
-        totalLength: Long,
-        target: File,
-        mirrorLabel: String,
-        userAgent: String,
-        onProgress: (DownloadProgress) -> Unit
-    ) = coroutineScope {
-        // 预先分配目标文件大小
-        RandomAccessFile(target, "rw").use { raf -> raf.setLength(totalLength) }
-
-        val downloaded = AtomicLong(0L)
-        val startMs = System.currentTimeMillis()
-        val lastEmitMs = AtomicLong(startMs)
-        val lastSampleMs = AtomicLong(startMs)
-        val lastSampleBytes = AtomicLong(0L)
-        val currentSpeed = AtomicLong(0L)
-
-        val chunkSize = (totalLength + CHUNK_COUNT - 1) / CHUNK_COUNT
-        val jobs = (0 until CHUNK_COUNT).map { partIdx ->
-            val rangeStart = partIdx * chunkSize
-            val rangeEnd = minOf(totalLength - 1, (partIdx + 1) * chunkSize - 1)
-            async(Dispatchers.IO) {
-                if (rangeStart > rangeEnd) return@async
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", userAgent)
-                    .header("Range", "bytes=$rangeStart-$rangeEnd")
-                    .build()
-                downloadClient.newCall(req).execute().use { resp ->
-                    if (resp.code != 206 && resp.code != 200) {
-                        throw IOException("分片 #$partIdx HTTP ${resp.code}")
-                    }
-                    val body = resp.body ?: throw IOException("分片 #$partIdx 响应为空")
-                    RandomAccessFile(target, "rw").use { raf ->
-                        raf.seek(rangeStart)
-                        val buf = ByteArray(64 * 1024)
-                        body.byteStream().use { ins ->
-                            var remaining = rangeEnd - rangeStart + 1
-                            while (remaining > 0L) {
-                                currentCoroutineContext().ensureActive()
-                                val want = minOf(buf.size.toLong(), remaining).toInt()
-                                val n = ins.read(buf, 0, want)
-                                if (n <= 0) break
-                                raf.write(buf, 0, n)
-                                remaining -= n
-                                val done = downloaded.addAndGet(n.toLong())
-                                emitProgressThrottled(
-                                    done = done,
-                                    total = totalLength,
-                                    mirrorLabel = mirrorLabel,
-                                    lastEmitMs = lastEmitMs,
-                                    lastSampleMs = lastSampleMs,
-                                    lastSampleBytes = lastSampleBytes,
-                                    currentSpeed = currentSpeed,
-                                    onProgress = onProgress
-                                )
-                            }
-                            if (remaining > 0L) {
-                                throw IOException("分片 #$partIdx 下载中断")
-                            }
+                            ensureActive()
+                            Files.move(scratch.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                            reset(target)
+                            tracker.finish(target.length())
+                            if (routes.size > 1) winner = prefix to System.nanoTime()
+                            return@withLock Result.success(target)
+                        } catch (failure: IOException) {
+                            ensureActive()
+                            if (winner?.first == prefix) winner = null
+                            last = failure
                         }
                     }
-                }
-            }
+                    Result.failure(last ?: IOException("所有下载线路暂时不可用"))
+                } finally { scratch.delete() }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { Result.failure(e) }
         }
-        jobs.awaitAll()
-        val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-        onProgress(DownloadProgress(totalLength, totalLength, (totalLength * 1000L) / elapsed, mirrorLabel))
     }
 
-    /** 单连接流式下载（不支持 Range 时的兜底） */
-    private suspend fun downloadSingleStream(
-        url: String,
-        expectedLength: Long,
-        target: File,
-        mirrorLabel: String,
-        userAgent: String,
-        onProgress: (DownloadProgress) -> Unit
-    ) {
-        val req = Request.Builder()
-            .url(url)
-            .header("User-Agent", userAgent)
-            .build()
-        downloadClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
-            val body = resp.body ?: throw IOException("响应体为空")
-            val total = body.contentLength().takeIf { it > 0L } ?: expectedLength
-            val startMs = System.currentTimeMillis()
-            val lastEmitMs = AtomicLong(startMs)
-            val lastSampleMs = AtomicLong(startMs)
-            val lastSampleBytes = AtomicLong(0L)
-            val currentSpeed = AtomicLong(0L)
-            var done = 0L
+    internal data class Sample(val url: String, val size: Long, val ranges: Boolean, val tag: String?, val rate: Long)
 
-            body.byteStream().use { ins ->
-                target.outputStream().use { out ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val n = ins.read(buf)
-                        if (n <= 0) break
-                        out.write(buf, 0, n)
-                        done += n
-                        emitProgressThrottled(
-                            done = done,
-                            total = total,
-                            mirrorLabel = mirrorLabel,
-                            lastEmitMs = lastEmitMs,
-                            lastSampleMs = lastSampleMs,
-                            lastSampleBytes = lastSampleBytes,
-                            currentSpeed = currentSpeed,
-                            onProgress = onProgress
-                        )
+    /** 首条有效线路出现后，仅再收集一个很短的窗口。取消剩余的真实网络请求。 */
+    internal suspend fun race(urls: List<String>, agent: String, size: Long): List<Sample> = coroutineScope {
+        val results = Channel<Sample?>(urls.size)
+        val probes = urls.map { url -> launch {
+            results.trySend(sample(url, agent, size))
+        } }
+        val good = mutableListOf<Sample>()
+        try {
+            var left = probes.size
+            while (left > 0 && good.isEmpty()) {
+                results.receive()?.let { good += it }
+                left--
+            }
+            if (left > 0) withTimeoutOrNull(220) {
+                while (left-- > 0 && good.size < 3) results.receive()?.let { good += it }
+            }
+        } finally { probes.forEach { it.cancel() } }
+        good.sortedByDescending { it.rate }
+    }
+
+    private fun request(url: String, agent: String) = Request.Builder().url(url)
+        .header("User-Agent", agent).header("Accept-Encoding", "identity")
+
+    private suspend fun sample(url: String, agent: String, expected: Long): Sample? = suspendCancellableCoroutine { result ->
+        val call = probeHttp.newCall(request(url, agent).header("Range", "bytes=0-${SAMPLE - 1}").build())
+        result.invokeOnCancellation { call.cancel() }
+        val start = System.nanoTime()
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) { result.resume(null) }
+            override fun onResponse(call: Call, response: Response) {
+                val info = try {
+                    response.use { r ->
+                        val body = binary(r)
+                        val ranged = r.code == 206
+                        val size = if (ranged) range(r, body, 0, SAMPLE - 1, expected) else body.contentLength()
+                        if (expected > 0 && size >= 0 && size != expected) return@use null
+                        var n = 0L
+                        val buf = ByteArray(16384)
+                        val input = body.byteStream()
+                        while (n < SAMPLE) {
+                            val count = input.read(buf)
+                            if (count < 0) break
+                            n += count
+                        }
+                        if (n <= 1024 || (size >= 0 && n != minOf(size, SAMPLE))) return@use null
+                        val tag = r.header("ETag")?.takeIf { it.length >= 2 && it.first() == '"' && it.last() == '"' }
+                        Sample(url, size, ranged, tag, n * 1_000_000_000 / (System.nanoTime() - start).coerceAtLeast(1))
+                    }
+                } catch (_: IOException) { null }
+                result.resume(info)
+            }
+        })
+    }
+
+    private class InvalidRange : IOException("响应分片范围与请求不符")
+    private fun range(r: Response, body: ResponseBody, start: Long, end: Long, total: Long): Long {
+        val fields = rangeHeader.matchEntire(r.header("Content-Range").orEmpty().trim())?.groupValues ?: throw InvalidRange()
+        val size = fields[3].toLongOrNull() ?: throw InvalidRange()
+        val last = minOf(end, size - 1)
+        val length = body.contentLength()
+        if (size <= start || (total > 0 && total != size) || fields[1].toLongOrNull() != start ||
+            fields[2].toLongOrNull() != last || (length >= 0 && length != last - start + 1)) throw InvalidRange()
+        return size
+    }
+
+    private fun binary(r: Response): ResponseBody {
+        if (r.code != 200 && r.code != 206) throw IOException("HTTP ${r.code}")
+        val body = r.body ?: throw IOException("下载内容为空")
+        if (r.header("Content-Encoding")?.equals("identity", true) == false ||
+            body.contentType()?.let { it.type == "text" || it.subtype.contains("json") } == true)
+            throw IOException("下载站返回了非二进制内容")
+        return body
+    }
+
+    private fun part(target: File, index: Int) = File(target.path + ".part" + index)
+    private fun reset(target: File) { for (i in 0..PARTS) part(target, i).delete() }
+
+    private suspend fun segmented(
+        route: Sample, agent: String, hash: String, target: File, scratch: File, tracker: Tracker, status: (String) -> Unit
+    ) {
+        // Only digest-pinned files may mix verified offsets across different mirrors.
+        val descriptor = part(target, PARTS)
+        val key = if (hash.isNotEmpty()) hash else digest((route.url + "\n" + route.tag).encodeToByteArray())
+        val id = "v1-${route.size}-$key"
+        if (!descriptor.isFile || descriptor.length() > 128 || descriptor.readText() != id) {
+            reset(target)
+            descriptor.writeText(id)
+        }
+        val slice = (route.size - 1) / PARTS + 1
+        val files = (0 until PARTS).map { i -> part(target, i).also { file ->
+            if (file.length() > minOf(slice, route.size - i * slice)) file.delete()
+        } }
+        val before = files.sumOf { it.length() }
+        if (before > 0) status("接续已下载的内容 · ${tracker.label}")
+        tracker.begin(before)
+        coroutineScope {
+            files.mapIndexed { i, file -> async(Dispatchers.IO) {
+                val start = i * slice + file.length()
+                val end = minOf((i + 1) * slice, route.size) - 1
+                if (start <= end) {
+                    val req = request(route.url, agent).header("Range", "bytes=$start-$end")
+                    route.tag?.let { req.header("If-Range", it) }
+                    receive(req.build()) { response ->
+                        if (response.code == 200 || response.code == 416) throw InvalidRange()
+                        val body = binary(response)
+                        range(response, body, start, end, route.size)
+                        if (route.tag != null && response.header("ETag")?.let { it != route.tag } == true) throw InvalidRange()
+                        copy(body, file, true, end - start + 1, tracker)
                     }
                 }
-            }
-            val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-            onProgress(DownloadProgress(done, if (total > 0L) total else done, (done * 1000L) / elapsed, mirrorLabel))
+            } }.awaitAll()
         }
-    }
-
-    private fun emitProgressThrottled(
-        done: Long,
-        total: Long,
-        mirrorLabel: String,
-        lastEmitMs: AtomicLong,
-        lastSampleMs: AtomicLong,
-        lastSampleBytes: AtomicLong,
-        currentSpeed: AtomicLong,
-        onProgress: (DownloadProgress) -> Unit
-    ) {
-        val now = System.currentTimeMillis()
-        val samplePrev = lastSampleMs.get()
-        if (now - samplePrev >= 450L && lastSampleMs.compareAndSet(samplePrev, now)) {
-            val prevBytes = lastSampleBytes.getAndSet(done)
-            val delta = (now - samplePrev).coerceAtLeast(1L)
-            currentSpeed.set(((done - prevBytes).coerceAtLeast(0L) * 1000L) / delta)
-        }
-        val emitPrev = lastEmitMs.get()
-        if (now - emitPrev >= 150L && lastEmitMs.compareAndSet(emitPrev, now)) {
-            onProgress(DownloadProgress(done, total, currentSpeed.get(), mirrorLabel))
-        }
-    }
-
-    private fun parseTotalLength(contentRange: String?, fallbackContentLength: Long): Long {
-        if (!contentRange.isNullOrBlank()) {
-            val slash = contentRange.lastIndexOf('/')
-            if (slash > 0) {
-                val parsed = contentRange.substring(slash + 1).trim().toLongOrNull()
-                if (parsed != null && parsed > 0L) return parsed
+        scratch.outputStream().buffered().use { output ->
+            files.forEach { file ->
+                currentCoroutineContext().ensureActive()
+                file.inputStream().use { it.copyTo(output, 65536) }
             }
         }
-        return fallbackContentLength
     }
 
-    private fun normalizePrefix(prefix: String): String {
-        val trimmed = prefix.trim()
-        if (trimmed.isEmpty()) return ""
-        return if (trimmed.endsWith("/")) trimmed else "$trimmed/"
+    private suspend fun stream(url: String, agent: String, total: Long, scratch: File, tracker: Tracker) {
+        receive(request(url, agent).build()) { response ->
+            val body = binary(response)
+            val length = body.contentLength()
+            if (response.code != 200 || (length >= 0 && total > 0 && total != length)) throw IOException("下载文件长度不符")
+            val actual = if (total > 0) total else length
+            tracker.begin(0, actual)
+            copy(body, scratch, false, actual, tracker)
+        }
     }
 
-    private fun applyPrefix(rawUrl: String, prefix: String): String {
-        val p = normalizePrefix(prefix)
-        return if (p.isEmpty()) rawUrl else p + rawUrl
+    private suspend fun receive(req: Request, action: suspend (Response) -> Unit) = coroutineScope {
+        val call = http.newCall(req)
+        val cancel = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally { call.cancel() }
+        }
+        try { call.execute().use { action(it) } } finally { cancel.cancel() }
     }
 
-    private fun mirrorLabelOf(prefix: String): String {
-        if (prefix.isBlank()) return "GitHub 直连"
-        return runCatching { URI(prefix).host ?: prefix }.getOrDefault(prefix)
+    private suspend fun copy(body: ResponseBody, dest: File, append: Boolean, expected: Long, tracker: Tracker) {
+        val input = body.byteStream()
+        FileOutputStream(dest, append).use { out ->
+            var count = 0L
+            val buf = ByteArray(65536)
+            var sample = System.nanoTime()
+            var base = 0L
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val n = input.read(buf)
+                if (n < 0) break
+                count += n
+                if (expected >= 0 && count > expected) throw InvalidRange()
+                out.write(buf, 0, n)
+                tracker.add(n)
+                val now = System.nanoTime()
+                if (now - sample >= 12_000_000_000L) {
+                    if (count - base < 96 * 1024L && tracker.switchAllowed) throw IOException("线路持续低速")
+                    sample = now
+                    base = count
+                }
+            }
+            if (expected >= 0 && count != expected) throw IOException("下载中断，可重试")
+        }
+    }
+
+    private class Tracker(val label: String, var total: Long, val switchAllowed: Boolean, val notify: (DownloadProgress) -> Unit) {
+        private var done = 0L
+        private var sample = 0L
+        private var last = 0L
+        private var start = 0L
+        private var initial = 0L
+        private var speed = 0L
+        private var sent = 0L
+        fun begin(offset: Long, size: Long = total) {
+            total = size
+            start = System.nanoTime()
+            last = start
+            sent = start
+            initial = offset
+            sample = offset
+            done = offset
+            notify(DownloadProgress(done, total, 0, label))
+        }
+        @Synchronized fun add(bytes: Int) {
+            done += bytes
+            val now = System.nanoTime()
+            if (now - last >= 450_000_000L) {
+                speed = (done - sample) * 1_000_000_000L / (now - last)
+                last = now
+                sample = done
+            }
+            if (now - sent >= 150_000_000L) {
+                sent = now
+                notify(DownloadProgress(done, total, speed, label))
+            }
+        }
+        fun finish(size: Long) {
+            val elapsed = ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1)
+            notify(DownloadProgress(size, size, (size - initial) * 1000L / elapsed, label))
+        }
+    }
+
+    private fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).hex()
+    private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
+    private suspend fun sha256(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(65536)
+        file.inputStream().use { input ->
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val read = input.read(buf)
+                if (read < 0) break
+                md.update(buf, 0, read)
+            }
+        }
+        return md.digest().hex()
     }
 
     fun formatSpeed(bytesPerSec: Long): String {

@@ -1,7 +1,6 @@
 package com.starreader.app.ui.circle
 
-import com.starreader.app.ui.displayAuthor
-
+import androidx.compose.foundation.layout.navigationBarsPadding
 import android.widget.Toast
 import com.starreader.app.data.circle.*
 import androidx.compose.ui.focus.focusRequester
@@ -28,7 +27,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -36,11 +34,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Book
-import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Book
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -51,8 +50,6 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,6 +61,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import com.starreader.app.data.circle.CircleCover
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -78,7 +76,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -89,8 +86,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.starreader.app.data.circle.*
 import com.starreader.app.data.circle.CircleComment
-import com.starreader.app.data.circle.CircleFeedFilter
-import com.starreader.app.data.circle.CircleIdentity
 import com.starreader.app.data.circle.CirclePost
 import com.starreader.app.data.circle.CirclePostType
 import com.starreader.app.data.circle.CircleProfile
@@ -101,7 +96,7 @@ import com.starreader.app.ui.circle.CircleUiTokens as StarTokens
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
- * 发现页「星光书圈」标签主内容区。
+ * 星光书圈主信息流。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -124,7 +119,14 @@ fun CircleFeedScreen(
     var showComposeSheet by remember { mutableStateOf(false) }
     var showEditProfile by remember { mutableStateOf(false) }
     var inspectingMember by remember { mutableStateOf<CircleProfile?>(null) }
-
+    var searching by remember(identity.userId) { mutableStateOf(false) }
+    var term by remember(identity.userId) { mutableStateOf("") }
+    var tag by remember(identity.userId) { mutableStateOf("") }
+    var editing by remember(identity.userId) { mutableStateOf<CirclePost?>(null) }
+    var topic by remember(identity.userId) { mutableStateOf("") }
+    val filtered = term.isNotBlank() || tag.isNotBlank()
+    val listState = rememberLazyListState()
+    LaunchedEffect(tag,searching) { if (tag.isNotBlank() || searching) listState.scrollToItem(0) }
     LaunchedEffect(draft,identity.isJoined) {
         if(draft!=null && identity.isJoined) showComposeSheet=true
     }
@@ -163,15 +165,17 @@ fun CircleFeedScreen(
     val blocked = local.blocked
     val members = remember(uiState.profiles) { uiState.profiles.associateBy { it.userId } }
     androidx.compose.runtime.CompositionLocalProvider(LocalCircleMembers provides members,
-        LocalOpenCircleCard provides { profile ->
-            if (profile.userId == identity.userId) showEditProfile = true else inspectingMember = profile
-        }) {
+        LocalFindWork provides { kind,name -> when(kind) { "anime" -> onSearchAnime(name); "comic" -> onSearchComic(name); else -> onSearchBook(name) } },
+        LocalEditPost provides { post -> viewModel.closePostDetail(); editing=post; showComposeSheet=true },
+        LocalPickTag provides { value -> viewModel.closePostDetail();tag=value;term="";searching=false },
+        LocalOpenCircleCard provides { profile -> inspectingMember=profile }) {
     if (identity.isJoined && uiState.inviteOpen) Invitation(viewModel,uiState,identity.isOwner)
     Box(modifier = modifier.fillMaxSize()) {
         if (!identity.isJoined) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(bottom = 16.dp)
             ) {
@@ -189,6 +193,7 @@ fun CircleFeedScreen(
                     )
                 } else if (config != null) CircleJoinCard(
                     expired = expired,
+                    server = { CircleTransportHint() },
                     busy = uiState.busyAuth,
                     error = uiState.error,
                     onRegister = { code, account, nick, confirm, pwd, avatar, bio ->
@@ -200,8 +205,8 @@ fun CircleFeedScreen(
                 )
             }
         } else {
-                val listState = rememberLazyListState()
-                LaunchedEffect(listState, uiState.posts.size, uiState.hasMore, uiState.loadingMore) {
+        LaunchedEffect(listState, uiState.posts.size, uiState.hasMore, uiState.loadingMore, filtered) {
+            if(filtered) return@LaunchedEffect
                     snapshotFlow {
                         val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
                         val total = listState.layoutInfo.totalItemsCount
@@ -233,17 +238,23 @@ fun CircleFeedScreen(
                             )
                         }
 
+                    item(key="community") {
+                        Community(viewModel,uiState,local,identity.userId) { topic=it;showComposeSheet=true }
+                    }
                         item(key = "circle_hub") {
                             CircleHub(viewModel, uiState, local, identity.userId,
                                 onSearchBook, onSearchComic, onSearchAnime)
                         }
                         // 2. 分类筛选胶囊栏
                         item(key = "feed_filter_bar") {
-                            FeedFilterRow(
-                                selected = uiState.filter,
-                                onSelect = { viewModel.selectFilter(it) }
-                            )
+                            FeedToolbar(uiState.filter, viewModel::selectFilter, searching, term, tag,
+                                { searching=!searching; term=""; tag="" }, { term=it }, { tag="" })
+                    }
+                    if(filtered) {
+                        item(key="circle_search") {
+                            PostResults(viewModel,query=term,tag=tag,type=uiState.filter.postType,open=viewModel::openHubPost)
                         }
+                    } else {
 
                         // 3. 错误条（若存在）
                         if (!uiState.error.isNullOrBlank() && uiState.posts.isEmpty()) {
@@ -334,26 +345,18 @@ fun CircleFeedScreen(
                             }
                         }
                     }
-                }
+                    }
+                    }
 
                 // 右下角悬浮星光紫发帖按钮（留出底部导航栏安全距离）
-                val expanded by remember(listState) { derivedStateOf {
-                    !listState.canScrollBackward || !listState.lastScrolledForward
-                } }
-                androidx.compose.material3.ExtendedFloatingActionButton(
-                    onClick = { showComposeSheet = true },
-                    icon = { Icon(Icons.Rounded.Edit, "发布动态") },
-                    text = { Text("发动态") }, expanded = expanded,
-                    containerColor = StarTokens.PrimaryPurple, contentColor = Color.White,
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 6.dp,bottom = 14.dp)
-                )
+                ComposeCircleButton(listState) { showComposeSheet=true }
         }
     }
 
     // ---- 弹窗：发布新动态 ----
     if (showComposeSheet && identity.isJoined) {
-        DraftEditor(viewModel,draft,shelfBooks,uiState.busyPost,
-            onDismiss={ showComposeSheet=false;clearDraft() })
+        DraftEditor(viewModel,draft,shelfBooks,uiState.busyPost,edit=editing,topic=topic,
+            onDismiss={showComposeSheet=false;editing=null;topic="";clearDraft()})
     }
 
     // ---- 弹窗：帖子详情与盖楼评论 ----
@@ -366,7 +369,8 @@ fun CircleFeedScreen(
             isCoolingDown = latest.userId in uiState.starCooldownUserIds,
             onDismiss = { inspectingMember = null },
             onSendStar = { viewModel.sendStar(latest) },
-            onSearchBook = onSearchBook
+            onSearchBook = onSearchBook, ownCard=member.userId==identity.userId,vm=viewModel,
+            onEditSelf = { inspectingMember=null;showEditProfile=true }
         )
     }
 
@@ -409,102 +413,15 @@ private fun CirclePostCard(
     onDeleteClick: () -> Unit,
     onSearchBook: (String) -> Unit
 ) {
-    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-    val pop by androidx.compose.animation.core.animateFloatAsState(if(post.isLikedByMe) 1.22f else 1f,
-        androidx.compose.animation.core.spring(dampingRatio=.35f),label="like")
-    CircleCard(modifier = Modifier.clickable(onClick = onClick), pinned=post.isPinned) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            CirclePostHeader(
-                post = post,
-                canDelete = canDelete,
-                isAdminDelete = isAdminDelete,
-                onPin = onPin,
-                onDelete = onDeleteClick
-            )
-
-            QuoteBlock(post.quoteText,post.bookTitle,post.quoteChapter)
-            if (post.bookTitle.isNotBlank()) {
-                CircleEmbeddedBookCard(
-                    bookTitle = post.bookTitle,
-                    bookAuthor = post.bookAuthor,
-                    bookCover = post.bookCover,
-                    rating = post.rating,
-                    tags = post.tags,
-                    onSearchBook = onSearchBook
-                )
-                WorkActions(vm,post)
-            }
-
-            if (post.content.isNotBlank()) {
-                Text(
-                    text = post.content,
-                    fontSize = 14.5.sp,
-                    lineHeight = 22.sp,
-                    color = StarTokens.TextPrimary
-                )
-            }
-
-            PostInteractions(post,vm)
-            if (post.spoilerText.isNotBlank()) {
-                CircleSpoilerBlock(spoilerText = post.spoilerText)
-            }
-
-            HorizontalDivider(thickness = 0.5.dp, color = StarTokens.DividerColor)
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(20.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .heightIn(min=40.dp).clickable { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress);onLikeClick() }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = "点赞星光",
-                        tint = if (post.isLikedByMe) StarTokens.PrimaryPurple else StarTokens.TextMuted,
-                        modifier = Modifier.scale(pop).size(18.dp)
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = if (post.likesCount > 0) "${post.likesCount}" else "星光",
-                        fontSize = 12.5.sp,
-                        fontWeight = if (post.isLikedByMe) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (post.isLikedByMe) StarTokens.PrimaryDeep else StarTokens.TextSecondary
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .heightIn(min=40.dp).clickable(onClick = onCommentClick)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ChatBubbleOutline,
-                        contentDescription = "评论",
-                        tint = StarTokens.TextMuted,
-                        modifier = Modifier.size(17.dp)
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = if (post.commentsCount > 0) "${post.commentsCount}" else "评论",
-                        fontSize = 12.5.sp,
-                        color = StarTokens.TextSecondary
-                    )
-                }
-            }
-            PreviewComments(post,onCommentClick)
-        }
-    }
+    TimelinePost(post, canDelete, isAdminDelete, onPin, onClick, onCommentClick, onDeleteClick,
+        book = {
+            CircleEmbeddedBookCard(vm,post.bookTitle,post.bookAuthor,post.bookCover,post.rating,post.tags,onSearchBook)
+            WorkActions(vm,post)
+        },
+        body = { MentionText(post.content) },
+        media = { PostInteractions(post,vm) },
+        reactions = { ReactionButton(vm,post,onLikeClick) },
+        bookmark = { SavePost(vm,post) })
 }
 
 // ============================================================================
@@ -520,6 +437,7 @@ private fun ComposePostSheet(
     busy: Boolean,
     onDismiss: () -> Unit,
     onChooseDraft: (() -> Unit)?,
+    edit:CirclePost?, topic:String,
     onPublish: (
         postType: CirclePostType,
         bookTitle: String,
@@ -533,42 +451,57 @@ private fun ComposePostSheet(
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val saved=remember { local.get(draftKey)?.let { runCatching { org.json.JSONObject(it) }.getOrNull() } }
+    val saved=remember { local.get(draftKey)?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+        ?: edit?.let { p -> org.json.JSONObject().put("content",p.content).put("title",p.bookTitle)
+            .put("author",p.bookAuthor).put("cover",p.bookCover).put("includeCover",true)
+            .put("rating",p.rating).put("tags",org.json.JSONArray(p.tags)).put("type",p.postType.value)
+            .put("spoiler",p.spoilerText).put("chapter",p.quoteChapter).put("quote",p.quoteText) } }
     fun strings(key:String): List<String> = saved?.optJSONArray(key)?.let { array ->
         List(array.length()) { array.getString(it) }
     }.orEmpty()
     var extras by remember { mutableStateOf(PostExtras(
         quote=saved?.optString("quote") ?: draft?.quote.orEmpty(),
         chapter=saved?.optString("chapter") ?: draft?.chapter.orEmpty(),
-        options=strings("options"),images=strings("images").map {android.net.Uri.parse(it)})) }
+        options=strings("options"),images=(if (saved == null) listOfNotNull(draft?.artworkUri) else strings("images"))
+            .map {android.net.Uri.parse(it)})) }
     var postType by remember { mutableStateOf(saved?.let {CirclePostType.fromValue(it.optString("type"))}
-        ?: if(draft==null || draft.comic) CirclePostType.RECOMMEND else CirclePostType.CHAT) }
+        ?: if(topic.isEmpty() && (draft==null || draft.comic)) CirclePostType.RECOMMEND else CirclePostType.CHAT) }
     var bookTitle by remember { mutableStateOf(saved?.optString("title") ?: draft?.title.orEmpty()) }
     var bookAuthor by remember { mutableStateOf(saved?.optString("author") ?: draft?.author.orEmpty()) }
     var bookCover by remember { mutableStateOf(saved?.optString("cover") ?: draft?.cover.orEmpty()) }
-    var rating by remember { mutableIntStateOf(saved?.optInt("rating") ?: if(draft==null || draft.comic) 5 else 0) }
-    var selectedTags by remember { mutableStateOf(if(saved!=null) strings("tags").toSet() else if (draft?.comic==true) setOf("漫画") else emptySet()) }
-    var content by remember { mutableStateOf(saved?.optString("content").orEmpty()) }
+    var includeCover by remember { mutableStateOf(saved?.optBoolean("includeCover", false) ?: true) }
+    val coverModel = if (shelfBooks.any { it.displayCoverPath == bookCover && it.title == bookTitle && it.author == bookAuthor })
+        java.io.File(bookCover) else CircleCover.remote(bookCover)
+    val sharedCover = bookCover.takeIf { includeCover && (coverModel!=null || it==edit?.bookCover) }.orEmpty()
+    var rating by remember { mutableIntStateOf(saved?.optInt("rating") ?: if(topic.isEmpty() && (draft==null || draft.comic)) 5 else 0) }
+    var selectedTags by remember { mutableStateOf(if(saved!=null) strings("tags").toSet() else if (draft?.comic==true) setOf("漫画") else if(topic.isNotEmpty()) setOf("本周话题",topic) else emptySet()) }
+    var content by remember { mutableStateOf(saved?.optString("content") ?: draft?.initialText.orEmpty()) }
     var spoilerText by remember { mutableStateOf(saved?.optString("spoiler").orEmpty()) }
     var spoilerExpanded by remember { mutableStateOf(spoilerText.isNotBlank()) }
     var preview by remember { mutableStateOf(false) }
     var discard by remember { mutableStateOf(false) }
     val encoded = org.json.JSONObject().apply {
-        put("title",bookTitle);put("author",bookAuthor);put("cover",bookCover);put("rating",rating)
+        put("title",bookTitle);put("author",bookAuthor);put("cover",bookCover);put("includeCover",includeCover);put("rating",rating)
         put("tags",org.json.JSONArray(selectedTags.toList()));put("type",postType.value)
         put("quote",extras.quote);put("chapter",extras.chapter);put("options",org.json.JSONArray(extras.options))
         put("images",org.json.JSONArray(extras.images.map {it.toString()}));put("content",content);put("spoiler",spoilerText)
     }.toString()
+    val empty=bookTitle.isBlank() && content.isBlank() && spoilerText.isBlank() && bookAuthor.isBlank() &&
+        extras.images.isEmpty() && extras.quote.isBlank() && extras.options.isEmpty() && selectedTags.isEmpty()
+    val pending=rememberUpdatedState(encoded.takeUnless {empty})
     LaunchedEffect(encoded) {
-        val empty=bookTitle.isBlank() && content.isBlank() && spoilerText.isBlank() && bookAuthor.isBlank() &&
-            extras.images.isEmpty() && extras.quote.isBlank() && extras.options.isEmpty() && selectedTags.isEmpty()
-        local.save(draftKey,encoded.takeUnless {empty})
+        if(local.get(draftKey)!=null) kotlinx.coroutines.delay(240)
+        local.save(draftKey,pending.value)
+    }
+    DisposableEffect(local,draftKey) {
+        onDispose { if(local.get(draftKey)!=null) local.save(draftKey,pending.value) }
     }
     if(discard) AlertDialog(onDismissRequest={discard=false},title={Text("放弃当前草稿？")},
         confirmButton={TextButton(onClick={local.save(draftKey,null);onDismiss()}) {Text("放弃")}},
         dismissButton={TextButton(onClick={discard=false}) {Text("继续编辑")}})
     if(preview) AlertDialog(onDismissRequest={preview=false},title={Text("发布预览 · "+postType.label)},
         text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
+            if(sharedCover.isNotEmpty()) coil.compose.AsyncImage(coverModel, "随帖分享的封面", Modifier.size(72.dp, 96.dp))
             if(bookTitle.isNotBlank()) Text(listOf(bookTitle,bookAuthor,extras.chapter).filter {it.isNotBlank()}.joinToString(" · "))
             if(selectedTags.isNotEmpty()) Text(selectedTags.joinToString("  "))
             if(extras.quote.isNotEmpty()) QuoteBlock(extras.quote,bookTitle,extras.chapter)
@@ -580,7 +513,7 @@ private fun ComposePostSheet(
         }},dismissButton={TextButton(onClick={preview=false}) {Text("继续编辑")}},
         confirmButton={TextButton(enabled=!busy,onClick={
             preview=false
-            if(guest) onDismiss() else onPublish(postType,bookTitle,bookAuthor,bookCover,if(bookTitle.isBlank()) 0 else rating,
+            if(guest) onDismiss() else onPublish(postType,bookTitle,bookAuthor,sharedCover,if(bookTitle.isBlank()) 0 else rating,
                 selectedTags.toList(),content,spoilerText,extras)
         }) {Text(if(guest) "保存草稿" else "确认发布")}})
     var showBookPicker by remember { mutableStateOf(false) }
@@ -594,7 +527,7 @@ private fun ComposePostSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .imePadding()
+                .navigationBarsPadding().imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
@@ -604,7 +537,7 @@ private fun ComposePostSheet(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("发布书圈动态", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = StarTokens.TextPrimary)
+                Text(if(edit==null) "发布书圈动态" else "编辑动态", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = StarTokens.TextPrimary)
                 Spacer(Modifier.weight(1f))
                 Box(
                     modifier = Modifier
@@ -629,14 +562,14 @@ private fun ComposePostSheet(
             Row(verticalAlignment=Alignment.CenterVertically) {
                 if(onChooseDraft!=null) TextButton(onClick=onChooseDraft,enabled=!busy) {Text("本机草稿")}
                 Text("自动保存",Modifier.weight(1f),fontSize=12.sp,color=StarTokens.TextMuted)
-                TextButton(enabled=!busy,onClick={discard=true}) {Text("放弃草稿")}
+                TextButton(enabled=!busy,onClick={discard=true}) {Text("清空草稿")}
             }
             if(extras.chapter.isNotBlank()) TextButton(onClick={extras=extras.copy(chapter="")}) {
                 Text("附带章节 · "+extras.chapter+"  ×")
             }
 
             // 帖子类型切换
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if(edit==null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CirclePostType.entries.forEach { type ->
                     val active = type == postType
                     Surface(
@@ -656,7 +589,8 @@ private fun ComposePostSheet(
                 }
             }
 
-            ExtrasEditor(extras,busy) { extras=it }
+            if(edit==null) ExtrasEditor(extras,busy) { extras=it }
+            else Text("配图、引用和投票将保持不变",color=StarTokens.TextSecondary,fontSize=12.sp)
             if(postType==CirclePostType.RECOMMEND && bookTitle.isBlank())
                 Text("关联一本书，朋友点一下就能搜哦",fontSize=12.sp,color=StarTokens.TextMuted)
             // 关联书籍区（支持从书架选书或手动输入）
@@ -666,7 +600,7 @@ private fun ComposePostSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("关联书籍（可选）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = StarTokens.TextPrimary)
+                        Text("关联作品（可选）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = StarTokens.TextPrimary)
                         Spacer(Modifier.weight(1f))
                         Surface(
                             onClick = { showBookPicker = true },
@@ -679,14 +613,14 @@ private fun ComposePostSheet(
                             ) {
                                 Icon(Icons.Rounded.Book, null, tint = StarTokens.PrimaryPurple, modifier = Modifier.size(14.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("从我的书架选书", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = StarTokens.PrimaryDeep)
+                                Text("从我的书架选择作品", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = StarTokens.PrimaryDeep)
                             }
                         }
                     }
 
                     OutlinedTextField(
                         value = bookTitle,
-                        onValueChange = { bookTitle = it },
+                        onValueChange = { bookTitle = it; bookCover = "" },
                         label = { Text("书名") },
                         placeholder = { Text("填入你想安利或讨论的书名") },
                         singleLine = true,
@@ -695,13 +629,20 @@ private fun ComposePostSheet(
                     )
                     OutlinedTextField(
                         value = bookAuthor,
-                        onValueChange = { bookAuthor = it },
+                        onValueChange = { bookAuthor = it; bookCover = "" },
                         label = { Text("作者（可选）") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
 
+                    if (coverModel != null && bookTitle.isNotBlank()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            coil.compose.AsyncImage(coverModel, "所选封面", Modifier.size(39.dp, 52.dp).clip(RoundedCornerShape(6.dp)))
+                            Text("随帖分享封面", Modifier.weight(1f).padding(start = 12.dp), fontSize = 13.sp, color = StarTokens.TextPrimary)
+                            androidx.compose.material3.Switch(includeCover, { includeCover = it })
+                        }
+                    }
                     if (bookTitle.isNotBlank()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("星光评分", fontSize = 12.5.sp, color = StarTokens.TextSecondary)
@@ -750,6 +691,7 @@ private fun ComposePostSheet(
             }
 
             // 正文输入框
+            MentionSuggestions(content) {content=it}
             OutlinedTextField(
                 value = content,
                 onValueChange = { content = it },
@@ -802,76 +744,16 @@ private fun ComposePostSheet(
     }
 
     if (showBookPicker) {
-        AlertDialog(
-            onDismissRequest = { showBookPicker = false },
-            containerColor = StarTokens.CardBg,
-            shape = RoundedCornerShape(22.dp),
-            title = { Text("从我的书架选书", fontWeight = FontWeight.SemiBold, fontSize = 17.sp) },
-            text = {
-                val shows=com.starreader.app.ui.bookshelf.rememberShows()
-                if (shelfBooks.isEmpty() && shows.isEmpty()) {
-                    Text("书架里还没有书，先手动输入书名吧", fontSize = 13.5.sp, color = StarTokens.TextSecondary)
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.heightIn(max = 320.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(shows,key={"show:"+it.id}) { show ->
-                            Surface(onClick={
-                                selectedTags=(selectedTags-"漫画")+"番剧"
-                                extras=extras.copy(chapter="")
-                                bookTitle=show.name
-                                bookAuthor=""
-                                bookCover=show.cover.takeIf { it.startsWith("https://") }.orEmpty()
-                                showBookPicker=false
-                            },shape=RoundedCornerShape(12.dp),color=StarTokens.PageBg,modifier=Modifier.fillMaxWidth()) {
-                                Text("番剧  ·  "+show.name,Modifier.padding(12.dp),color=StarTokens.TextPrimary)
-                            }
-                        }
-                        items(shelfBooks, key = { it.id }) { book ->
-                            Surface(
-                                onClick = {
-                                    selectedTags=if(book.isComic) (selectedTags-"番剧")+"漫画" else selectedTags-"漫画"-"番剧"
-                                    extras=extras.copy(chapter="")
-                                    bookTitle = book.title
-                                    bookAuthor = book.author
-                                    bookCover = book.displayCoverPath.orEmpty()
-                                    showBookPicker = false
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                color = StarTokens.PageBg,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                                    Text(
-                                        book.title,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = StarTokens.TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (book.author.displayAuthor() != null) {
-                                        Text(
-                                            book.author,
-                                            fontSize = 11.5.sp,
-                                            color = StarTokens.TextSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showBookPicker = false }) {
-                    Text("关闭", color = StarTokens.PrimaryDeep)
-                }
-            }
-        )
+        val initial = when { "番剧" in selectedTags -> 2; "漫画" in selectedTags -> 1; else -> 0 }
+        CircleWorkPicker(shelfBooks, initial, { showBookPicker = false }) { kind, title, author, cover ->
+            selectedTags = mediaTags(selectedTags, when (kind) { "anime" -> "番剧"; "comic" -> "漫画"; else -> "" })
+            extras = extras.copy(chapter = "")
+            bookTitle = title
+            bookAuthor = author
+            includeCover = true
+            bookCover = if (kind == "anime") cover.takeIf { it.startsWith("https://") }.orEmpty() else cover
+            showBookPicker = false
+        }
     }
 }
 
@@ -927,8 +809,8 @@ fun PostDetailSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding().imePadding()
                 .heightIn(max = 640.dp)
-                .imePadding()
         ) {
             LazyColumn(
                 state=position,
@@ -952,6 +834,7 @@ fun PostDetailSheet(
                             QuoteBlock(post.quoteText,post.bookTitle,post.quoteChapter)
                             if (post.bookTitle.isNotBlank() && !fromDiscussion) {
                                 CircleEmbeddedBookCard(
+                                    vm = vm,
                                     bookTitle = post.bookTitle,
                                     bookAuthor = post.bookAuthor,
                                     bookCover = post.bookCover,
@@ -960,39 +843,15 @@ fun PostDetailSheet(
                                     onSearchBook = onSearchBook
                                 )
                                 WorkActions(vm,post,discussion=false)
-                            }
-                            Text(
-                                text = post.content,
-                                fontSize = 14.5.sp,
-                                lineHeight = 22.sp,
-                                color = StarTokens.TextPrimary
-                            )
+                            } else StandaloneTags(post.tags)
+                    MentionText(post.content)
+                    SavePost(vm,post)
                             PostInteractions(post,vm)
                             if (post.spoilerText.isNotBlank()) {
                                 CircleSpoilerBlock(spoilerText = post.spoilerText)
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(if (post.isLikedByMe) StarTokens.inset else StarTokens.PageBg)
-                                        .heightIn(min=40.dp).clickable(onClick = onLikeClick)
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.AutoAwesome,
-                                        null,
-                                        tint = if (post.isLikedByMe) StarTokens.PrimaryPurple else StarTokens.TextMuted,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(
-                                        text = "星光 ${post.likesCount}",
-                                        fontSize = 12.sp,
-                                        color = if (post.isLikedByMe) StarTokens.PrimaryDeep else StarTokens.TextSecondary
-                                    )
-                                }
+                            ReactionButton(vm,post,onLikeClick)
                                 Spacer(Modifier.width(12.dp))
                                 Text(
                                     text = "全部评论 (${post.commentsCount})",
@@ -1062,6 +921,7 @@ fun PostDetailSheet(
                         }
                     }
                 }
+            MentionSuggestions(input) {input=it}
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -1162,20 +1022,7 @@ private fun CommentRow(
                     )
                 }
                 Spacer(Modifier.height(4.dp))
-                val formatted = buildAnnotatedString {
-                    if (comment.replyToNickname.isNotBlank()) {
-                        withStyle(SpanStyle(color = StarTokens.PrimaryDeep, fontWeight = FontWeight.Medium)) {
-                            append("回复 @${comment.replyToNickname} ")
-                        }
-                    }
-                    append(comment.content)
-                }
-                Text(
-                    text = formatted,
-                    fontSize = 13.5.sp,
-                    lineHeight = 19.sp,
-                    color = StarTokens.TextPrimary
-                )
+                MentionText((if(comment.replyToNickname.isBlank()) "" else "回复 @${comment.replyToNickname} ")+comment.content)
             }
             if (canDelete) {
                 IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
@@ -1227,23 +1074,29 @@ internal fun CircleDetails(viewModel: CircleViewModel, onSearchBook: (String)->U
 
 @Composable
 internal fun DraftEditor(vm: CircleViewModel, draft: CircleDraft?, shelf: List<BookEntity>, busy: Boolean,
-                         onDismiss: ()->Unit) {
+    edit:CirclePost?=null, topic:String="", onDismiss: ()->Unit) {
     val me by vm.identity.collectAsStateWithLifecycle()
     val cfg by vm.config.collectAsStateWithLifecycle()
     if(cfg==null) return
     val local=personal(vm)
-    val draftKey=remember(draft) { "post:"+digest(draft?.let {listOf(it.title,it.author,it.comic,it.quote).joinToString("|")} ?: "new") }
+    val draftKey=remember(draft,edit,topic) { if(edit!=null) "edit:"+edit.id else if(topic.isNotEmpty()) "post:"+digest("weekly:"+topic) else "post:"+digest(draft?.let {it.artworkUri ?: listOf(it.title,it.author,it.comic,it.quote).joinToString("|")} ?: "new") }
     val guest=personal(vm,guest=true)
     var selected by remember(local,draftKey) { mutableStateOf(draftKey) }
     var chooser by remember { mutableStateOf(false) }
-    if(chooser) AlertDialog(onDismissRequest={chooser=false},title={Text("本机草稿")},text={
-        LazyColumn(Modifier.heightIn(max=360.dp)) {
-            for(source in listOf(local,guest)) {
-                val keys=source.prefs.all.keys.filter { it.startsWith("post:") && (source!=local || it!=selected) }
+    if(chooser) CircleSheet("本机草稿", Icons.Rounded.Edit, { chooser=false }, "选择一份草稿继续编辑") {
+        val sources = listOf(local, guest).associateWith { source ->
+            source.prefs.all.keys.filter { it.startsWith("post:") && (source!=local || it!=selected) }
+        }
+        LazyColumn(Modifier.weight(1f, fill=false), contentPadding=PaddingValues(bottom=20.dp),
+            verticalArrangement=Arrangement.spacedBy(10.dp)) {
+            if (sources.values.all { it.isEmpty() }) item {
+                CircleQuiet(Icons.Rounded.Edit, "还没有其他草稿", "编辑中的内容会自动保存在本机。")
+            }
+            for((source,keys) in sources) {
                 items(keys,key={ (if(source==guest) "guest" else "mine")+it }) { id ->
                     val raw=source.get(id).orEmpty()
                     val data=runCatching { org.json.JSONObject(raw) }.getOrNull()
-                    TextButton(modifier=Modifier.fillMaxWidth(),onClick={
+                    Surface(modifier=Modifier.fillMaxWidth(), shape=StarTokens.card, color=StarTokens.CardBg, onClick={
                         if(source==guest) {
                             val to=if(local.get(id)==null) id else "post:"+digest(raw)
                             local.save(to,raw)
@@ -1252,18 +1105,22 @@ internal fun DraftEditor(vm: CircleViewModel, draft: CircleDraft?, shelf: List<B
                         } else selected=id
                         chooser=false
                     }) {
-                        Text((if(source==guest) "导入未登录草稿 · " else "")+listOf(data?.optString("title"),data?.optString("content"))
-                            .filterNotNull().filter {it.isNotBlank()}.joinToString(" · ").ifBlank {"未命名草稿"},maxLines=2)
+                        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                            Text(if(source==guest) "导入未登录草稿" else "继续编辑",fontSize=12.sp,color=StarTokens.PrimaryDeep)
+                            Text(listOf(data?.optString("title"),data?.optString("content"))
+                                .filterNotNull().filter {it.isNotBlank()}.joinToString(" · ").ifBlank {"未命名草稿"},
+                                fontWeight=FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis,color=StarTokens.TextPrimary)
+                        }
                     }
                 }
             }
         }
-    },confirmButton={TextButton(onClick={chooser=false}){Text("关闭")}})
+    }
     androidx.compose.runtime.key(local,selected) {
         ComposePostSheet(draft,local,selected,!me.isJoined,shelf,busy,onDismiss,
-            if(me.isJoined && draft==null) ({chooser=true}) else null) {
+            if(me.isJoined && draft==null && edit==null && topic.isEmpty()) ({chooser=true}) else null,edit,topic) {
                 type,title,author,cover,rating,tags,content,spoiler,extras ->
-            vm.publishPost(type,title,author,cover,rating,tags,content,spoiler,extras) {
+            vm.publishPost(type,title,author,cover,rating,tags,content,spoiler,extras,edit) {
                 local.save(selected,null)
                 onDismiss()
             }

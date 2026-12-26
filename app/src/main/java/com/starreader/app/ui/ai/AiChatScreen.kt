@@ -59,6 +59,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
@@ -121,7 +122,13 @@ private fun AiChatContent(viewModel: AiChatViewModel, onBack: () -> Unit) {
     val books by viewModel.books.collectAsStateWithLifecycle()
     val book by viewModel.book.collectAsStateWithLifecycle()
     val chapters by viewModel.chapters.collectAsStateWithLifecycle()
-    val selection by viewModel.chapterSelection.collectAsStateWithLifecycle()
+    val reading by viewModel.reading.collectAsStateWithLifecycle()
+    val selection = reading?.indices.orEmpty()
+    val session by viewModel.sessionId.collectAsStateWithLifecycle()
+    val restoring by viewModel.restoring.collectAsStateWithLifecycle()
+    var target by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    var note by remember { mutableStateOf<Pair<ReadingSource, String>?>(null) }
+    var delete by remember { mutableStateOf<AiMessageEntity?>(null) }
     val outline by viewModel.attachOutline.collectAsStateWithLifecycle()
     val shelfTool by viewModel.bookshelfTool.collectAsStateWithLifecycle()
     val showUsage by viewModel.showUsage.collectAsStateWithLifecycle()
@@ -172,16 +179,34 @@ private fun AiChatContent(viewModel: AiChatViewModel, onBack: () -> Unit) {
         if (it != null) importAttachments(listOf(it), false)
     }
     val showStream = streaming.isNotEmpty() || reasoning.isNotEmpty() || searchStatus != null
-    LaunchedEffect(messages.size, showStream) {
-        val total = messages.size + if (showStream) 1 else 0
-        if (total > 0) listState.scrollToItem(total - 1)
+    val ready = !busy && !restoring
+    val current = messages.filter { it.sessionId == session }
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
+        if (uri != null) scope.launch {
+            val title = sessions.find { it.id == session }?.title ?: "AI 伴读"
+            val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use {
+                        it.write(chatMarkdown(title, current))
+                    }
+                }.isSuccess
+            }
+            android.widget.Toast.makeText(context, if (saved) "对话已导出" else "写入失败", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    LaunchedEffect(session, current.size, showStream, target) {
+        val total = current.size + if (showStream) 1 else 0
+        if (target != null && target?.first == session) {
+            val index = current.indexOfFirst { it.id == target?.second }
+            if (index >= 0) listState.scrollToItem(index)
+        } else if (total > 0) listState.scrollToItem(total - 1)
     }
 
     Scaffold(
         containerColor = StarTokens.PageBg,
         topBar = {
             StarSafeTopBar(
-                title = "AI 对话",
+                title = "AI 伴读",
                 onBack = onBack,
                 titleAccessory = {
                     Box {
@@ -203,10 +228,10 @@ private fun AiChatContent(viewModel: AiChatViewModel, onBack: () -> Unit) {
                     }
                 }
             ) {
-                IconButton(onClick = { showSessions = true }) {
+                IconButton(enabled = !importing && !restoring, onClick = { showSessions = true }) {
                     Icon(Icons.Filled.History, contentDescription = "历史会话")
                 }
-                IconButton(enabled = !importing, onClick = { resetDraft(); viewModel.newSession() }) {
+                IconButton(enabled = !importing && !restoring, onClick = { resetDraft(); target = null; viewModel.newSession() }) {
                     Icon(Icons.Filled.Add, contentDescription = "新对话")
                 }
             }
@@ -223,13 +248,16 @@ private fun AiChatContent(viewModel: AiChatViewModel, onBack: () -> Unit) {
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                ChatContextPill("📖 " + (book?.title ?: "选择书籍") + " ▾", { panel = "书籍" }, Modifier.weight(1.3f))
-                ChatContextPill("章节 ▾ [${selection.size}]", { panel = "章节" }, Modifier.weight(1f), book != null)
-                ChatContextPill("大纲 ▾ [${if (outline && selection.isNotEmpty()) 1 else 0}]", { panel = "大纲" },
-                    Modifier.weight(1f), book != null)
+                ChatContextPill((book?.title ?: "选择书籍") + " ▾", { panel = "书籍" }, Modifier.weight(1.2f), ready)
+                ChatContextPill((reading?.label ?: "阅读范围") + " ▾", { panel = "章节" },
+                    Modifier.weight(1.2f), book != null && ready)
+                ChatContextPill(if (reading?.limited == true) "防剧透" else if (outline) "大纲已开" else "大纲 ▾",
+                    { panel = "大纲" }, Modifier.weight(.85f), book != null && ready)
             }
-            if (messages.isEmpty() && !showStream) {
-                EmptyChatHint(modifier = Modifier.weight(1f))
+            if (current.isEmpty() && !showStream) {
+                ChatWelcome(book, reading, remember(books) { books.filterNot { it.isComic }.sortedByDescending { it.lastReadTimestamp }.take(4) },
+                    { if (ready) viewModel.selectBook(it) },
+                    { text -> input = if (input.isBlank()) text else input + "\n" + text }, Modifier.weight(1f))
             } else {
                 LazyColumn(
                     state = listState,
@@ -239,9 +267,13 @@ private fun AiChatContent(viewModel: AiChatViewModel, onBack: () -> Unit) {
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(messages, key = { it.id }) { message ->
+                    items(current, key = { it.id }) { message ->
                         var collapsed by remember(message.id) { mutableStateOf(false) }
+                        val source = remember(message.readingJson) { ReadingSource.decode(message.readingJson) }
                         Column {
+                            if (target?.second == message.id) Text("已定位到这条消息", color = StarTokens.PrimaryDeep, fontSize = 12.sp)
+                            if (source != null && message.role == "assistant") Text(source.label, fontSize = 11.sp,
+                                color = StarTokens.TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             if (!collapsed) {
                                 ChatBubble(message.role, message.content, message.reasoning, expandReasoning)
                                 AttachmentStrip(ChatAttachments.decode(message.attachmentsJson), onPreview = { preview = it })
@@ -258,19 +290,24 @@ private fun AiChatContent(viewModel: AiChatViewModel, onBack: () -> Unit) {
                                 ChatIcon(Icons.Filled.ContentCopy, "复制", {
                                     clipboard.setText(AnnotatedString(message.content))
                                 })
+                                ChatIcon(if (message.starred) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                    if (message.starred) "取消收藏" else "收藏", { viewModel.toggleStar(message.id) }, enabled = ready)
+                                if (message.role == "assistant" && source != null && source.quote.isNotBlank()) {
+                                    ChatIcon(Icons.Rounded.EditNote, "存入金句笔记", { note = source to message.content })
+                                }
                                 if (message.role == "user") {
                                     ChatIcon(Icons.Filled.Edit, "编辑重发", {
                                         input = message.content
                                         editMessage = message
-                                    }, enabled = !busy)
-                                } else if (message.id == messages.lastOrNull()?.id) {
-                                    ChatIcon(Icons.Filled.Refresh, "重新生成", {
-                                        viewModel.send("", regenerate = message)
-                                    }, enabled = !busy)
+                                    }, enabled = ready)
                                 }
-                                ChatIcon(Icons.Filled.DeleteOutline, "删除", {
-                                    viewModel.deleteMessage(message)
-                                }, enabled = !busy)
+                                if (message.id == current.lastOrNull()?.id) {
+                                    ChatIcon(Icons.Filled.Refresh, if (message.role == "user") "重试" else "重新生成", {
+                                        target = null
+                                        viewModel.send("", regenerate = message)
+                                    }, enabled = ready)
+                                }
+                                ChatIcon(Icons.Filled.DeleteOutline, "删除", { delete = message }, enabled = ready)
                             }
                         }
                     }
@@ -353,7 +390,7 @@ private fun AiChatContent(viewModel: AiChatViewModel, onBack: () -> Unit) {
                 val path = it.localPath
                 scope.launch(kotlinx.coroutines.Dispatchers.IO) { File(path).delete() }
             })
-            val toolCount = listOf(webSearchEnabled, shelfTool).count { it }
+            val toolCount = listOf(webSearchEnabled && reading?.limited != true, shelfTool && selection.isNotEmpty()).count { it }
             val canAttach = !importing && !busy && pending.size < 4
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 ChatIcon(Icons.Filled.Tune, "参数", { panel = "参数" })
@@ -393,14 +430,16 @@ private fun AiChatContent(viewModel: AiChatViewModel, onBack: () -> Unit) {
                     FilledIconButton(
                         colors = IconButtonDefaults.filledIconButtonColors(containerColor = StarTokens.PrimaryDeep),
                         onClick = {
-                            if (viewModel.send(input, pending, editing = editMessage)) {
-                                input = ""
+                            val submitted = input
+                            viewModel.send(submitted, pending, editing = editMessage) {
+                                target = null
+                                if (input == submitted) input = ""
                                 pending = emptyList()
                                 editMessage = null
                                 attachmentError = null
                             }
                         },
-                        enabled = !importing && (input.isNotBlank() || pending.isNotEmpty())
+                        enabled = ready && !importing && (input.isNotBlank() || pending.isNotEmpty())
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "发送")
                     }
@@ -409,29 +448,45 @@ private fun AiChatContent(viewModel: AiChatViewModel, onBack: () -> Unit) {
         }
     }
 
-    panel?.let { name ->
+    if (panel == "章节" && book != null && reading != null) {
+        val entry = requireNotNull(book)
+        ReadingRangeSheet(requireNotNull(reading), chapters, { viewModel.material(entry, it) },
+            { panel = null }, { viewModel.applyRange(it); panel = null })
+    }
+    if (panel == "书籍") {
+        var filter by remember { mutableStateOf("") }
+        ModalBottomSheet(onDismissRequest = { panel = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            Column(Modifier.fillMaxWidth().fillMaxHeight(.74f).imePadding().padding(horizontal = 16.dp)) {
+                OutlinedTextField(filter, { filter = it }, Modifier.fillMaxWidth(), singleLine = true,
+                    placeholder = { Text("搜书名或作者") })
+                TextButton(onClick = { viewModel.selectBook(null); panel = null }) { Text("不带书籍聊天") }
+                LazyColumn(Modifier.weight(1f)) {
+                    items(books.filter { !it.isComic && (it.title + it.author).contains(filter.trim(), true) }, key = { it.id }) { item ->
+                        Column(Modifier.fillMaxWidth().clickable { viewModel.selectBook(item); panel = null }.padding(vertical = 12.dp)) {
+                            Text(item.title, fontWeight = FontWeight.Medium)
+                            Text(item.progressLabel, color = StarTokens.TextSecondary, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    panel?.takeUnless { it == "书籍" || it == "章节" }?.let { name ->
         AlertDialog(onDismissRequest = { panel = null }, title = { Text(name) }, text = {
             Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
                 when (name) {
-                    "书籍" -> {
-                        TextButton(onClick = { viewModel.selectBook(null); panel = null }) { Text("取消挂载") }
-                        books.forEach { item ->
-                            TextButton(onClick = { viewModel.selectBook(item); panel = null }) { Text(item.title) }
-                        }
-                    }
-                    "章节" -> chapters.forEach { chapter ->
-                        Row(Modifier.clickable { viewModel.toggleChapter(chapter.chapterIndex) },
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(chapter.chapterIndex in selection, { viewModel.toggleChapter(chapter.chapterIndex) })
-                            Text(chapter.title)
-                        }
-                    }
                     "大纲" -> {
-                        Text("挂载已有提要与所选章节范围内的人物卡")
-                        Switch(outline, { viewModel.attachOutline.value = it }, enabled = selection.isNotEmpty())
+                        if (reading?.limited == true) {
+                            Text("读到本段时会限制原文范围，关闭联网、整章提要和人物卡。切换到自选章节后，可加入大纲。")
+                            TextButton({ panel = "章节" }) { Text("调整阅读范围") }
+                        } else {
+                            Text("附上已有提要及相关人物经历，主要人物优先。范围截至所选的最后一章。")
+                            Switch(outline, { viewModel.attachOutline.value = it }, enabled = selection.isNotEmpty())
+                        }
                     }
                     "工具" -> {
-                        ChatToggle("联网搜索", webSearchEnabled) { viewModel.toggleWebSearch() }
+                        if (reading?.limited == true) Text("防剧透模式下暂停联网搜索")
+                        else ChatToggle("联网搜索", webSearchEnabled) { viewModel.toggleWebSearch() }
                         ChatToggle("读取已挂载章节", shelfTool) { viewModel.bookshelfTool.value = it }
                     }
                     "参数" -> {
@@ -477,47 +532,45 @@ private fun AiChatContent(viewModel: AiChatViewModel, onBack: () -> Unit) {
     }
 
     if (showSessions) {
-        SessionListSheet(
-            sessions = sessions,
-            onDismiss = { showSessions = false },
-            onSelect = {
-                if (!importing) {
-                    resetDraft()
-                    viewModel.openSession(it)
-                    showSessions = false
-                }
-            },
-            onDelete = viewModel::deleteSession
-        )
+        ChatHistory(sessions, viewModel, { showSessions = false }, { id, message ->
+            resetDraft()
+            target = message?.let { id to it }
+            viewModel.openSession(id)
+            showSessions = false
+        }, if (current.isEmpty() || !ready) null else ({
+            showSessions = false
+            export.launch("星阅伴读-$session.md")
+        }))
     }
-}
-
-@Composable
-private fun EmptyChatHint(modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box(
-            modifier = Modifier
-                .size(56.dp)
-                .clip(CircleShape)
-                .background(AccentRed.copy(alpha = 0.10f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("AI", color = AccentRed, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-        }
-        Spacer(Modifier.height(14.dp))
-        Text("随便聊点什么", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "可以问剧情、聊人物、让它荐书，或者把网页小说链接发进来讨论",
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+    delete?.let { message ->
+        AlertDialog(onDismissRequest = { delete = null }, title = { Text("删除这条消息？") },
+            text = { Text("消息附带的文件和星标也会删除。") },
+            confirmButton = { TextButton({ viewModel.deleteMessage(message); delete = null }) { Text("删除") } },
+            dismissButton = { TextButton({ delete = null }) { Text("取消") } })
+    }
+    note?.let { (source, answer) ->
+        var body by remember { mutableStateOf(answer) }
+        var saving by remember { mutableStateOf(false) }
+        AlertDialog(onDismissRequest = { if (!saving) note = null }, title = { Text("存入金句笔记") }, text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(source.label, fontSize = 13.sp, color = StarTokens.PrimaryDeep)
+                Text(source.quote, Modifier.padding(vertical = 10.dp), fontSize = 14.sp, maxLines = 5, overflow = TextOverflow.Ellipsis)
+                OutlinedTextField(body, { body = it }, label = { Text("我的批注") }, maxLines = 8)
+            }
+        }, confirmButton = { TextButton({
+            saving = true
+            scope.launch {
+                val success = try {
+                    viewModel.saveNote(source, body)
+                    note = null
+                    "已存入金句笔记"
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { e.message ?: "保存失败" }
+                finally { saving = false }
+                android.widget.Toast.makeText(context, success, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }, enabled = body.isNotBlank() && !saving) { Text("保存") } },
+            dismissButton = { TextButton({ note = null }, enabled = !saving) { Text("取消") } })
     }
 }
 
@@ -532,9 +585,9 @@ private fun ChatBubble(
     var expanded by remember(initiallyExpanded) { mutableStateOf(initiallyExpanded) }
     if (role == "user") {
         if (content.isNotBlank()) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-            Surface(shape = RoundedCornerShape(18.dp), color = StarTokens.PrimaryDeep) {
+            Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.primary) {
                 SelectionContainer {
-                    Text(content, Modifier.padding(horizontal = 12.dp, vertical = 9.dp), fontSize = 13.sp, color = Color.White)
+                    Text(content, Modifier.padding(horizontal = 12.dp, vertical = 9.dp), fontSize = 14.sp, color = MaterialTheme.colorScheme.onPrimary)
                 }
             }
         }
@@ -594,88 +647,6 @@ private fun ChatIcon(icon: ImageVector, label: String, onClick: () -> Unit, enab
         BadgedBox(badge = { if (badge > 0) Badge { Text(badge.toString()) } }) {
             Icon(icon, label, modifier = Modifier.size(19.dp),
                 tint = if (enabled) StarTokens.TextSecondary else StarTokens.TextMuted)
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SessionListSheet(
-    sessions: List<com.starreader.app.data.local.AiSessionEntity>,
-    onDismiss: () -> Unit,
-    onSelect: (Long) -> Unit,
-    onDelete: (Long) -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.7f)
-                .padding(horizontal = 18.dp)
-        ) {
-            Text("历史对话", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(8.dp))
-            HorizontalDivider()
-
-            if (sessions.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        "还没有历史对话",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            } else {
-                LazyColumn(modifier = Modifier.weight(1f)) {
-                    items(sessions, key = { it.id }) { session ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelect(session.id) }
-                                .padding(vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    session.title,
-                                    fontSize = 13.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    SimpleDateFormat("M/d HH:mm", Locale.CHINA)
-                                        .format(Date(session.updatedAt)),
-                                    fontSize = 10.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            IconButton(
-                                onClick = { onDelete(session.id) },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(
-                                    Icons.Filled.Close,
-                                    contentDescription = "删除",
-                                    modifier = Modifier.size(14.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
-                    }
-                }
-            }
-            Spacer(Modifier.height(16.dp))
         }
     }
 }

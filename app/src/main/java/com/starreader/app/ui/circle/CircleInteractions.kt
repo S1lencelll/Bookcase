@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.*
 import androidx.compose.animation.core.*
 import com.starreader.app.data.circle.*
 import com.starreader.app.ui.circle.CircleUiTokens as T
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -38,53 +39,17 @@ import kotlin.math.roundToInt
 @Composable
 internal fun CircleBell(vm:CircleViewModel,state:CircleUiState) {
     var open by remember { mutableStateOf(false) }
+    val tick by vm.liveTick.collectAsStateWithLifecycle()
+    LaunchedEffect(tick) { if (tick>0) { kotlinx.coroutines.delay(350);vm.loadInbox() } }
     val blocked=personal(vm).blocked
     val count=state.unread.count { state.unreadAuthors[it] !in blocked }
     val notices=state.notices.filterNot { it.actorId in blocked }
-    Box {
-        IconButton(onClick={ open=true;vm.loadInbox() },Modifier.size(40.dp).background(T.inset,T.inner)) {
-            Icon(Icons.Rounded.NotificationsNone,"星光消息盒子，$count 条未读",tint=T.PrimaryDeep)
-        }
-        if(count>0) Badge(Modifier.align(Alignment.TopEnd),containerColor=T.error,contentColor=Color.White) {
-            Text(if(count>99) "99+" else count.toString())
-        }
+    CircleHeaderAction(Icons.Rounded.NotificationsNone, "星光消息盒子", count) {
+        open = true
+        vm.loadInbox()
     }
-    Spacer(Modifier.width(6.dp))
-    if(open) ModalBottomSheet(onDismissRequest={open=false},containerColor=T.PageBg) {
-        Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically) {
-            Text("星光消息盒子",Modifier.weight(1f),fontSize=19.sp,fontWeight=FontWeight.Bold,color=T.TextPrimary)
-            TextButton(onClick={vm.readAll()},enabled=count>0 && !state.readingAll) {
-                Text(if(state.readingAll) "正在标记…" else "全部已读")
-            }
-        }
-        LazyColumn(Modifier.fillMaxWidth(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-            if(state.inboxError!=null) item { TextButton(onClick={vm.loadInbox()}) { Text(state.inboxError) } }
-            else if(notices.isEmpty()) item {Text("暂时没有新消息",color=T.TextMuted)}
-            items(notices,key={it.id}) { item ->
-                CircleCard(Modifier.clickable {
-                    if(item.postId.isNotBlank()) open=false
-                    vm.readNotice(item)
-                }) {
-                    Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
-                        CircleAvatar(item.actorAvatar)
-                        Column(Modifier.weight(1f).padding(horizontal=10.dp)) {
-                            val action=when(item.type) {
-                                "star" -> "送了你一颗星光"
-                                "like" -> "赞了你的动态"
-                                "reply" -> "回复了你"
-                                "comment" -> "评论了你的动态"
-                                else -> "与你互动"
-                            }
-                            Text(item.actorName+" "+action,fontWeight=FontWeight.SemiBold,fontSize=14.sp)
-                            if(item.preview.isNotBlank()) Text(item.preview,maxLines=2,overflow=TextOverflow.Ellipsis,color=T.TextSecondary,fontSize=13.sp)
-                            Text(formatCircleRelativeTime(item.created),fontSize=11.sp,color=T.TextMuted)
-                        }
-                        if(!item.read) Box(Modifier.size(8.dp).background(T.PrimaryPurple,CircleShape))
-                    }
-                }
-            }
-        }
-    }
+    if(open) Inbox(notices,state.profiles,count,state.readingAll,state.inboxError,
+        {open=false},{vm.loadInbox()},{vm.readAll()},{vm.readNotice(it)})
 }
 
 @Composable

@@ -27,6 +27,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FormatQuote
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.AlertDialog
@@ -122,7 +125,7 @@ fun NoteLibraryRoute(
             Spacer(Modifier.width(6.dp))
             Text("${notes.size} 条", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.weight(1f))
-            TextButton(onClick = { exportLauncher.launch("星阅金句.md") }) {
+            TextButton(onClick = { exportLauncher.launch("星阅金句.md") }, enabled = notes.isNotEmpty()) {
                 Text("导出 MD", fontSize = 12.sp)
             }
         }
@@ -180,11 +183,13 @@ fun NoteLibraryRoute(
                     .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    "还没有摘抄，阅读时选中文字就能划线",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                val filtered = filter.keyword.isNotBlank() || filter.bookId != null || filter.colorTag != null
+                com.starreader.app.ui.components.StarEmptyState(Icons.Filled.FormatQuote,
+                    if (filtered) "没有符合条件的笔记" else "还没有摘抄",
+                    if (filtered) "换个关键词，或查看所有颜色的笔记。" else "阅读时选中文字并划线，就能保存喜欢的句子。",
+                    Modifier.verticalScroll(rememberScrollState()),
+                    actionLabel = if (filtered) "清除筛选" else null,
+                    onAction = { viewModel.setBook(null); viewModel.setKeyword(""); viewModel.setColor(null) })
             }
         } else {
             LazyColumn(

@@ -24,6 +24,7 @@ internal class CirclePersonal(val prefs: SharedPreferences) {
     val blocked get() = ids("block")
     val followed get() = ids("follow")
     val muted get() = ids("mute")
+    val favorites get() = ids("fav_post")
     fun toggle(key: String, id: String) {
         val old = ids(key)
         prefs.edit().putStringSet(key,if(id in old) old-id else old+id).apply()
@@ -54,7 +55,7 @@ internal fun personal(vm: CircleViewModel, guest:Boolean=false): CirclePersonal 
     }
     DisposableEffect(local) {
         val listener=SharedPreferences.OnSharedPreferenceChangeListener { _,key ->
-            if(key=="follow" || key=="block" || key=="mute" || key?.startsWith("wish:")==true) local.revision++
+            if(key=="fav_post" || key=="follow" || key=="block" || key=="mute" || key?.startsWith("wish:")==true) local.revision++
         }
         local.prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { local.prefs.unregisterOnSharedPreferenceChangeListener(listener) }
@@ -126,6 +127,13 @@ internal fun ReportQueue(vm: CircleViewModel) {
         failed=false
         api.reports(server,me).onSuccess {rows=it}.onFailure {failed=true}
     }
+    var inspect by remember { mutableStateOf<CircleProfile?>(null) }
+    var mute by remember { mutableStateOf<CircleProfile?>(null) }
+    inspect?.let { profile -> CircleMemberCardSheet(profile,profile.userId in state.starCooldownUserIds,
+        {inspect=null},{vm.sendStar(profile)},{},profile.userId==me.userId, vm=vm) }
+    mute?.let { p -> ConfirmCircleAction("确认禁言「${p.nickname}」？",{mute=null}) {
+        vm.moderate(p,"mute"); mute=null
+    } }
     AlertDialog(onDismissRequest={open=false},title={Text("待处理举报")},text={
         LazyColumn(Modifier.heightIn(max=420.dp)) {
             item {
@@ -138,6 +146,12 @@ internal fun ReportQueue(vm: CircleViewModel) {
                 HorizontalDivider()
                 Text((state.profiles.find {it.userId==report.target}?.nickname ?: report.target)+" · "+formatCircleRelativeTime(report.created))
                 Text(report.reason)
+                val member = state.profiles.firstOrNull { it.userId==report.target }
+                if(member != null) Row {
+                    TextButton(onClick={inspect=member}) {Text("查看名片")}
+                    if(!member.muted && !member.isOwner && !member.removed)
+                        TextButton(onClick={mute=member}) {Text("禁言")}
+                }
                 TextButton(onClick={scope.launch {
                     api.resolve(server,me,report.id).onSuccess {reload++}.onFailure {failed=true}
                 }}) {Text("标记已处理")}

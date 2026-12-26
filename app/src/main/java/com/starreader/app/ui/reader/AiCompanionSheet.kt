@@ -1,5 +1,10 @@
 package com.starreader.app.ui.reader
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -84,8 +89,8 @@ fun AiCompanionSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.78f)
-                .imePadding()
+                .navigationBarsPadding().imePadding()
+                .fillMaxHeight(0.9f)
                 .padding(horizontal = 16.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -114,6 +119,7 @@ fun AiCompanionSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -132,6 +138,7 @@ fun AiCompanionSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 6.dp)
+                        .heightIn(max = 80.dp).verticalScroll(rememberScrollState())
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -197,7 +204,7 @@ fun AiCompanionSheet(
                     onValueChange = { input = it },
                     placeholder = { Text("问点什么…", fontSize = 13.sp) },
                     modifier = Modifier.weight(1f),
-                    maxLines = 4,
+                    maxLines = if (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 480) 1 else 4,
                     shape = RoundedCornerShape(16.dp)
                 )
                 Spacer(Modifier.width(8.dp))

@@ -170,8 +170,15 @@ fun ExpressiveTtsConfigPanel(
                 TtsEngineKind.SHERPA -> sherpaPreview
                 TtsEngineKind.CUSTOM_HTTP -> customPreview
             }
-            val res = engine.previewSample(sampleText, role, config)
-            previewingRole = null
+            val res = try {
+                engine.previewSample(sampleText, role, config.copy(dualRoleEnabled = true, multiRoleEnabled = false))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            } finally {
+                previewingRole = null
+            }
             res.onFailure { err ->
                 Toast.makeText(context, err.message ?: "试听失败", Toast.LENGTH_SHORT).show()
             }
@@ -252,7 +259,7 @@ fun ExpressiveTtsConfigPanel(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("本地多角色演播（免 API Key）", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         Text(
-                            "按上下文自动区分少年/少女/长者/熟女声线，同书人物不串音",
+                            "有明确角色线索时自动分配声线，其他对白使用默认对话音色",
                             fontSize = 10.5.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

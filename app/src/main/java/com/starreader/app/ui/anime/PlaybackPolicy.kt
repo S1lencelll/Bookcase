@@ -5,7 +5,9 @@ internal data class WebMedia(
     val url: String,
     val positionMs: Long,
     val hls: Boolean,
-    val wasPlaying: Boolean
+    val wasPlaying: Boolean,
+    val pageOrigin: String? = null,
+    val verifyDuration: Boolean = false
 )
 
 internal data class WebVideo(
@@ -34,34 +36,5 @@ internal data class WebVideo(
         val resume = ((!manual && waiting) || (!playing && positionMs < 1000)) &&
             resumeMs > 0 && (durationSec <= 0 || resumeMs < durationSec * 1000)
         return WebMedia(url.toString(), if (resume) resumeMs else positionMs, hls, playing)
-    }
-}
-
-internal fun progressFraction(position: Long, duration: Long): Float =
-    if (duration <= 0) 0f else (position.toFloat() / duration).coerceIn(0f, 1f)
-
-/** One retry per stall. A brief ready/buffering oscillation must not reset the retry budget. */
-internal class BufferWatch {
-    enum class Action { WAIT, RETRY, GIVE_UP }
-
-    private var since: Long? = null
-    private var stableSince: Long? = null
-    var retried = false
-        private set
-
-    fun poll(now: Long, stalled: Boolean, transientError: Boolean = false): Action {
-        if (!stalled && !transientError) {
-            since = null
-            val stable = stableSince ?: now.also { stableSince = it }
-            if (now - stable >= 5000L) retried = false
-            return Action.WAIT
-        }
-        stableSince = null
-        val start = since ?: now.also { since = it }
-        if (!transientError && now - start < 12_000L) return Action.WAIT
-        if (retried) return Action.GIVE_UP
-        retried = true
-        since = now
-        return Action.RETRY
     }
 }

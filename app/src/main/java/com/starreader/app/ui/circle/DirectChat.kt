@@ -6,7 +6,8 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalContext
@@ -16,6 +17,7 @@ import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.starreader.app.StarReaderApp
 import com.starreader.app.data.circle.*
+import com.starreader.app.ui.circle.CircleUiTokens as T
 import kotlinx.coroutines.*
 import androidx.lifecycle.repeatOnLifecycle
 
@@ -42,9 +44,12 @@ internal fun DirectChat(vm: CircleViewModel, initial: CircleProfile? = null) {
         var more by remember { mutableStateOf(false) }
         val selected = peer
         val unread = threads.values.filterNot { it.peer in local.blocked || it.peer in local.muted }.sumOf { it.unread }
-        LaunchedEffect(open,selected,refresh,lifecycle) {
+        val live by vm.connected.collectAsStateWithLifecycle()
+        val tick by vm.liveTick.collectAsStateWithLifecycle()
+        LaunchedEffect(open,selected,refresh,lifecycle,live,tick) {
             if (!open && initial != null) return@LaunchedEffect
-            loading = true
+            loading = if(selected==null) threads.isEmpty() else rows.isEmpty()
+            if(tick>0 && !loading) delay(250)
             lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
                 while (isActive) {
                     val ok=if (selected==null) {
@@ -64,51 +69,44 @@ internal fun DirectChat(vm: CircleViewModel, initial: CircleProfile? = null) {
                     }
                     loading=false
                     error=if(ok) "" else "暂时无法读取私信，点此重试"
-                    delay(if(open) 5000L else 45000L)
+                    delay(if(live) 180000L else if(open) 5000L else 45000L)
                 }
             }
         }
         if (initial != null) FilledTonalButton(onClick={open=true},modifier=Modifier.fillMaxWidth()) { Text("发私信") }
-        else IconButton(onClick={open=true}) {
-            BadgedBox(badge={if(unread>0) Badge { Text(unread.toString()) }}) {
-                Icon(Icons.Rounded.ChatBubbleOutline,"私信",tint=MaterialTheme.colorScheme.primary)
-            }
-        }
+        else CircleHeaderAction(Icons.Rounded.ChatBubbleOutline, "私信", unread) { open = true }
         if(open) ModalBottomSheet(onDismissRequest={open=false;peer=initial;rows=emptyList()},
+            containerColor=T.PageBg, contentColor=T.TextPrimary,
             sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
-            Column(Modifier.fillMaxWidth().fillMaxHeight(.86f).imePadding().padding(horizontal=18.dp)) {
-                Row(verticalAlignment=Alignment.CenterVertically) {
-                    if(selected!=null && initial==null) TextButton(onClick={peer=null;rows=emptyList()}) { Text("返回") }
-                    Text(selected?.nickname ?: "星光私信",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
-                    TextButton(onClick={open=false;peer=initial;rows=emptyList()}) { Text("关闭") }
+            var query by remember { mutableStateOf("") }
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().fillMaxHeight(.92f).padding(horizontal=18.dp)) {
+                Row(Modifier.fillMaxWidth().padding(bottom=12.dp),verticalAlignment=Alignment.CenterVertically) {
+                    if(selected!=null && initial==null) IconButton(onClick={peer=null;rows=emptyList()}) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回私信列表")
+                    }
+                    if(selected!=null) PresenceAvatar(state.profiles.find { it.userId==selected.userId } ?: selected)
+                    else CircleEmblem(Icons.Rounded.ChatBubbleOutline)
+                    Column(Modifier.weight(1f).padding(horizontal=10.dp)) {
+                        Text(selected?.nickname ?: "星光私信",style=MaterialTheme.typography.titleLarge,
+                            fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        if (selected==null && unread>0) Text("$unread 条未读", style=MaterialTheme.typography.bodySmall,color=T.TextSecondary)
+                    }
+                    IconButton(onClick={open=false;peer=initial;rows=emptyList()}) {
+                        Icon(Icons.Rounded.Close,"关闭私信")
+                    }
                 }
                 if(!server.normalizedBaseUrl.startsWith("https://")) Text("当前连接未加密，请勿发送敏感信息",color=MaterialTheme.colorScheme.error,fontSize=12.sp)
                 if(loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(error.isNotEmpty()) TextButton(onClick={refresh++}) { Text(error) }
                 if(selected==null) {
-                    val people = state.profiles.filter { it.userId!=me.userId && it.userId !in local.blocked }.sortedByDescending { p ->
-                        threads[p.userId]?.created.orEmpty()
-                    }
-                    if(people.isEmpty()) Text("还没有可私聊的圈友")
-                    LazyColumn {
-                        items(people,key={it.userId}) { person ->
-                            val thread = threads[person.userId]
-                            val count = if(person.userId in local.muted) 0 else thread?.unread ?: 0
-                            Row(Modifier.fillMaxWidth().clickable { more=false;rows=emptyList();peer=person }.padding(vertical=14.dp),
-                                verticalAlignment=Alignment.CenterVertically) {
-                                CircleAvatar(avatarKey=person.avatarKey,size=46.dp,userId=person.userId,photo=person.avatarUrl.ifBlank { null })
-                                Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
-                                    Text(person.nickname + if (person.online) " · 在线" else "",fontWeight=FontWeight.SemiBold)
-                                    Text((if(person.userId in local.muted) "免打扰 · " else "") + (thread?.body ?: "聊聊最近读的书"),maxLines=1,overflow=TextOverflow.Ellipsis,
-                                        fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                if(count>0) Badge { Text(count.toString()) }
-                            }
-                        }
-                    }
+                    ThreadList(state.profiles, me.userId, threads, local.blocked, local.muted, loading, error,
+                        query, {query=it}) { more=false;rows=emptyList();peer=it }
                 } else key(selected.userId) {
                     val draftKey="dm:"+selected.userId
                     var text by remember { mutableStateOf(local.get(draftKey).orEmpty()) }
+                    var attachment by remember { mutableStateOf<ChatAttachment?>(null) }
+                    val prefix=attachment?.label.orEmpty()
+                    val message=listOf(prefix,text.trim()).filter { it.isNotEmpty() }.joinToString("\n")
                     var fetching by remember { mutableStateOf(false) }
                     var sending by remember { mutableStateOf(false) }
                     var failed by remember { mutableStateOf(false) }
@@ -132,14 +130,23 @@ internal fun DirectChat(vm: CircleViewModel, initial: CircleProfile? = null) {
                             }
                         }
                     }
-                    if(rows.isEmpty() && !loading && error.isEmpty()) Text("从一本喜欢的书开始吧",Modifier.padding(vertical=20.dp))
                     LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=list,reverseLayout=true) {
+                        if(rows.isEmpty() && !loading && error.isEmpty()) item {
+                            CircleQuiet(Icons.Rounded.AutoStories, "从一本喜欢的书开始吧", "点输入框旁的加号，可以分享书架作品、图片和画册。")
+                        }
                         items(rows,key={it.id}) { msg ->
                             val mine=msg.sender==me.userId
                             Column(Modifier.fillMaxWidth().padding(vertical=6.dp),horizontalAlignment=if(mine) Alignment.End else Alignment.Start) {
-                                Surface(shape=RoundedCornerShape(18.dp),color=if(mine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant) {
-                                    Text(msg.body,Modifier.widthIn(max=260.dp).padding(12.dp))
-                                }
+                                ChatBubble(msg,server,me,quote={quoted->
+                                    if(!sending) { text=(quoted+text).take(1000);local.save(draftKey,text) }
+                                },recall={
+                                    scope.launch {
+                                        app.circleApi.recall(server,me,msg.id).onSuccess {
+                                            rows=rows.map { if(it.id==msg.id) it.copy(body="",image="",card="",recalled=true) else it }
+                                            refresh++
+                                        }.onFailure { error="撤回失败，请确认发送时间在两分钟内" }
+                                    }
+                                })
                                 Text(formatCircleRelativeTime(msg.created)+if(mine && msg.seen) " · 已读" else "",fontSize=10.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
@@ -161,18 +168,29 @@ internal fun DirectChat(vm: CircleViewModel, initial: CircleProfile? = null) {
                             },modifier=Modifier.fillMaxWidth()) {Text(if(fetching) "加载中…" else "加载更早消息")}
                         }
                     }
-                    if(text.isNotEmpty()) TextButton(enabled=!sending,onClick={text="";local.save(draftKey,null)}) {Text("放弃草稿")}
-                    if(failed) Text("发送失败，内容已保留",color=MaterialTheme.colorScheme.error)
-                    Row(Modifier.navigationBarsPadding().padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
-                        OutlinedTextField(text,{text=it.take(1000);local.save(draftKey,text.ifEmpty {null})},Modifier.weight(1f),enabled=!sending,maxLines=4,
+                    Column(Modifier.fillMaxWidth().heightIn(max = 96.dp).verticalScroll(rememberScrollState())) {
+                        attachment?.let { draft ->
+                            Row(verticalAlignment=Alignment.CenterVertically) {
+                                draft.jpeg?.let { coil.compose.AsyncImage(it,"待发送图片",Modifier.size(60.dp)) }
+                                Text(draft.label,Modifier.weight(1f),maxLines=2)
+                                TextButton(onClick={attachment=null},enabled=!sending) { Text("移除") }
+                            }
+                        }
+                        if(message.length>1000) Text("请缩短文字，消息共限 1000 字",color=MaterialTheme.colorScheme.error)
+                        if(text.isNotEmpty()) TextButton(enabled=!sending,onClick={text="";local.save(draftKey,null)}) {Text("放弃草稿")}
+                        if(failed) Text("发送失败，内容已保留",color=MaterialTheme.colorScheme.error)
+                    }
+                    Row(Modifier.padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
+                        AttachButton(vm,!sending) { attachment=it }
+                        OutlinedTextField(text,{text=it.take(1000);local.save(draftKey,text.ifEmpty {null})},Modifier.weight(1f),enabled=!sending,maxLines=if (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 480) 1 else 4,
                             shape=RoundedCornerShape(22.dp),placeholder={Text("写一条私信…")})
                         Spacer(Modifier.width(8.dp))
-                        Button(enabled=text.isNotBlank() && !sending,onClick={
+                        Button(enabled=message.isNotBlank() && message.length<=1000 && !sending,onClick={
                             sending=true
                             scope.launch {
-                                failed=app.circleApi.sendDirect(server,me,selected.userId,text.trim()).isFailure
+                                failed=app.circleApi.sendDirect(server,me,selected.userId,message,attachment?.jpeg,attachment?.card.orEmpty()).isFailure
                                 sending=false
-                                if(!failed) { local.save(draftKey,null);text="";refresh++;list.scrollToItem(0) }
+                                if(!failed) { attachment=null;local.save(draftKey,null);text="";refresh++;list.scrollToItem(0) }
                             }
                         }) { Text("发送") }
                     }

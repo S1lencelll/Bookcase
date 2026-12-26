@@ -45,7 +45,7 @@ internal class ComicImageLoader(private val ctx: Context) {
             .tag(LegadoSession::class.java,LegadoSession(origin,header("Cookie")))
     }
 
-    private fun saved(id: Long, chapter: Int, index: Int) = File(ctx.filesDir,"comic-offline/$id/$chapter/$index.img")
+    private fun saved(id: Long, chapter: Int, index: Int) = File(com.starreader.app.data.repo.comicOfflineDir(ctx.filesDir, id), "$chapter/$index.img")
     fun request(book: BookEntity, ch: ChapterEntity, index: Int, url: String, width: Int, trim:Boolean=false): ImageRequest {
         val file = saved(book.id,ch.chapterIndex,index)
         val origin = book.originSourceUrl.orEmpty()
@@ -84,7 +84,7 @@ internal class ComicImageLoader(private val ctx: Context) {
 
     suspend fun save(book: BookEntity, ch: ChapterEntity, index: Int, url: String, source: LegadoSourceEntity?) = withContext(Dispatchers.IO) {
         val file = saved(book.id,ch.chapterIndex,index)
-        if (file.isFile) return@withContext
+        if (file.isFile && file.length() > 0L) return@withContext
         file.parentFile!!.mkdirs()
         val part = File.createTempFile("page",".tmp",file.parentFile)
         try {

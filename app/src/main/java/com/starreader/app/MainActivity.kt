@@ -10,6 +10,14 @@ import androidx.activity.viewModels
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.lifecycleScope
+import com.starreader.app.data.music.*
+import com.starreader.app.ui.starlight.SharedMusicPrompt
+import kotlinx.coroutines.*
+import com.starreader.app.ui.downloads.DownloadCenter
+import com.starreader.app.ui.downloads.LocalDownloadCenter
 import androidx.activity.enableEdgeToEdge
 import com.starreader.app.ui.StarReaderNavHost
 import com.starreader.app.ui.theme.StarReaderTheme
@@ -19,6 +27,12 @@ import com.starreader.app.util.VolumeKeyBus
 
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        internal const val OPEN_DOWNLOADS = "com.starreader.app.OPEN_DOWNLOADS"
+    }
+
+    private val downloads = DownloadCenter()
+    private val musicShare = mutableStateOf<SharedMusic?>(null)
     private val incoming by viewModels<IncomingBookBus> {
         viewModelFactory {
             initializer { IncomingBookBus((application as StarReaderApp).container.repository) }
@@ -31,9 +45,22 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) handleIncomingIntent(intent)
         setContent {
             StarReaderTheme {
-                StarReaderNavHost(incoming)
+                CompositionLocalProvider(LocalDownloadCenter provides downloads) {
+                    StarReaderNavHost(incoming)
+                    downloads.Host()
+                    musicShare.value?.let { share ->
+                        androidx.compose.runtime.key(share) {
+                            SharedMusicPrompt(share) { musicShare.value = null }
+                        }
+                    }
+                }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        CloudSession.refresh(applicationContext)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -43,6 +70,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.action == OPEN_DOWNLOADS) {
+            downloads.open()
+            return
+        }
         if (intent == null || intent.action !in setOf(Intent.ACTION_VIEW, Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) return
         val uris = LinkedHashSet<Uri>()
         when (intent.action) {
@@ -81,11 +112,20 @@ class MainActivity : ComponentActivity() {
         }
 
         val files = uris.filter { it.scheme == "content" || it.scheme == "file" }
-        if (files.isEmpty()) {
-            android.widget.Toast.makeText(this, "请分享 TXT、EPUB、CBZ、ZIP 或 PDF 文件附件", android.widget.Toast.LENGTH_SHORT).show()
-            return
+        val text = listOfNotNull(intent.getCharSequenceExtra(Intent.EXTRA_TEXT),intent.dataString,
+            intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT),
+            clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text).joinToString(" ")
+        val link = sharedSongLink(text)
+        val type = intent.type.orEmpty()
+        lifecycleScope.launch {
+            val audio = withContext(Dispatchers.IO) { files.filter { isSharedAudio(it, type) } }
+            if (link != null || audio.isNotEmpty() || type.startsWith("audio/")) {
+                musicShare.value = SharedMusic(audio,link)
+            } else if (files.isEmpty()) {
+                android.widget.Toast.makeText(this@MainActivity, "请分享电子书、音频文件或音乐平台的歌曲链接", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            if (link == null && !type.startsWith("audio/")) incoming.enqueue(files - audio.toSet())
         }
-        incoming.enqueue(files)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {

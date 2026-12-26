@@ -18,6 +18,7 @@ import com.starreader.app.data.local.ReadingLogEntity
 import com.starreader.app.data.local.ReadingStatEntity
 import com.starreader.app.data.local.RegexRuleEntity
 import com.starreader.app.data.local.ReplaceRuleEntity
+import com.starreader.app.data.local.ShelfGroupEntity
 import com.starreader.app.data.local.WebRuleEntity
 import com.starreader.app.data.model.ChapterRule
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +26,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -82,12 +87,75 @@ class LibraryRepository(
     private val chapterFetches = ChapterFetchTasks(CoroutineScope(SupervisorJob() + Dispatchers.IO))
 
     val shelfDao = database.shelfDao()
-    suspend fun changeGroup(old: String, name: String) = database.withTransaction {
-        if (name.isNotEmpty()) check(shelfDao.create(com.starreader.app.data.local.ShelfGroupEntity(name)) != -1L) { "分组已存在" }
-        if (old.isNotEmpty()) {
-            shelfDao.regroup(old, name)
-            shelfDao.removeGroup(old)
+
+    private fun newGroupName(input: String): String = input.trim().also {
+        require(it.isNotEmpty()) { "请输入分组名称" }
+        require(it.length <= 24) { "分组名称最多 24 个字符" }
+    }
+
+    /** 只有明确传入空串才解散。旧名称原样匹配，兼容早期导入的分组。 */
+    suspend fun changeGroup(isComic: Boolean, old: String, name: String) = database.withTransaction {
+        val next = if (old.isNotEmpty() && name.isEmpty()) "" else newGroupName(name)
+        if (next == old) return@withTransaction
+        val prior = if (old.isEmpty()) null else checkNotNull(shelfDao.findGroup(isComic, old)) { "原分组已不存在" }
+        if (next.isNotEmpty()) {
+            val group = prior?.copy(name = next) ?: ShelfGroupEntity(next, isComic)
+            check(shelfDao.create(group) != -1L) { "分组已存在" }
         }
+        if (prior != null) {
+            shelfDao.regroup(old, next, isComic)
+            shelfDao.removeGroup(old, isComic)
+        }
+    }
+
+    suspend fun setGroupPinned(isComic: Boolean, name: String, pinned: Boolean) = database.withTransaction {
+        check(shelfDao.setGroupPinned(isComic, name, pinned) == 1) { "分组已不存在" }
+    }
+
+    /** 只记录实际移入或移出的书，撤销时不触碰原本就在目标组的书。 */
+    suspend fun moveBooks(
+        isComic: Boolean,
+        bookIds: List<Long>,
+        target: String,
+        create: Boolean = false
+    ): List<Pair<Long, String>> = database.withTransaction {
+        val name = if (create) newGroupName(target) else target
+        val previous = bookIds.distinct().chunked(500).flatMap { ids ->
+            bookDao.groupMembership(isComic, ids).mapNotNull {
+                if (it.groupName == name) null else it.id to it.groupName
+            }
+        }
+        if (previous.isEmpty()) return@withTransaction previous
+        if (create) {
+            check(shelfDao.create(ShelfGroupEntity(name, isComic)) != -1L) { "分组已存在" }
+        } else if (name.isNotEmpty()) {
+            check(shelfDao.findGroup(isComic, name) != null) { "目标分组已不存在" }
+        }
+        previous.chunked(500).forEach { batch ->
+            bookDao.setGroupBatch(batch.map { it.first }, isComic, name)
+        }
+        previous
+    }
+
+    suspend fun undoMove(
+        isComic: Boolean,
+        previous: List<Pair<Long, String>>,
+        target: String,
+        created: Boolean
+    ): Int = database.withTransaction {
+        val name = if (created) newGroupName(target) else target
+        var restored = 0
+        // 旧组可能已解散或改名，书也可能已被再次移动。
+        for ((old, ids) in previous.groupBy({ it.second }, { it.first })) {
+            if (old.isNotEmpty() && shelfDao.findGroup(isComic, old) == null) continue
+            ids.chunked(500).forEach { batch ->
+                restored += bookDao.restoreGroupBatch(batch, isComic, old, name)
+            }
+        }
+        if (created && restored > 0) {
+            shelfDao.removeEmptyGroup(isComic, name)
+        }
+        restored
     }
 
     suspend fun batchFlags(ids: List<Long>, finish: Boolean?, pin: Boolean?) = database.withTransaction {
@@ -120,6 +188,78 @@ class LibraryRepository(
     fun observeBook(bookId: Long): Flow<BookEntity?> = bookDao.observe(bookId)
 
     fun observeChapters(bookId: Long): Flow<List<ChapterEntity>> = chapterDao.observeByBook(bookId)
+
+    fun observeOfflineBooks() = chapterDao.observeOfflineBooks()
+    suspend fun readingTitle(book: BookEntity) = chapterDao.readingTitle(book.id, book.lastReadChapterIndex)
+
+    fun observeVisited(bookId: Long) = chapterDao.observeVisited(bookId)
+        .conflate().map { it.toSet() }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    suspend fun visitedChapters(bookId: Long) = chapterDao.visited(bookId)
+
+    suspend fun markChapterShown(bookId: Long, index: Int, url: String?) {
+        if (url.isNullOrBlank()) chapterDao.markVisited(bookId, listOf(index))
+        else chapterDao.markVisitedUrl(bookId, url)
+    }
+
+    fun observeReaderIndex(bookId: Long) = chapterDao.observeReaderIndex(bookId)
+        .conflate().distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    internal fun observeCache(bookId: Long) = chapterDao.observeCache(bookId).conflate()
+        .map { rows -> rows.map { it.summary() } }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    internal suspend fun cacheChapters(bookId: Long) = withContext(Dispatchers.IO) {
+        chapterDao.cacheRows(bookId).map { it.summary() }
+    }
+
+    internal suspend fun downloadChapters(book: BookEntity): List<CacheChapter> = when {
+        book.isWebNovel -> cacheChapters(book.id)
+        book.supportsOfflineComic -> withContext(Dispatchers.IO) {
+            comicCache(context.filesDir, book, chapterDao.comicCacheRows(book.id))
+        }
+        else -> emptyList()
+    }
+
+    internal suspend fun markComicFailure(id: Long, index: Int) =
+        chapterDao.markDownloadStatus(id, index, 2)
+
+    internal suspend fun clearComicCache(book: BookEntity, selection: List<CacheChapter>): Int =
+        withContext(Dispatchers.IO) {
+            if (!book.supportsOfflineComic) return@withContext 0
+            val root = comicOfflineDir(context.filesDir, book.id)
+            // Keep the online page list. Only delete numbered offline files from verified episodes.
+            selection.filter { it.stored && it.url != null && !TencentComic.isChapter(it.url) }
+                .distinctBy { it.index }.chunked(32).sumOf { batch ->
+                    database.withTransaction {
+                        val current = bookDao.findById(book.id) ?: return@withTransaction 0
+                        if (!current.supportsOfflineComic || current.originSourceUrl != book.originSourceUrl ||
+                            current.tocUrl != book.tocUrl) return@withTransaction 0
+                        val deleted = batch.mapNotNull { item ->
+                            val row = chapterDao.find(book.id, item.index) ?: return@mapNotNull null
+                            if (row.title != item.title || row.chapterUrl != item.url) return@mapNotNull null
+                            val dir = File(root, item.index.toString())
+                            if (!dir.offlinePages().all { it.delete() }) return@mapNotNull null
+                            item.index
+                        }
+                        if (deleted.isEmpty()) 0 else chapterDao.clearComicDownloads(book.id, deleted)
+                    }
+                }
+        }
+
+    internal suspend fun clearChapterCache(book: BookEntity, selection: List<CacheChapter>): Int =
+        database.withTransaction {
+            val current = bookDao.findById(book.id) ?: return@withTransaction 0
+            if (!current.isWebNovel || current.originSourceUrl != book.originSourceUrl ||
+                current.tocUrl != book.tocUrl) return@withTransaction 0
+            // 防止确认删除期间目录重排，把同序号的另一章删掉。
+            val rows = chapterDao.cacheRows(book.id).associateBy { it.chapterIndex }
+            val indices = selection.filter { item ->
+                item.stored && item.url != null && rows[item.index]?.let {
+                    it.chapterUrl == item.url && it.title == item.title
+                } == true
+            }.map { it.index }
+            indices.distinct().chunked(500).sumOf { chapterDao.clearWebText(book.id, it) }
+        }
 
     fun observeBookmarks(bookId: Long): Flow<List<BookmarkEntity>> = bookmarkDao.observeByBook(bookId)
 
@@ -272,7 +412,17 @@ class LibraryRepository(
      * 2. 网页书且未缓存 → 抓取 → 解析 → 写缓存；
      * 3. 本地文件按字节区间分块读取。
      */
-    suspend fun readChapter(bookId: Long, chapterIndex: Int, forceRefresh: Boolean = false): String = withContext(Dispatchers.IO) {
+    suspend fun readChapter(
+        bookId: Long, chapterIndex: Int, forceRefresh: Boolean = false,
+        onProblem: (String) -> Unit = {}
+    ): String = try {
+        readChapterContent(bookId, chapterIndex, forceRefresh)
+    } catch (e: LightNovelSource.Problem) {
+        onProblem(e.message.orEmpty())
+        ""
+    }
+
+    internal suspend fun readChapterContent(bookId: Long, chapterIndex: Int, forceRefresh: Boolean): String = withContext(Dispatchers.IO) {
         val chapter = chapterDao.find(bookId, chapterIndex) ?: return@withContext ""
         val cached = chapter.usableContent()
         if (!forceRefresh && !chapter.needsWebRefresh() && cached.isNotBlank()) return@withContext cached
@@ -310,16 +460,23 @@ class LibraryRepository(
                 if (!forceRefresh && old.isNotBlank() && !latest.needsWebRefresh()) {
                     return@await old
                 }
+                var problem: LightNovelSource.Problem? = null
                 val fresh = try {
                     if (linovelib) linovelibFetcher.fetch(resolvedUrl).orEmpty() else fetchWebChapter(book, latest.copy(chapterUrl = resolvedUrl))
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     Log.w("ChapterFetch", "Chapter request failed: ${e.javaClass.simpleName}")
+                    problem = when (e) {
+                        is LightNovelSource.Problem -> e
+                        is java.net.UnknownHostException, is java.net.SocketException, is java.net.SocketTimeoutException ->
+                            LightNovelSource.Problem("连接书源失败，请检查网络后重试")
+                        else -> null
+                    }
                     ""
                 }
                 // 换源和写缓存共享 Room 事务，旧任务不能更新新目录的正文或失败状态。
-                database.withTransaction {
+                val content = database.withTransaction {
                     val activeBook = bookDao.findById(bookId) ?: return@withTransaction ""
                     val activeChapter = chapterDao.find(bookId, chapterIndex) ?: return@withTransaction ""
                     if (!activeBook.isWebNovel || activeBook.originSourceUrl != book.originSourceUrl ||
@@ -332,17 +489,18 @@ class LibraryRepository(
                         if (linovelib) LinovelibChapter.CACHE_VERSION else if(resolvedUrl.contains("/yuedu-")) 1 else 0)
                     fresh
                 }
+                if (content.isBlank()) problem?.let { throw it }
+                content
             }
         }
         cached.ifBlank { readRange(File(book.filePath), chapter.startOffset, chapter.endOffset) }
     }
 
     private fun ChapterEntity.usableContent(): String =
-        cachedContent?.takeUnless { LegadoService.isPlaceholderContent(it) }.orEmpty()
+        cachedContent?.takeIf { validChapterText(chapterUrl, it) }.orEmpty()
 
     private fun ChapterEntity.needsWebRefresh(): Boolean =
-        (LinovelibChapter.isChapter(chapterUrl, null) && contentRevision < LinovelibChapter.CACHE_VERSION) ||
-            (chapterUrl?.contains("/yuedu-")==true && contentRevision<1)
+        staleChapter(chapterUrl, contentRevision)
 
     internal fun hasCurrentContent(chapter: ChapterEntity): Boolean =
         !chapter.needsWebRefresh() && chapter.usableContent().isNotBlank()
@@ -358,6 +516,13 @@ class LibraryRepository(
         if (!legadoUrl.isNullOrBlank()) {
             val source = runCatching { legadoSourceDao.find(legadoUrl) }.getOrNull()
             if (source != null) {
+                if (LightNovelSource.supports(source)) {
+                    val raw = LegadoService(context, webFetcher, this).loadContent(source, url)
+                    if (LegadoService.isPlaceholderContent(raw)) return ""
+                    val text = purifyForBook(book.id, raw)
+                    prefetchChapterMediaOffline(text, source.bookSourceUrl)
+                    return text
+                }
                 val baseHeaders = runCatching {
                     val json = org.json.JSONObject(source.header)
                     buildMap { json.keys().forEach { key -> put(key, json.optString(key, "")) } }
@@ -520,10 +685,10 @@ class LibraryRepository(
     data class DownloadStats(val cached: Int, val failed: Int, val total: Int)
 
     suspend fun downloadStats(bookId: Long): DownloadStats = withContext(Dispatchers.IO) {
-        val chapters = chapterDao.findByBook(bookId)
+        val chapters = cacheChapters(bookId)
         DownloadStats(
-            cached = chapters.count(::hasCurrentContent),
-            failed = chapters.count { it.downloadStatus == 2 && !hasCurrentContent(it) },
+            cached = chapters.count { it.cached },
+            failed = chapters.count { it.failed },
             total = chapters.size
         )
     }
@@ -581,21 +746,29 @@ class LibraryRepository(
         sourceUrl: String,
         sourceName: String,
         tocUrl: String,
-        chapters: List<SourceChapter>
+        chapters: List<SourceChapter>,
+        readingUrl: String? = null
     ): Int = withContext(Dispatchers.IO) {
         if (chapters.isEmpty()) return@withContext -1
         val book = bookDao.findById(bookId) ?: return@withContext -1
         val oldChapters = chapterDao.findByBook(bookId)
-        val oldTitle = oldChapters.getOrNull(book.lastReadChapterIndex)?.title?.trim().orEmpty()
+        val active = readingUrl?.let { url -> oldChapters.firstOrNull { it.chapterUrl == url } }
+        val oldTitle = (active ?: oldChapters.getOrNull(book.lastReadChapterIndex))?.title?.trim().orEmpty()
 
         val matched = chapters.indexOfFirst { it.title.trim() == oldTitle }
+        val betweenEditions = (sourceUrl == Novalpie.SITE && book.originSourceUrl == EsjZone.SITE) ||
+            (sourceUrl == EsjZone.SITE && book.originSourceUrl == Novalpie.SITE)
         val newIndex = if (matched >= 0) {
             matched
+        } else if (betweenEditions) {
+            Novalpie.matchingEpisode(oldTitle, chapters) ?: 0
         } else {
             (book.progressPercent * chapters.size).toInt().coerceIn(0, chapters.size - 1)
         }
 
         database.withTransaction {
+            val current = bookDao.findById(bookId) ?: return@withTransaction -1
+            if (current.isComic || current.tocUrl != book.tocUrl) return@withTransaction -1
             chapterDao.deleteByBook(bookId)
             chapterDao.insertAll(
                 chapters.mapIndexed { index, chapter ->
@@ -610,7 +783,7 @@ class LibraryRepository(
                 }
             )
             bookDao.update(
-                book.copy(
+                current.copy(
                     chapterCount = chapters.size,
                     lastReadChapterIndex = newIndex,
                     lastReadOffset = 0,
@@ -618,13 +791,14 @@ class LibraryRepository(
                     sourceType = BookEntity.SOURCE_WEB_NOVEL,
                     originSourceUrl = sourceUrl,
                     originSourceName = sourceName,
+                    bookInfoUrl = if (betweenEditions) tocUrl else current.bookInfoUrl,
                     tocUrl = tocUrl,
                     hostDomain = sourceUrl,
                     lastUpdateCheckTime = System.currentTimeMillis()
                 )
             )
+            newIndex
         }
-        newIndex
     }
 
     suspend fun comicPages(id: Long, index: Int, pages: List<String>, status: Int) =
@@ -634,23 +808,27 @@ class LibraryRepository(
         bookId: Long,
         chapterIndex: Int,
         charOffset: Int,
-        chapterCharCount: Int
+        chapterCharCount: Int,
+        chapterUrl: String? = null
     ) = withContext(Dispatchers.IO) {
-        val book = bookDao.findById(bookId) ?: return@withContext
-        val total = book.chapterCount.coerceAtLeast(1)
-        val fraction = if (chapterCharCount > 0) {
-            ((charOffset + if (book.isComic) 1f else 0f) / chapterCharCount).coerceIn(0f, 1f)
-        } else {
-            0f
+        database.withTransaction {
+            val book = bookDao.findById(bookId) ?: return@withTransaction
+            // A refresh may have filled a gap while the reader was closing.
+            val index = if (book.isWebNovel && !chapterUrl.isNullOrBlank())
+                chapterDao.indexOfUrl(bookId, chapterUrl) ?: chapterIndex
+            else chapterIndex
+            if (index !in 0 until book.chapterCount) return@withTransaction
+            val fraction = if (chapterCharCount > 0) {
+                ((charOffset + if (book.isComic) 1f else 0f) / chapterCharCount).coerceIn(0f, 1f)
+            } else 0f
+            bookDao.updateProgress(
+                bookId = bookId,
+                chapterIndex = index,
+                charOffset = charOffset,
+                percent = ((index + fraction) / book.chapterCount).coerceIn(0f, 1f),
+                timestamp = System.currentTimeMillis()
+            )
         }
-        val percent = ((chapterIndex + fraction) / total).coerceIn(0f, 1f)
-        bookDao.updateProgress(
-            bookId = bookId,
-            chapterIndex = chapterIndex,
-            charOffset = charOffset,
-            percent = percent,
-            timestamp = System.currentTimeMillis()
-        )
     }
 
     suspend fun markOpened(bookId: Long) = withContext(Dispatchers.IO) {
@@ -730,18 +908,6 @@ class LibraryRepository(
 
     suspend fun clearBookCover(bookId: Long) = withContext(Dispatchers.IO) { replaceCover(bookId, null) }
 
-    suspend fun setBookGroup(bookId: Long, groupName: String) = withContext(Dispatchers.IO) {
-        setGroupBatch(listOf(bookId), groupName)
-    }
-
-    suspend fun setGroupBatch(bookIds: List<Long>, groupName: String) = withContext(Dispatchers.IO) {
-        val name = groupName.trim().take(24)
-        database.withTransaction {
-            if (name.isNotEmpty()) shelfDao.create(com.starreader.app.data.local.ShelfGroupEntity(name))
-            bookIds.chunked(500).forEach { bookDao.setGroupBatch(it, name) }
-        }
-    }
-
     suspend fun togglePin(bookId: Long) = withContext(Dispatchers.IO) {
         val book = bookDao.findById(bookId) ?: return@withContext
         val next = !book.isPinned
@@ -765,7 +931,9 @@ class LibraryRepository(
                 book.coverPath?.let { File(it).delete() }
             }
         }
-        bookDao.deleteBatch(bookIds)
+        database.withTransaction {
+            bookIds.chunked(500).forEach { bookDao.deleteBatch(it) }
+        }
     }
 
     /**
@@ -817,7 +985,7 @@ class LibraryRepository(
         for(i in 0 until books.length()) {
             val obj=books.getJSONObject(i)
             val book=shelf[obj.optLong("backupId")] ?: continue
-            obj.put("kind",book.sourceType).put("finished",book.markedFinished)
+            obj.put("finished",book.markedFinished)
             if(!book.isWebNovel && book.sourceType!=BookEntity.SOURCE_WEB_COMIC) continue
             val rows=chapterDao.cloudIndex(book.id)
             val toc=book.tocUrl ?: continue
@@ -877,7 +1045,7 @@ class LibraryRepository(
                 shelf.add(book.copy(id=id))
                 obj.put("cloudId",id)
             }
-            val summary=importBackupJson(root.toString(),cloud=true)
+            val summary=restoreBackup(root, cloud = true)
             "已恢复 ${summary.updatedBooks} 本书，新增 ${missing.size} 个书源，合并 ${summary.restoredStats} 天阅历。"+
                 if(books.length()>summary.updatedBooks) "另有 ${books.length()-summary.updatedBooks} 本需先导入原书再恢复。" else ""
         }
@@ -889,10 +1057,12 @@ class LibraryRepository(
         root.put("exportedAt", System.currentTimeMillis())
 
         val booksArr = JSONArray()
-        val booksList = bookDao.getAll()
+        val (booksList, groups) = database.withTransaction { bookDao.getAll() to shelfDao.allGroups() }
+        root.putShelfGroups(groups)
         booksList.forEach { b ->
             val obj = JSONObject()
             obj.put("backupId", b.id)
+            obj.put("kind", b.sourceType)
             obj.put("title", b.title)
             obj.put("fileName", b.fileName)
             obj.put("author", b.author)
@@ -903,6 +1073,7 @@ class LibraryRepository(
             obj.put("lastReadOffset", b.lastReadOffset)
             obj.put("progressPercent", b.progressPercent.toDouble())
             obj.put("lastReadTimestamp", b.lastReadTimestamp)
+            obj.put("visitedChapters", JSONArray(chapterDao.visited(b.id)))
             val bmArr = JSONArray()
             bookmarkDao.findByBook(b.id).forEach { bm ->
                 val bmObj = JSONObject()
@@ -944,21 +1115,24 @@ class LibraryRepository(
 
     suspend fun importBackupJson(jsonText: String, cloud:Boolean=false): BackupRestoreSummary = withContext(Dispatchers.IO) {
         val root = JSONObject(jsonText)
+        database.withTransaction { restoreBackup(root, cloud) }
+    }
+
+    /** 本地和云端恢复均在同一事务中合并书籍和分组。 */
+    private suspend fun restoreBackup(root: JSONObject, cloud: Boolean): BackupRestoreSummary {
         var updatedBooks = 0
         var restoredBookmarks = 0
         var restoredStats = 0
         var restoredRules = 0
 
-        val existingBooks = bookDao.getAll()
+        val existingBooks = ShelfBackupIndex(bookDao.getAll())
+        val groups = root.shelfGroups()
+        if (groups.isNotEmpty()) shelfDao.restoreGroups(groups)
         val booksArr = root.optJSONArray("books")
         if (booksArr != null) {
             for (i in 0 until booksArr.length()) {
                 val obj = booksArr.optJSONObject(i) ?: continue
-                val fileName = obj.optString("fileName")
-                val title = obj.optString("title")
-                val match = existingBooks.firstOrNull {
-                    if(cloud) it.id==obj.optLong("cloudId",-1) else (fileName.isNotEmpty() && it.fileName == fileName) || it.title == title
-                } ?: continue
+                val match = existingBooks.match(obj, cloud) ?: continue
 
                 bookDao.update(
                     match.copy(
@@ -972,6 +1146,11 @@ class LibraryRepository(
                         lastReadTimestamp = obj.optLong("lastReadTimestamp", match.lastReadTimestamp)
                     )
                 )
+                obj.optJSONArray("visitedChapters")?.let { visits ->
+                    (0 until visits.length()).map { visits.optInt(it, -1) }
+                        .filter { it in 0 until match.chapterCount }.distinct().chunked(400)
+                        .forEach { chapterDao.markVisited(match.id, it) }
+                }
                 updatedBooks++
 
                 val bmArr = obj.optJSONArray("bookmarks")
@@ -1001,6 +1180,8 @@ class LibraryRepository(
                 }
             }
         }
+
+        shelfDao.fillMissingGroups()
 
         val statsArr = root.optJSONArray("readingStats")
         if (statsArr != null) {
@@ -1042,7 +1223,7 @@ class LibraryRepository(
             }
         }
 
-        BackupRestoreSummary(updatedBooks, restoredBookmarks, restoredStats, restoredRules)
+        return BackupRestoreSummary(updatedBooks, restoredBookmarks, restoredStats, restoredRules)
     }
 
     // ---------------- 书签 ----------------
@@ -1215,28 +1396,28 @@ class LibraryRepository(
             val fraction = (newCharOffset.toFloat() / chapterCharCount).coerceIn(0f, 1f)
             val percent = ((newIndex + fraction) / newChapters.size).coerceIn(0f, 1f)
 
-            // 4. 一次性写库，失败则整体回滚
+            // 扫描期间可能修改了分组或置顶，以事务内最新的书籍记录为准。
             database.withTransaction {
+                val current = bookDao.findById(bookId) ?: return@withTransaction null
+                if (current.filePath != book.filePath) return@withTransaction null
                 chapterDao.deleteByBook(bookId)
                 chapterDao.insertAll(newChapters)
                 bookDao.update(
-                    book.copy(
+                    current.copy(
                         chapterCount = newChapters.size,
                         lastReadChapterIndex = newIndex,
                         lastReadOffset = newCharOffset,
                         progressPercent = percent,
-                        customRegexRuleId = ruleIds.firstOrNull(),
-                        lastReadTimestamp = System.currentTimeMillis()
+                        customRegexRuleId = ruleIds.firstOrNull()
                     )
                 )
+                RebuildResult(
+                    chapterCount = newChapters.size,
+                    chapterIndex = newIndex,
+                    charOffset = newCharOffset,
+                    percent = percent
+                )
             }
-
-            RebuildResult(
-                chapterCount = newChapters.size,
-                chapterIndex = newIndex,
-                charOffset = newCharOffset,
-                percent = percent
-            )
         }
 
     private suspend fun resolveRules(ruleIds: List<Long>): List<ChapterRule> {
@@ -1300,6 +1481,25 @@ class LibraryRepository(
         if (!url.startsWith("http")) throw IOException("请填写 http(s) 开头的链接")
 
         val domain = runCatching { java.net.URI(url).host }.getOrNull().orEmpty()
+        if (domain.equals("novalpie.cc", ignoreCase = true)) {
+            val link = Novalpie.link(url) ?: throw IOException("请粘贴 Novalpie 作品或章节链接")
+            val service = LegadoService(context, webFetcher, this@LibraryRepository)
+            service.ensureBuiltInSources()
+            val source = getLegadoSource(Novalpie.SITE)?.takeIf { LightNovelSource.supports(it) && it.enabled }
+                ?: throw IOException("请先在发现页启用内置 Novalpie 书源")
+            val existing = bookDao.getAll().firstOrNull {
+                it.originSourceUrl == Novalpie.SITE && it.tocUrl == link.bookUrl
+            }
+            if (existing != null) {
+                refreshWebToc(existing.id)
+                return@withContext existing.id
+            }
+            val info = service.loadBookInfo(source, link.bookUrl) ?: throw IOException("未取得 Novalpie 作品信息")
+            val chapters = service.loadToc(source, link.bookUrl)
+            val start = if (link.chapterId == null) 0 else chapters.indexOfFirst { it.url == link.chapterUrl }
+            if (start < 0) throw IOException("本话未在当前作品目录中找到")
+            return@withContext importLegadoBook(source, info, chapters, previewChapter = start)
+        }
         val rule = runCatching { webRuleDao.find(domain) }.getOrNull()
 
         val resolved=loadWebCatalog(url,rule)
@@ -1351,11 +1551,34 @@ class LibraryRepository(
     }
 
     private suspend fun loadWebCatalog(url:String,rule:WebRuleEntity?)=WebCatalog.resolve(url,rule) {target->
-        webFetcher.fetch(target,referer=url.takeIf {target!=url},forceWebView=rule?.useWebView==true).getOrThrow()
+        if (target.contains("/index.php?c=book&a=list.jsonp&"))
+            webFetcher.fetchRaw(target,headers=mapOf("Referer" to url)).getOrThrow()
+        else webFetcher.fetch(target,referer=url.takeIf {target!=url},forceWebView=rule?.useWebView==true).getOrThrow()
     }
 
     // Some older imports included the book heading as a link back to its own directory.
-    suspend fun prepareWebBook(book:BookEntity):BookEntity=withContext(Dispatchers.IO) {
+    suspend fun chapterIndexForUrl(bookId: Long, url: String): Int? = chapterDao.indexOfUrl(bookId,url)
+
+    suspend fun prepareWebBook(book:BookEntity, repairSource: Boolean = true):BookEntity=withContext(Dispatchers.IO) {
+        if (repairSource && book.isWebNovel && book.tocUrl != null) {
+            val suspect = when (book.originSourceUrl?.trimEnd('/')) {
+                "https://www.sudugu520.com" -> book.chapterCount == 999
+                "https://www.quanben.io" -> book.chapterCount <= 48 &&
+                    chapterDao.find(book.id,book.chapterCount-1)?.chapterUrl?.substringAfterLast('/')
+                        ?.substringBefore('.')?.toIntOrNull()?.let { it > book.chapterCount } == true
+                "https://www.bqg70.com","https://www.bqg24.com","https://www.siluke520.com" ->
+                    chapterDao.cloudIndex(book.id).any { it.chapterUrl?.substringAfterLast('/')
+                        ?.matches(Regex("""(?:index_|ml|dx)\d+\.html""")) == true }
+                else -> false
+            }
+            if (suspect) {
+                try {
+                    kotlinx.coroutines.withTimeoutOrNull(25_000L) { refreshWebToc(book.id) }
+                } catch (e: CancellationException) { throw e }
+                  catch (_: Exception) { /* 断网时仍可读旧缓存，下拉刷新可重试 */ }
+                return@withContext bookDao.findById(book.id) ?: book
+            }
+        }
         val root=book.tocUrl
         if(!book.isWebNovel || root.isNullOrBlank() || !book.originSourceUrl.isNullOrBlank()) return@withContext book
         try {
@@ -1406,14 +1629,15 @@ class LibraryRepository(
         (entries.size-old.size).coerceAtLeast(0)
     }
 
-    /** 刷新追更目录：只追加新章节，不动已读章节与缓存 */
+    /** 能完整映射旧目录时允许在中间补章，否则保留原有的安全追更逻辑。 */
     suspend fun refreshWebToc(bookId: Long): Int = withContext(Dispatchers.IO) {
         val saved = bookDao.findById(bookId) ?: return@withContext 0
-        val book=if(saved.chapterCount>3) prepareWebBook(saved) else saved
+        val book=if(saved.chapterCount>3) prepareWebBook(saved,repairSource=false) else saved
         val tocUrl = book.tocUrl ?: return@withContext 0
         val source = book.originSourceUrl?.let { legadoSourceDao.find(it) }
+        if (book.isComic) check(source?.bookSourceType == 2) { "请先恢复原漫画源" }
         val remote = if (source != null) {
-            LegadoService(context, webFetcher, this@LibraryRepository).loadToc(source, tocUrl)
+            LegadoService(context, webFetcher, this@LibraryRepository).loadToc(source, tocUrl, book.title)
         } else {
             val rule = book.hostDomain?.let { webRuleDao.find(it) }
             val catalog=loadWebCatalog(tocUrl,rule)
@@ -1425,7 +1649,45 @@ class LibraryRepository(
         database.withTransaction {
             val current = bookDao.findById(bookId) ?: return@withTransaction 0
             if (current.tocUrl != tocUrl || current.originSourceUrl != book.originSourceUrl) return@withTransaction 0
-            val existing = chapterDao.findByBook(bookId).sortedBy { it.chapterIndex }
+            // 漫画只追加新话，无需把每一话的图片列表加载进内存。
+            val existing = if (current.isComic) chapterDao.cloudIndex(bookId).mapIndexed { index, row ->
+                ChapterEntity(bookId, index, row.title, 0, 0, chapterUrl = row.chapterUrl)
+            } else chapterDao.findByBook(bookId).sortedBy { it.chapterIndex }
+            if (current.isComic) {
+                check(existing.size == current.chapterCount && (chapterDao.lastIndex(bookId) ?: -1) == existing.lastIndex) {
+                    "漫画目录序号不连续，已保留原目录"
+                }
+            }
+            if (current.isWebNovel) {
+                NovelReindex.plan(bookId, existing, remote)?.let { plan ->
+                    fun mapped(i: Int) = checkNotNull(plan.positions[i]) { "不能核对书签或笔记，已保留原目录" }
+                    val oldIndex = current.lastReadChapterIndex
+                    val position = plan.positions[oldIndex] ?: if (oldIndex == 0 && current.lastReadOffset == 0) 0
+                        else error("无法核对当前章节，已保留原目录")
+                    bookmarkDao.findByBook(bookId).forEach { mark ->
+                        val i = mapped(mark.chapterIndex)
+                        bookmarkDao.insert(mark.copy(chapterIndex=i,chapterTitle=plan.chapters[i].title))
+                    }
+                    highlightNoteDao.findByBook(bookId).forEach { note ->
+                        val i = mapped(note.chapterIndex)
+                        highlightNoteDao.insert(note.copy(chapterIndex=i,chapterTitle=plan.chapters[i].title))
+                    }
+                    val fraction = (current.progressPercent * current.chapterCount - oldIndex).coerceIn(0f,1f)
+                    chapterDao.deleteByBook(bookId)
+                    chapterDao.insertAll(plan.chapters)
+                    bookDao.update(current.copy(chapterCount=plan.chapters.size,lastReadChapterIndex=position,
+                        progressPercent=(position+fraction)/plan.chapters.size,unreadFrom=plan.unread(current.unreadFrom),
+                        latestTitle=plan.chapters.last().title,lastUpdateCheckTime=System.currentTimeMillis()))
+                    return@withTransaction plan.added
+                }
+            }
+            if (TencentComic.isCatalog(tocUrl)) {
+                val titles = remote.associate { it.url to it.title }
+                for (row in existing) {
+                    val latest = titles[row.chapterUrl] ?: continue
+                    if (row.title != latest) chapterDao.updateTitle(bookId, row.chapterIndex, latest)
+                }
+            }
             val urls = existing.mapNotNull { it.chapterUrl }.toSet()
             fun clean(title: String) = title.substringAfterLast('】').trim()
             val last = existing.lastOrNull()
@@ -1666,6 +1928,7 @@ class LibraryRepository(
      */
     suspend fun lockOnlineBook(bookId: Long): Boolean = withContext(Dispatchers.IO) {
         val book = bookDao.findById(bookId) ?: return@withContext false
+        if (!book.isWebNovel) return@withContext false
         val chapters = chapterDao.findByBook(bookId)
         if (chapters.isEmpty()) return@withContext false
         if (chapters.any { !hasCurrentContent(it) }) return@withContext false
@@ -1702,10 +1965,12 @@ class LibraryRepository(
         }
 
         database.withTransaction {
+            val current = bookDao.findById(bookId) ?: return@withTransaction false
+            if (!current.isWebNovel || current.tocUrl != book.tocUrl) return@withTransaction false
             chapterDao.deleteByBook(bookId)
             chapterDao.insertAll(rebuilt)
             bookDao.update(
-                book.copy(
+                current.copy(
                     filePath = target.absolutePath,
                     fileSize = target.length(),
                     sourceType = BookEntity.SOURCE_LOCAL_TXT,
@@ -1715,8 +1980,8 @@ class LibraryRepository(
                     lastUpdateCheckTime = 0L
                 )
             )
+            true
         }
-        true
     }
 
     private fun readRange(file: File, from: Long, to: Long): String {

@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -84,6 +86,7 @@ fun TtsSheet(
     ) {
         Column(
             modifier = Modifier
+                .navigationBarsPadding().imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 4.dp)
         ) {
@@ -258,7 +261,7 @@ fun VoicePackDownloadDialog(onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         title = { Text("获取与配置系统语音包", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "你也可以直接切换到「Sherpa AI」引擎下载内置离线神经网络语音模型；若使用系统本地语音，可通过以下渠道获取更多音色：",
                     fontSize = 12.sp,

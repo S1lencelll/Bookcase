@@ -10,6 +10,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -397,7 +399,7 @@ private fun OpdsCatalogEditorDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = name, onValueChange = { name = it },
                     label = { Text("名称") }, singleLine = true,
@@ -726,13 +728,8 @@ fun OpdsBrowseScreen(
 
                 if (!busy && error == null && page != null && navigation.isEmpty() && publications.isEmpty()) {
                     item(key = "empty") {
-                        Text(
-                            text = "这里还没有内容",
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                            fontSize = 13.sp,
-                            color = StarPalette.Subtitle,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                        )
+                        com.starreader.app.ui.components.StarEmptyState(Icons.Rounded.LocalLibrary,
+                            "书库暂时没有内容", "换个分类看看，或稍后重新打开书库。")
                     }
                 }
             }
@@ -755,10 +752,10 @@ fun OpdsBrowseScreen(
                 Text(display(book.title), fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (book.author.displayAuthor() != null) Text(book.author, fontSize = 13.sp, color = StarPalette.Subtitle)
                     if (book.summary.isNotBlank()) {
-                        Text(book.summary, fontSize = 13.sp, color = StarPalette.ItemText, maxLines = 8, overflow = TextOverflow.Ellipsis)
+                        Text(book.summary, fontSize = 13.sp, color = StarPalette.ItemText)
                     }
                     if (book.epub != null) TextButton(enabled = !downloading, onClick = { preview = true }) { Text("试读 EPUB") }
                     if (book.epub == null) Text("该条目未提供 EPUB 下载链接", fontSize = 12.sp, color = StarPalette.Subtitle)

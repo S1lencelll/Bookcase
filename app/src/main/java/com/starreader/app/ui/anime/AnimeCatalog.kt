@@ -8,13 +8,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
-internal data class Episode(val name: String, val url: String)
-internal data class Series(val id: String, val name: String, val cover: String = "",
-    val info: String = "", val day: Int = 0, val episodes: List<Episode> = emptyList(),
-    val hits:List<RuleHit> = emptyList(), val road:String="") {
+internal data class Series(override val id: String, override val name: String, override val cover: String = "",
+    override val info: String = "", val day: Int = 0, override val episodes: List<Episode> = emptyList(),
+    val hits:List<RuleHit> = emptyList(), val road:String="") : AnimeDisplay {
+    override val sources get() = hits.size
     fun encode() = JSONObject().put("id",id).put("name",name).put("cover",cover)
         .put("road",road).put("hits",JSONArray().apply {
-            hits.forEach { put(JSONArray().put(it.rule).put(it.source)) }
+            hits.forEach { put(JSONArray().put(it.rule).put(it.source).put(it.cover)) }
         }).put("info",info).put("day",day).put("episodes",JSONArray().apply {
             episodes.forEach { put(JSONArray().put(it.name).put(it.url)) }
         }).toString()
@@ -22,13 +22,13 @@ internal data class Series(val id: String, val name: String, val cover: String =
         fun decode(data: String?) = runCatching {
             val obj = JSONObject(requireNotNull(data))
             val list = obj.getJSONArray("episodes")
-            Series(obj.getString("id"),obj.getString("name"),obj.getString("cover"),
+            Series(obj.getString("id"),obj.getString("name"),obj.optString("cover"),
                 obj.getString("info"),obj.getInt("day"), List(list.length()) {
                     val episode = list.getJSONArray(it)
                     Episode(episode.getString(0),episode.getString(1))
                 },obj.optJSONArray("hits")?.let { hits ->
                     List(hits.length()) { i -> hits.getJSONArray(i).let {
-                        RuleHit(it.getString(0),it.getString(1),obj.getString("name"),obj.optString("cover"))
+                        RuleHit(it.getString(0),it.getString(1),obj.getString("name"),it.optString(2))
                     } }
                 }.orEmpty(),obj.optString("road"))
         }.getOrNull()
@@ -38,7 +38,7 @@ internal data class Series(val id: String, val name: String, val cover: String =
 internal fun Context.animePrefs() = getSharedPreferences("star_anime", Context.MODE_PRIVATE)
 
 internal object AnimeCatalog {
-    const val CALENDAR = "https://api.bgm.tv/calendar"
+    const val CALENDAR = AnimeMenu.CALENDAR
     val sample = Series("open-bbb","大雄兔","", "Blender Foundation · Big Buck Bunny · CC BY 3.0",
         episodes=listOf(Episode("正片","https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8")))
     private val client = OkHttpClient.Builder().callTimeout(12,TimeUnit.SECONDS)
@@ -46,7 +46,6 @@ internal object AnimeCatalog {
     fun secure(value: String) = value.trim().toHttpUrlOrNull()?.takeIf {
         it.isHttps && it.username.isEmpty() && it.password.isEmpty()
     }?.toString()
-    private fun cover(value: String) = secure(value.replaceFirst("http://","https://")).orEmpty()
     private fun request(url: String): String {
         val req = Request.Builder().url(url).header("User-Agent","StarReader/2.3.9 (Android)").apply {
             if (url.startsWith(Cycani.API)) {
@@ -64,16 +63,16 @@ internal object AnimeCatalog {
         }
     }
 
-    val platforms = listOf("无尽","光速","百度资源","自定义","番茄动漫","动漫共和国","次元城")
-    private val hosts=listOf("api.wujinapi.me","api.guangsuapi.com","api.apibdzy.com")
+    val platforms = AnimeMenu.platforms
+    private val hosts = AnimeMenu.hosts
     fun sourceName(id:String):String {
         val index=hosts.indexOfFirst { id.startsWith("source:https://"+it+"/") }
         return platforms.getOrNull(index) ?: "自定义"
     }
-    const val TOMATO=4
-    const val REPUBLIC=5
-    const val CYCANI=6
-    private val sites=mapOf(TOMATO to "https://www.fqdm.cc",REPUBLIC to "https://www.dmghg1.com")
+    const val TOMATO = AnimeMenu.TOMATO
+    const val REPUBLIC = AnimeMenu.REPUBLIC
+    const val CYCANI = AnimeMenu.CYCANI
+    private val sites = AnimeMenu.sites
     fun webSite(url:String)=if(Cycani.isSeries(url)) CYCANI else sites.entries.firstOrNull { url.startsWith(it.value+"/index.php/vod/") }?.key
 
     fun webList(raw:String,index:Int):List<Series> {
@@ -82,10 +81,11 @@ internal object AnimeCatalog {
         return doc.select("a.module-poster-item, a.module-card-item-poster").mapNotNull { link ->
             val url=link.absUrl("href")
             if(!url.startsWith(base+"/index.php/vod/detail/id/")) return@mapNotNull null
-            val img=link.selectFirst("img") ?: return@mapNotNull null
-            val title=img.attr("alt").ifBlank { link.attr("title") }.trim()
+            val title=link.selectFirst("img")?.attr("alt").orEmpty().ifBlank { link.attr("title") }.trim()
             if(title.isEmpty()) return@mapNotNull null
-            Series(url,title,cover(img.absUrl("data-original").ifBlank {img.absUrl("src")}))
+            val poster = link.select("img, picture source, [style], [data-bg]")
+                .firstNotNullOfOrNull { AnimeArtwork.image(base, it::attr) }
+            Series(url,title,poster.orEmpty())
         }.distinctBy { it.id }
     }
 
@@ -101,7 +101,7 @@ internal object AnimeCatalog {
             }.distinctBy { it.url }
         }
         val episodes=lines.firstOrNull { it.isNotEmpty() } ?: error("缺少剧集")
-        return item.copy(info=doc.select(".module-info-introduction-content").text(),episodes=episodes)
+        return item.copy(cover=AnimeArtwork.detail(doc,item.id) ?: item.cover, info=doc.select(".module-info-introduction-content").text(),episodes=episodes)
     }
 
     fun resolvePage(url:String):String {
@@ -159,7 +159,7 @@ internal object AnimeCatalog {
                     val id = item.optLong("id")
                     val title = item.optString("name_cn").ifBlank { item.optString("name") }
                     if (id<=0 || title.isBlank() || item.optBoolean("nsfw")) continue
-                    add(Series("bgm:$id",title,cover(item.optJSONObject("images")?.optString("common").orEmpty()),
+                    add(Series("bgm:$id",title,AnimeArtwork.json(item, CALENDAR).orEmpty(),
                         item.optString("summary"),weekday))
                 }
             }
@@ -183,7 +183,7 @@ internal object AnimeCatalog {
                         Episode(pair.substringBefore('$',"正片").take(60),url)
                     }.distinctBy { it.url }
                 }.maxByOrNull { it.size }.orEmpty()
-                if (episodes.isNotEmpty()) add(Series("source:$endpoint:$id",title,cover(item.optString("vod_pic")),
+                if (episodes.isNotEmpty()) add(Series("source:$endpoint:$id",title,AnimeArtwork.json(item, endpoint).orEmpty(),
                     org.jsoup.Jsoup.parse(item.optString("vod_content")).text(),episodes=episodes))
             }
         }.distinctBy { it.id }

@@ -1,5 +1,8 @@
 package com.starreader.app.ui.reader
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -45,7 +48,7 @@ fun FinishStampDialog(
 ) {
     Dialog(onDismissRequest = onDismiss) {
         Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
-            Column(modifier = Modifier.padding(22.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(22.dp)) {
                 // 顶部「盖章」徽记
                 Box(
                     modifier = Modifier

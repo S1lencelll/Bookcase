@@ -1,5 +1,6 @@
 package com.starreader.app.ui.reader
 
+import androidx.compose.foundation.layout.navigationBarsPadding
 import android.content.ContentValues
 import android.os.Build
 import android.os.Environment
@@ -114,6 +115,7 @@ fun IllustrationSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .fillMaxHeight(0.88f)
                 .padding(horizontal = 16.dp)
         ) {

@@ -3,8 +3,15 @@ package com.starreader.app.data.local
 import androidx.room.*
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName = "shelf_groups")
-data class ShelfGroupEntity(@PrimaryKey val name: String)
+/** 与 BookEntity.isComic 保持一致，迁移和分组读写使用同一条件。 */
+internal const val BOOK_IS_COMIC = "(sourceType IN ('${BookEntity.SOURCE_LOCAL_COMIC}', '${BookEntity.SOURCE_WEB_COMIC}'))"
+
+@Entity(tableName = "shelf_groups", primaryKeys = ["name", "isComic"])
+data class ShelfGroupEntity(
+    override val name: String,
+    val isComic: Boolean,
+    @ColumnInfo(defaultValue = "0") override val isPinned: Boolean = false
+) : com.starreader.app.data.model.ShelfGroup
 
 @Entity(tableName = "browsing_history")
 data class BrowsingHistoryEntity(
@@ -24,17 +31,38 @@ data class BrowsingHistoryEntity(
 
 @Dao
 interface ShelfDao {
-    @Query("SELECT name FROM shelf_groups ORDER BY name")
-    fun groups(): Flow<List<String>>
+    @Query("SELECT * FROM shelf_groups ORDER BY isPinned DESC, name, isComic")
+    fun groups(): Flow<List<ShelfGroupEntity>>
+
+    @Query("SELECT * FROM shelf_groups ORDER BY name, isComic")
+    suspend fun allGroups(): List<ShelfGroupEntity>
+
+    @Query("SELECT * FROM shelf_groups WHERE name = :name AND isComic = :isComic")
+    suspend fun findGroup(isComic: Boolean, name: String): ShelfGroupEntity?
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun create(group: ShelfGroupEntity): Long
 
-    @Query("DELETE FROM shelf_groups WHERE name = :old")
-    suspend fun removeGroup(old: String)
+    @Upsert
+    suspend fun restoreGroups(groups: List<ShelfGroupEntity>)
 
-    @Query("UPDATE books SET groupName = :name WHERE groupName = :old")
-    suspend fun regroup(old: String, name: String)
+    @Query("INSERT OR IGNORE INTO shelf_groups(name, isComic) SELECT DISTINCT groupName, $BOOK_IS_COMIC FROM books WHERE groupName <> ''")
+    suspend fun fillMissingGroups()
+
+    @Query("UPDATE shelf_groups SET isPinned = :pinned WHERE name = :name AND isComic = :isComic")
+    suspend fun setGroupPinned(isComic: Boolean, name: String, pinned: Boolean): Int
+
+    @Query("DELETE FROM shelf_groups WHERE name = :old AND isComic = :isComic")
+    suspend fun removeGroup(old: String, isComic: Boolean)
+
+    @Query("""
+        DELETE FROM shelf_groups WHERE name = :name AND isComic = :isComic AND isPinned = 0
+        AND NOT EXISTS (SELECT 1 FROM books WHERE groupName = :name AND $BOOK_IS_COMIC = :isComic)
+    """)
+    suspend fun removeEmptyGroup(isComic: Boolean, name: String)
+
+    @Query("UPDATE books SET groupName = :name WHERE groupName = :old AND $BOOK_IS_COMIC = :isComic")
+    suspend fun regroup(old: String, name: String, isComic: Boolean)
 
     @Query("SELECT * FROM browsing_history ORDER BY visited DESC, rowid DESC LIMIT 100")
     fun history(): Flow<List<BrowsingHistoryEntity>>

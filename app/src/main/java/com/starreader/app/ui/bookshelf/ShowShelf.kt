@@ -11,11 +11,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
-import coil.compose.SubcomposeAsyncImage
 import com.starreader.app.ui.anime.*
 import kotlinx.coroutines.*
 
@@ -69,8 +67,9 @@ internal fun ShowTile(item: Series, banner: Boolean, grid: Boolean = false) {
     }
     @Composable fun Cover(modifier:Modifier) {
         Box(modifier.clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
-            SubcomposeAsyncImage(item.cover,null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,
-                loading={PulseCover()})
+            Text(item.name.take(8), Modifier.align(Alignment.Center).padding(6.dp),
+                maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+            AnimeCover(item, Modifier.fillMaxSize())
             if(!banner) BookFormatBadge("番剧",Modifier.align(Alignment.BottomEnd).padding(5.dp))
         }
     }

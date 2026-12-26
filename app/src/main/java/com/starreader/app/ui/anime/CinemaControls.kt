@@ -148,39 +148,40 @@ internal fun MovieBar(
     p: ExoPlayer, wide: Boolean, options: PlaybackOptions, playing: Boolean, position: Long,
     duration: Long, buffered: Long, height: Int, speed: Float, failed:Boolean, preview:Float?,
     show:(Float?)->Unit, seek:(Long)->Unit, menu:(CinemaMenu)->Unit, next:(()->Unit)?,
-    episodes:(()->Unit)?, pip:(()->Unit)?, rotate:()->Unit
+    episodes:(()->Unit)?, pip:(()->Unit)?, rotate:()->Unit, following:Boolean = false
 ) {
     Column(Modifier.fillMaxWidth().displayCutoutPadding().padding(horizontal=if(wide) 14.dp else 6.dp)
         .padding(bottom=if(wide) 5.dp else 0.dp)) {
-        Scrubber(position,duration,buffered,preview,show,seek)
+        if (!following) Scrubber(position,duration,buffered,preview,show,seek)
+        else Text("跟随房主", Modifier.padding(8.dp), color=lavender,fontSize=12.sp)
         BoxWithConstraints(Modifier.fillMaxWidth().height(40.dp).offset(y=(-5).dp)) {
             val full=maxWidth>=585.dp
             val roomy=maxWidth>=685.dp
             Row(Modifier.fillMaxSize(),verticalAlignment=Alignment.CenterVertically) {
-                if(!failed) Tool(if(playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,if(playing) "暂停" else "播放") {
+                if(!failed && !following) Tool(if(playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,if(playing) "暂停" else "播放") {
                     if(playing) p.pause() else {
                         if(p.playbackState==Player.STATE_ENDED) p.seekTo(0L)
                         p.play()
                     }
                 }
-                if(roomy && duration>0 && !failed) {
+                if(roomy && duration>0 && !failed && !following) {
                     Tool(Icons.Rounded.Replay10,"后退十秒") {seek((position-10000L).coerceAtLeast(0))}
                     Tool(Icons.Rounded.Forward10,"前进十秒") {seek((position+10000L).coerceAtMost(duration))}
                 }
-                if(full && next!=null) Tool(Icons.Rounded.SkipNext,"下一集",next)
+                if(full && next!=null && !following) Tool(Icons.Rounded.SkipNext,"下一集",next)
                 val current=filmTime(preview?.let { (duration*it).toLong() } ?: position)
                 val end=if(duration>0) filmTime(duration) else "--:--"
                 Text("$current / $end",Modifier.weight(1f).padding(start=3.dp),maxLines=1,color=Color.White,
                     fontSize=if(wide) 13.sp else 11.sp, overflow=TextOverflow.Ellipsis)
-                if(full && episodes!=null) ToolText("选集","选集",episodes)
+                if(full && episodes!=null && !following) ToolText("选集","选集",episodes)
                 ToolText(if(height>0) "${height}P" else "画质","选择画质") { menu(CinemaMenu.VIDEO) }
-                if(full) ToolText(if(speed==1f) "倍速" else "${speed}×","播放速度") {menu(CinemaMenu.SPEED)}
+                if(full && !following) ToolText(if(speed==1f) "倍速" else "${speed}×","播放速度") {menu(CinemaMenu.SPEED)}
                 if(roomy) Tool(if(options.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                     if(options.muted) "取消静音" else "静音") {
                     options.muted=!options.muted
                     p.volume=if(options.muted) 0f else 1f
                 }
-                Tool(Icons.Rounded.Settings,"播放设置") {menu(CinemaMenu.QUICK)}
+                if(!following) Tool(Icons.Rounded.Settings,"播放设置") {menu(CinemaMenu.QUICK)}
                 if(full && pip!=null) Tool(Icons.Rounded.PictureInPictureAlt,"画中画",pip)
                 Tool(if(wide) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,"切换全屏",rotate)
             }

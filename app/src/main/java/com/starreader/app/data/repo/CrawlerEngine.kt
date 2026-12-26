@@ -5,18 +5,21 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlin.random.Random
+
+data class QueuedDownload(
+    val id: Long, val bookId: Long, val fromIndex: Int, val count: Int, val custom: Boolean
+)
 
 data class CrawlProgress(
     val bookId: Long = 0L,
@@ -27,237 +30,174 @@ data class CrawlProgress(
     val running: Boolean = false,
     val paused: Boolean = false,
     val message: String? = null,
-    /** 队列里还排着几本 */
-    val queued: Int = 0
+    val taskId: Long = 0L,
+    val waiting: List<QueuedDownload> = emptyList()
 ) {
-    val percent: Float get() = if (total > 0) done.toFloat() / total else 0f
+    val queued: Int get() = waiting.size
+    fun contains(id: Long) = (running && bookId == id) || waiting.any { it.bookId == id }
+    val percent: Float get() = if (total > 0) (done + failed).toFloat() / total else 0f
     val finished: Boolean get() = !running && total > 0
 }
 
-/** 一次排队任务 */
-data class CrawlTask(
-    val bookId: Long,
-    val fromIndex: Int,
-    val count: Int
-)
-
-/**
- * 防封爬虫：
- * - **并发**：按档位 Semaphore 语义分批，安全=1 / 均衡=2 / 快速=3
- * - **限速**：每批之间随机延迟 600~1500ms（按档位）
- * - **重试**：单章失败指数退避重试 2 次（1s → 2s）
- * - **断点**：已缓存章节直接跳过
- * - **熔断**：连续 5 章失败（含重试后仍失败）自动暂停并提示
- */
-class CrawlerEngine(
-    private val repository: LibraryRepository
+internal class CrawlTask(
+    val id: Long, val bookId: Long, val fromIndex: Int, val count: Int, val selected: IntArray?
 ) {
+    fun sameRequest(other: CrawlTask) = bookId == other.bookId && fromIndex == other.fromIndex &&
+        count == other.count && selected.contentEquals(other.selected)
+    fun summary() = QueuedDownload(id, bookId, fromIndex, count, selected != null)
+}
 
-    /** 由调用方按用户偏好设置（安全/均衡/快速） */
-    @Volatile
-    var speed: CrawlerSpeed = CrawlerSpeed.BALANCED
-
+class CrawlerEngine(private val repository: LibraryRepository) {
+    @Volatile var speed: CrawlerSpeed = CrawlerSpeed.BALANCED
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
     private val _state = MutableStateFlow(CrawlProgress())
     val state: StateFlow<CrawlProgress> = _state.asStateFlow()
-
-    private var job: Job? = null
-
-    /** 多书排队 */
     private val queue = java.util.ArrayDeque<CrawlTask>()
+    private var job: Job? = null
+    private var serial = 0L
+    private var active: CrawlTask? = null
 
-    @Volatile
-    private var paused = false
-
-    @Volatile
-    private var canceled = false
-
-    /**
-     * 入队：空闲时立即开始，忙时排到队尾。
-     * 这是「下载管理中心」与批量缓存统一入口。
-     */
-    fun enqueue(bookId: Long, fromIndex: Int, count: Int) {
-        synchronized(queue) { queue.addLast(CrawlTask(bookId, fromIndex, count)) }
-        _state.update { it.copy(queued = synchronized(queue) { queue.size }) }
-        if (job?.isActive != true) {
-            startNext()
-        }
+    @Synchronized
+    fun enqueue(bookId: Long, fromIndex: Int, count: Int, selected: IntArray? = null) {
+        val task = CrawlTask(++serial, bookId, fromIndex, count, selected)
+        if (active?.sameRequest(task) == true || queue.any { it.sameRequest(task) }) return
+        queue.addLast(task)
+        if (job == null) startNext() else publishQueue()
     }
 
+    // 先发布运行状态再启动 IO。两本书之间不发布结束事件，避免通知服务提前退出。
     private fun startNext() {
-        val next = synchronized(queue) { if (queue.isEmpty()) null else queue.removeFirst() }
-        if (next == null) {
-            _state.update { it.copy(queued = 0) }
-            return
-        }
-        _state.update { it.copy(queued = synchronized(queue) { queue.size }) }
-        start(next.bookId, next.fromIndex, next.count)
-    }
-
-    fun queuedCount(): Int = synchronized(queue) { queue.size }
-
-    fun clearQueue() {
-        synchronized(queue) { queue.clear() }
-        _state.update { it.copy(queued = 0) }
-    }
-
-    fun start(bookId: Long, fromIndex: Int, count: Int) {
-        if (job?.isActive == true) return
-
-        canceled = false
-        paused = false
-
-        job = scope.launch {
-            val book = runCatching { repository.getBook(bookId) }.getOrNull() ?: return@launch
-            val chapters = runCatching { repository.getChapters(bookId) }.getOrDefault(emptyList())
-            if (chapters.isEmpty()) {
-                _state.value = CrawlProgress(bookId, book.title, message = "这本书没有章节")
-                return@launch
+        val task = queue.removeFirst()
+        active = task
+        _state.value = CrawlProgress(bookId = task.bookId, running = true, taskId = task.id,
+            waiting = queue.map { it.summary() })
+        val next = scope.launch(start = CoroutineStart.LAZY) {
+            val message = try {
+                runTask(task)
+            } catch (e: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                "缓存中断，请重试"
+            } catch (_: Exception) {
+                "缓存中断，请检查书源或网络后重试"
             }
-
-            val from = fromIndex.coerceIn(0, chapters.size - 1)
-            val to = (from + count).coerceAtMost(chapters.size)
-            val targets = (from until to).toList()
-            val batchSize = speed.concurrency.coerceIn(1, 3)
-
-            val doneCounter = AtomicInteger(0)
-            val failedCounter = AtomicInteger(0)
-            val consecutiveFailures = AtomicInteger(0)
-            var breakerTriggered = false
-
-            _state.value = CrawlProgress(
-                bookId = bookId,
-                bookTitle = book.title,
-                total = targets.size,
-                running = true
-            )
-
-            for (batch in targets.chunked(batchSize)) {
-                if (!isActive || canceled) break
-                while (paused && isActive) delay(400)
-
-                // 同批并发抓取（等价 Semaphore(batchSize)）
-                val results = coroutineScope {
-                    batch.map { index ->
-                        async(Dispatchers.IO) { crawlOne(bookId, chapters, index) }
-                    }.awaitAll()
-                }
-
-                results.forEach { outcome ->
-                    when {
-                        outcome.skipped -> doneCounter.incrementAndGet()
-                        outcome.success -> {
-                            doneCounter.incrementAndGet()
-                            consecutiveFailures.set(0)
-                        }
-
-                        else -> {
-                            failedCounter.incrementAndGet()
-                            consecutiveFailures.incrementAndGet()
-                        }
-                    }
-                }
-
-                _state.update {
-                    it.copy(done = doneCounter.get(), failed = failedCounter.get())
-                }
-
-                if (consecutiveFailures.get() >= MAX_CONSECUTIVE_FAILURES) {
-                    breakerTriggered = true
-                    break
-                }
-
-                // 批间隔随机延迟（防封）
-                if (batch.lastOrNull() != targets.lastOrNull()) {
-                    val current = speed
-                    delay(Random.nextLong(current.minDelayMs, current.maxDelayMs))
-                }
-            }
-
-            _state.update {
-                it.copy(
-                    running = false,
-                    paused = false,
-                    message = when {
-                        canceled -> "已取消"
-                        breakerTriggered -> "连续 ${MAX_CONSECUTIVE_FAILURES} 章抓取失败，可能被拦或书源失效。" +
-                            "请用内置浏览器验证后继续。"
-
-                        failedCounter.get() > 0 ->
-                            "缓存完成：成功 ${doneCounter.get()} 章，失败 ${failedCounter.get()} 章"
-
-                        else -> "缓存完成：成功 ${doneCounter.get()} 章"
-                    }
-                )
+            synchronized(this@CrawlerEngine) {
+                if (job !== coroutineContext[Job]) return@synchronized
+                job = null
+                active = null
+                if (queue.isNotEmpty()) startNext()
+                else _state.update { it.copy(running = false, paused = false, message = message) }
             }
         }
+        job = next
+        next.start()
+    }
 
-        // 当前任务结束后自动取下一本（多书排队）
-        job?.invokeOnCompletion {
-            if (!canceled) {
-                scope.launch { startNext() }
-            }
+    private fun update(owner: Job?, change: (CrawlProgress) -> CrawlProgress) {
+        synchronized(this) {
+            if (job === owner) _state.update(change)
         }
     }
 
-    private data class Outcome(val skipped: Boolean, val success: Boolean)
+    private suspend fun runTask(task: CrawlTask): String {
+        val book = repository.getBook(task.bookId)?.takeIf { it.isWebNovel } ?: return "书籍已不在网文书架"
+        val chapters = repository.cacheChapters(task.bookId)
+        val targets = chapters.targets(task.fromIndex, task.count, task.selected)
+        val owner = currentCoroutineContext()[Job]
+        update(owner) { it.copy(bookTitle = book.title, total = targets.size) }
+        if (chapters.isEmpty()) return "目录为空，请先刷新目录"
+        if (targets.isEmpty()) return "所选章节均已缓存或已到书末"
 
-    /** 抓一章；失败按指数退避重试最多 [MAX_RETRY] 次 */
-    private suspend fun crawlOne(
-        bookId: Long,
-        chapters: List<com.starreader.app.data.local.ChapterEntity>,
-        index: Int
-    ): Outcome {
-        val chapter = chapters.firstOrNull { it.chapterIndex == index }
-            ?: return Outcome(skipped = true, success = true)
-
-        // 断点续爬
-        if (repository.hasCurrentContent(chapter)) {
-            return Outcome(skipped = true, success = true)
+        val pie = book.originSourceUrl == Novalpie.SITE
+        val batchSize = if (pie) 1 else speed.concurrency.coerceIn(1, 3)
+        var consecutiveFailures = 0
+        var done = 0
+        var failed = 0
+        val gate = StartGate(batchSize) {
+            val pace = speed
+            if (batchSize == 1) 0L else Random.nextLong(pace.minDelayMs, pace.maxDelayMs)
         }
-
-        var attempt = 0
-        while (attempt <= MAX_RETRY) {
-            val text = runCatching { repository.readChapter(bookId, index) }.getOrDefault("")
-            val updated = repository.getChapter(bookId, index)
-            if (updated == null || !ChapterLinkRepair.sameEntry(chapter, updated)) return Outcome(false, false)
-            if (text.isNotBlank() && repository.hasCurrentContent(updated)) return Outcome(false, true)
-
-            if (attempt < MAX_RETRY) {
-                // 1s → 2s 指数退避
-                delay(1000L * (1L shl attempt))
+        val reason = downloadWindow(targets.size, batchSize, load = { index ->
+            // Keep the original post-request cooldown for throttled sources and safe mode.
+            if (batchSize == 1 && index > 0) {
+                val pace = speed
+                delay(if (pie) 4000L else Random.nextLong(pace.minDelayMs, pace.maxDelayMs))
             }
-            attempt++
+            gate.enter { while (state.value.paused) delay(200) }
+            val active = repository.getBook(task.bookId)
+            if (active == null || !active.isWebNovel || book.originSourceUrl != active.originSourceUrl ||
+                book.tocUrl != active.tocUrl) Outcome(false, "书源已更换，请重新选择章节")
+            else crawlOne(task.bookId, targets[index])
+        }) { _, result ->
+            if (result.success) {
+                done++
+                consecutiveFailures = 0
+            } else {
+                failed++
+                consecutiveFailures++
+            }
+            update(owner) { it.copy(done = done, failed = failed) }
+            result.stopReason ?: if (consecutiveFailures >= 5) "连续 5 章缓存失败，已停止。请检查书源后重试。" else null
         }
-
-        return Outcome(skipped = false, success = false)
+        if (reason != null) return reason
+        return if (failed == 0) "已缓存 $done 章" else "已缓存 $done 章，失败 $failed 章"
     }
 
-    fun pause() {
-        paused = true
-        _state.update { it.copy(paused = true) }
+    private data class Outcome(val success: Boolean, val stopReason: String? = null)
+
+    private suspend fun crawlOne(bookId: Long, entry: CacheChapter): Outcome {
+        val chapter = repository.getChapter(bookId, entry.index)
+        if (chapter == null || chapter.chapterUrl != entry.url || chapter.title != entry.title)
+            return Outcome(false, "目录已变更，请重新选择章节")
+        if (repository.hasCurrentContent(chapter)) return Outcome(true)
+        for (attempt in 0..2) {
+            try {
+                val text = repository.readChapterContent(bookId, entry.index, false)
+                val updated = repository.getChapter(bookId, entry.index)
+                if (updated == null || !ChapterLinkRepair.sameEntry(chapter, updated))
+                    return Outcome(false, "目录已变更，请重新选择章节")
+                if (text.isNotBlank() && repository.hasCurrentContent(updated)) return Outcome(true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: LightNovelSource.Problem) {
+                return Outcome(false, e.message ?: "书源异常，已停止缓存")
+            } catch (_: Exception) {
+                // 普通网络故障短暂退避，限流、登录及原站权限提示不自动重试。
+            }
+            if (attempt < 2) delay(1000L shl attempt)
+        }
+        return Outcome(false)
     }
 
-    fun resume() {
-        paused = false
-        _state.update { it.copy(paused = false) }
+    @Synchronized fun setPaused(taskId: Long, paused: Boolean) {
+        if (active?.id == taskId) _state.update { it.copy(paused = paused) }
     }
 
-    fun cancel() {
-        canceled = true
+    private fun publishQueue() {
+        _state.update { it.copy(waiting = queue.map { task -> task.summary() }) }
+    }
+
+    @Synchronized fun removeQueued(id: Long) {
+        if (queue.removeAll { it.id == id }) publishQueue()
+    }
+
+    @Synchronized fun removeTasks(ids: Set<Long>, includeCurrent: Boolean) {
+        queue.removeAll { it.id in ids }
+        val current = active
+        if (includeCurrent && current != null && current.id in ids) cancelCurrent(current.id)
+        else publishQueue()
+    }
+
+    // Use a task id so an old click cannot stop the next book after an automatic hand-off.
+    @Synchronized fun cancelCurrent(taskId: Long) {
+        if (active?.id != taskId) return
         job?.cancel()
         job = null
-        _state.update { it.copy(running = false, paused = false, message = "已取消") }
+        active = null
+        if (queue.isNotEmpty()) startNext()
+        else _state.update { it.copy(running = false, paused = false, waiting = emptyList(), message = "已取消，已缓存的章节会保留") }
     }
 
-    fun clear() {
-        if (job?.isActive == true) return
-        _state.value = CrawlProgress()
-    }
-
-    companion object {
-        private const val MAX_RETRY = 2
-        private const val MAX_CONSECUTIVE_FAILURES = 5
+    @Synchronized fun dismissResult(taskId: Long) {
+        if (job == null && _state.value.taskId == taskId) _state.value = CrawlProgress()
     }
 }

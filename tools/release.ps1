@@ -3,7 +3,7 @@
     星阅一键发版脚本：改版本号 → 构建签名包 → 生成 version.json → 发布到 GitHub Release
 
 .DESCRIPTION
-    1) 自动把 app/build.gradle.kts 里的 versionName 改成指定版本，versionCode 自增 1
+    1) 自动把 mobile-version.xcconfig 里的双端版本改成指定版本，构建号自增 1
     2) 自动探测 JDK 21 与 Gradle 8.9，构建 APK（默认 release 签名包）
     3) 计算 SHA-256 与文件大小，输出到 releases/ 目录并生成 version.json
     4) 通过 GitHub REST API 直接创建/更新 Release 并上传 APK（无需安装 gh CLI）
@@ -50,7 +50,9 @@ param(
 
     [switch]$BumpOnly,
     [switch]$SkipBuild,
-    [switch]$ArchiveOnly
+    [switch]$ArchiveOnly,
+    [switch]$CheckOnly,
+    [switch]$RunTests
 )
 
 $ErrorActionPreference = 'Stop'
@@ -63,14 +65,16 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 # ---------- 定位项目 ----------
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = Split-Path -Parent $ScriptDir
-$GradleFile = Join-Path $ProjectRoot 'app\build.gradle.kts'
+$MobileVersionFile = Join-Path $ProjectRoot 'mobile-version.xcconfig'
 $ConfigFile = Join-Path $ScriptDir 'release-config.json'
+. (Join-Path $ScriptDir 'ReleaseData.ps1')
 
-if (-not (Test-Path $GradleFile)) {
-    throw "找不到 app/build.gradle.kts，脚本应放在项目的 tools/ 目录下"
+if (-not (Test-Path $MobileVersionFile)) {
+    throw "找不到 mobile-version.xcconfig，脚本应放在项目的 tools/ 目录下"
 }
 
 # 发布与跳过构建都校验已分发版本的签名，避免误上传测试包。
+if ($BumpOnly -and ($CheckOnly -or $SkipBuild -or $RunTests)) { throw '仅改版本号不能与预检、重传或测试同时使用。' }
 if ($BuildType -ne 'release' -and ($Upload -ne 'local' -or $SkipBuild)) {
     throw "调试包仅限本地测试，请选择 release 正式签名包。"
 }
@@ -82,11 +86,7 @@ if ($ArchiveOnly -and ($SkipBuild -or $BumpOnly -or $Upload -ne 'local' -or $Bui
 if (Test-Path 'C:\Program Files\Java\jdk-21\bin\java.exe') {
     $env:JAVA_HOME = 'C:\Program Files\Java\jdk-21'
 }
-function Assert-StarReaderApk([string]$Path, [int]$ExpectedCode) {
-    if (!(Test-Path -LiteralPath $Path -PathType Leaf)) {
-        throw "找不到待校验的 APK，请重新构建。文件路径为 $Path"
-    }
-    $expected = '5748ff095ac218c10e4a21fb5cd28d763dc9a98383b426a1f1db0740fb39a558'
+function Get-AndroidBuildTools {
     $props = Join-Path $ProjectRoot 'local.properties'
     $sdk = if (Test-Path -LiteralPath $props) {
         $line = Get-Content -LiteralPath $props | Where-Object { $_ -match '^sdk\.dir=' } | Select-Object -First 1
@@ -98,6 +98,16 @@ function Assert-StarReaderApk([string]$Path, [int]$ExpectedCode) {
     $tool = Get-ChildItem -Path (Join-Path $sdk 'build-tools\*\apksigner.bat') -File |
         Sort-Object FullName -Descending | Select-Object -First 1
     if (!$tool) { throw '找不到 Android build-tools 的 apksigner，已停止发版。' }
+    if (!(Test-Path -LiteralPath (Join-Path $tool.DirectoryName 'aapt.exe'))) { throw '缺少 aapt.exe，无法核对版本。' }
+    return $tool
+}
+
+function Assert-StarReaderApk([string]$Path, [int]$ExpectedCode) {
+    if (!(Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "找不到待校验的 APK，请重新构建。文件路径为 $Path"
+    }
+    $expected = '5748ff095ac218c10e4a21fb5cd28d763dc9a98383b426a1f1db0740fb39a558'
+    $tool = Get-AndroidBuildTools
     $report = & $tool.FullName verify --print-certs $Path
     $signers = @($report | Where-Object { $_ -match '^Signer #\d+ certificate SHA-256 digest:' })
     if ($LASTEXITCODE -ne 0) {
@@ -145,7 +155,7 @@ function Resolve-GitHubToken {
 # 如果选了 GitHub 发布，先在构建前校验 Token 是否已填写（避免白等 1 分钟编译完才报错）
 $effectiveToken = ""
 if (-not $BumpOnly -and $Upload -eq 'github') {
-    if ([string]::IsNullOrWhiteSpace($Repo) -or $Repo -notmatch '^[^/\s]+/[^/\s]+$') {
+    if ($Repo -notmatch '^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$') {
         throw "GitHub 仓库格式应为 owner/repo（例如 S1lencelll/Bookcase），当前：$Repo"
     }
     $effectiveToken = Resolve-GitHubToken
@@ -157,10 +167,10 @@ if (-not $BumpOnly -and $Upload -eq 'github') {
     }
 }
 
-$content = Get-Content $GradleFile -Raw -Encoding UTF8
+$content = Get-Content $MobileVersionFile -Raw -Encoding UTF8
 
-$currentCode = [regex]::Match($content, 'versionCode\s*=\s*(\d+)').Groups[1].Value
-$currentName = [regex]::Match($content, 'versionName\s*=\s*"([^"]+)"').Groups[1].Value
+$currentCode = [regex]::Match($content, 'CURRENT_PROJECT_VERSION\s*=\s*(\d+)').Groups[1].Value
+$currentName = [regex]::Match($content, 'MARKETING_VERSION\s*=\s*([0-9]+(?:\.[0-9]+){1,2})').Groups[1].Value
 $apkFileName = "StarReader-v$Version.apk"
 $releaseDir = Join-Path $ProjectRoot 'releases'
 $localApk = Join-Path $releaseDir $apkFileName
@@ -168,9 +178,39 @@ $localJson = Join-Path $releaseDir 'version.json'
 $newCode = [int]$currentCode
 
 if ($NotesFile -and (Test-Path -LiteralPath $NotesFile)) {
-    $Notes = Get-Content -LiteralPath $NotesFile -Raw -Encoding UTF8
+    $Notes = [IO.File]::ReadAllText((Get-Item -LiteralPath $NotesFile).FullName)
 }
 
+if (!$currentCode -or !$currentName) { throw '无法识别当前项目的版本，请检查 mobile-version.xcconfig。' }
+if ($CheckOnly) {
+    Write-Host "[CHECK] 工程版本 v$currentName ($currentCode) · 目标 v$Version · $BuildType · $Upload"
+    if (!$Notes.Trim()) { Write-Host '[提示] 未填写更新日志，将使用默认文案。' }
+    if ($Upload -eq 'github') { Write-Host '[CHECK] 仓库和登录方式已配置。预检不会联网验证写入权限。' }
+    if (!$env:JAVA_HOME -or !(Test-Path -LiteralPath (Join-Path $env:JAVA_HOME 'bin\java.exe'))) {
+        if (!(Get-Command java.exe -ErrorAction SilentlyContinue)) { throw '未找到 Java，请配置 JDK。' }
+    }
+    $tools = Get-AndroidBuildTools
+    Write-Host "[CHECK] Java 与 Android Build Tools $($tools.Directory.Name) 可用"
+    if (!$SkipBuild -and !$ArchiveOnly -and $BuildType -eq 'release') {
+        $properties = Join-Path $ProjectRoot 'keystore.properties'
+        if (!(Test-Path -LiteralPath $properties)) { throw '缺少 keystore.properties。' }
+        $keys = @{}
+        foreach ($line in (Get-Content -LiteralPath $properties -Encoding UTF8)) {
+            if ($line -match '^\s*(storeFile|storePassword|keyAlias|keyPassword)\s*=\s*(.*)$') { $keys[$Matches[1]] = $Matches[2].Trim() }
+        }
+        foreach ($key in 'storeFile','storePassword','keyAlias','keyPassword') {
+            if (!$keys[$key]) { throw "正式签名配置缺少 $key。" }
+        }
+        $store = $keys.storeFile.Replace('\:',':').Replace('\\','\')
+        if (![IO.Path]::IsPathRooted($store)) { $store = Join-Path $ProjectRoot $store }
+        if (!(Test-Path -LiteralPath $store -PathType Leaf)) { throw '找不到正式签名文件。' }
+        Write-Host '[CHECK] 已找到签名文件和配置字段，构建后会核对证书。'
+    }
+}
+
+$originalBytes = [IO.File]::ReadAllBytes($MobileVersionFile)
+$writtenText = $null
+try {
 if ($SkipBuild) {
     Write-Host ""
     Write-Host "[STAGE:3] 跳过编译，正在校验本地归档 v$Version..." -ForegroundColor Cyan
@@ -185,6 +225,7 @@ if ($SkipBuild) {
     }
     $newCode = [int]$oldMeta.versionCode
     Assert-StarReaderApk $localApk $newCode
+    if ($CheckOnly) { Write-Host '[CHECK_OK] 本地归档完整，可重传。'; return }
     $sha256 = $oldMeta.sha256
     if ([string]::IsNullOrWhiteSpace($Notes) -and !$NotesFile) { $Notes = [string]$oldMeta.releaseNotes }
     if ([string]::IsNullOrWhiteSpace($Notes)) { $Notes = "版本 $Version" }
@@ -199,17 +240,22 @@ if ($SkipBuild) {
     Write-Host "补归档 v$Version (code $newCode)，沿用已构建的正式包。" -ForegroundColor Cyan
 } else {
 $newCode++
+if ($CheckOnly -and ([version]$Version -le [version]$currentName)) {
+    Write-Host '[提示] 版本号未递增。重传已有安装包时请选择仅重传。'
+}
 
 Write-Host ""
 Write-Host "当前版本: v$currentName (code $currentCode)" -ForegroundColor DarkGray
 Write-Host "目标版本: v$Version (code $newCode)" -ForegroundColor Cyan
 
 # ---------- 写入版本号 ----------
-$content = [regex]::Replace($content, 'versionCode\s*=\s*\d+', "versionCode = $newCode")
-$content = [regex]::Replace($content, 'versionName\s*=\s*"[^"]+"', "versionName = `"$Version`"")
-[System.IO.File]::WriteAllText($GradleFile, $content, [System.Text.UTF8Encoding]::new($false))
-
-Write-Host "已更新 app/build.gradle.kts" -ForegroundColor Green
+$content = [regex]::Replace($content, 'CURRENT_PROJECT_VERSION\s*=\s*\d+', "CURRENT_PROJECT_VERSION = $newCode")
+$content = [regex]::Replace($content, 'MARKETING_VERSION\s*=\s*[0-9.]+', "MARKETING_VERSION = $Version")
+if (!$CheckOnly) {
+    $writtenText = $content
+    [System.IO.File]::WriteAllText($MobileVersionFile, $content, [System.Text.UTF8Encoding]::new($false))
+    Write-Host "已更新 mobile-version.xcconfig" -ForegroundColor Green
+}
 
 if ($BumpOnly) {
     Write-Host "仅改版本号，未构建（-BumpOnly）" -ForegroundColor Yellow
@@ -256,6 +302,11 @@ if (-not $gradleCmd) {
 }
 
 # ---------- 构建 APK ----------
+if ($CheckOnly) {
+    Write-Host "[CHECK] Gradle 已找到 · 预计 versionCode $newCode"
+    Write-Host '[CHECK_OK] 本地预检通过。未修改版本、编译或上传。'
+    return
+}
 $taskName = 'assemble' + $BuildType.Substring(0, 1).ToUpper() + $BuildType.Substring(1)
 
 Write-Host ""
@@ -264,6 +315,12 @@ Write-Host "开始构建 ($BuildType) · $gradleCmd" -ForegroundColor Cyan
 Write-Host "JAVA_HOME: $env:JAVA_HOME" -ForegroundColor DarkGray
 Push-Location $ProjectRoot
 try {
+    if ($RunTests) {
+        Write-Host '[STAGE:TEST] 正在运行 Android 单元测试…'
+        & $gradleCmd @gradlePrefix ':app:testDebugUnitTest' --console=plain
+        if ($LASTEXITCODE -ne 0) { throw '单元测试未通过，已停止构建。' }
+        Write-Host '[STAGE:2] 测试通过，继续构建 APK'
+    }
     & $gradleCmd @gradlePrefix $taskName --console=plain
     if ($LASTEXITCODE -ne 0) {
         throw "Gradle 构建失败（exit $LASTEXITCODE）。release 包若提示签名问题，请确认 keystore.properties 与 starreader.jks 存在。"
@@ -297,6 +354,7 @@ if (-not $apkPath -or -not (Test-Path $apkPath)) {
 if ($BuildType -eq 'release') {
     $sha256 = (Get-FileHash -LiteralPath $apkPath -Algorithm SHA256).Hash.ToLower()
     Assert-StarReaderApk $apkPath $newCode
+    if ($CheckOnly) { Write-Host '[CHECK_OK] 已构建的 APK 可以补归档。'; return }
 } else {
     Write-Host "调试包仅保存在 $apkPath，不覆盖正式发版文件。"
     exit 0
@@ -365,6 +423,16 @@ if ($meta.versionName -ne $Version -or $meta.versionCode -ne $newCode -or
     throw '归档 APK 与已验签文件或 version.json 不一致，已停止发版。'
 }
 Write-Host '本地归档版本、大小及 SHA-256 校验通过' -ForegroundColor Green
+Write-Host "[ARCHIVED:$Version]"
+Save-ArchiveSnapshot $releaseDir $meta
+} catch {
+    # Never undo edits made by the user while Gradle was running.
+    if ($null -ne $writtenText -and [IO.File]::ReadAllText($MobileVersionFile) -ceq $writtenText) {
+        [IO.File]::WriteAllBytes($MobileVersionFile, $originalBytes)
+        Write-Host "[ROLLBACK] 归档前失败，已还原 v$currentName (code $currentCode)。"
+    }
+    throw
+}
 
 # ---------- 辅助：解析 WebException 详情 ----------
 function Get-HttpErrorDetail($errRecord) {
@@ -614,6 +682,8 @@ switch ($Upload) {
                 }
                 Write-Host "GitHub Release 发布成功！" -ForegroundColor Green
                 Write-Host "发布页面：https://github.com/$Repo/releases/tag/v$Version" -ForegroundColor Cyan
+                Write-Host "[APK_URL:$apkUrl]"
+                Write-Host "[RELEASE_URL:https://github.com/$Repo/releases/tag/v$Version]"
             } finally {
                 Pop-Location
             }
@@ -622,22 +692,24 @@ switch ($Upload) {
 }
 
 Write-Host ""
+if ($Upload -eq 'github') { Save-ArchiveSnapshot $releaseDir $meta $Repo }
 if ($Upload -in @('github','webdav')) {
     # Only retire the draft actually published, including after a successful retry.
     try {
         $draftPath = Join-Path $PSScriptRoot 'release-notes.txt'
         $cfgPath = Join-Path $PSScriptRoot 'release-config.json'
-        $utf8 = [System.Text.UTF8Encoding]::new($false)
-        $sent = $Notes.Trim().Replace("`r", "")
-        if (Test-Path $cfgPath) {
-            $cfg = [System.IO.File]::ReadAllText($cfgPath) | ConvertFrom-Json
-            if (([string]$cfg.releaseNotes).Trim().Replace("`r", "") -ceq $sent) {
-                $cfg.releaseNotes = ''
-                [System.IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json -Depth 32), $utf8)
+        if (Test-Path -LiteralPath $cfgPath) {
+            $cfg = [IO.File]::ReadAllText($cfgPath) | ConvertFrom-Json
+            $remaining = Remove-PublishedNotes $cfg.releaseNotes $Notes
+            if ($cfg.releaseNotes -cne $remaining -and $null -ne $cfg.releaseNotes) {
+                $cfg.releaseNotes = $remaining
+                Write-ReleaseFile $cfgPath ($cfg | ConvertTo-Json -Depth 32)
             }
         }
-        if ((Test-Path $draftPath) -and [System.IO.File]::ReadAllText($draftPath).Trim().Replace("`r", "") -ceq $sent) {
-            [System.IO.File]::WriteAllText($draftPath, '', $utf8)
+        if (Test-Path -LiteralPath $draftPath) {
+            $disk = [IO.File]::ReadAllText($draftPath)
+            $remaining = Remove-PublishedNotes $disk $Notes
+            if ($disk -cne $remaining) { Write-ReleaseFile $draftPath $remaining }
         }
     } catch { Write-Warning '发布成功，清理本地日志草稿失败。' }
 }

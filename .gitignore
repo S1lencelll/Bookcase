@@ -18,6 +18,16 @@ keystore.properties
 *.pem
 *.key
 *.kdbx
+*.p8
+*.mobileprovision
+*.provisionprofile
+*.ipa
+*.xcarchive/
+*.xcuserstate
+*.local.xcconfig
+xcuserdata/
+DerivedData/
+*.xcresult/
 google-services.json
 StarReader.jks
 

@@ -21,6 +21,9 @@ import com.starreader.app.data.repo.AiRepository
 import com.starreader.app.data.repo.AchievementEngine
 import com.starreader.app.data.repo.BookSearchHit
 import com.starreader.app.data.repo.LibraryRepository
+import com.starreader.app.data.repo.LightNovelSource
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.starreader.app.data.repo.LinovelibChapter
 import com.starreader.app.data.repo.TextPurifyProcessor
 import com.starreader.app.data.repo.WebRuleAnalyzer
@@ -43,12 +46,16 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import org.json.JSONArray
+import com.starreader.app.data.local.CharacterProgress
+import com.starreader.app.data.repo.CharacterArchive
+import com.starreader.app.data.repo.StoryPosition
+import kotlinx.coroutines.Job
 import java.io.File
 
 data class ReaderUiState(
     val position: ReaderPosition = ReaderPosition(0, -1),
     val chapterTitle: String = "",
+    val chapterUrl: String? = null,
     val content: String = "",
     /** 进入本章时应当跳到的字符偏移（Int.MAX_VALUE 表示跳到本章末页） */
     val initialCharOffset: Int = 0,
@@ -92,23 +99,83 @@ class ReaderViewModel(
     val book: StateFlow<BookEntity?> = repository.observeBook(bookId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    val chapters: StateFlow<List<ChapterEntity>> = repository.observeChapters(bookId)
+    val visited = repository.observeVisited(bookId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
+    suspend fun chapterShown(token: Int) {
+        val state = _uiState.value
+        if (state.loadToken != token || state.loading || state.error != null ||
+            state.displayContent.isBlank() || state.chapterIndex in visited.value) return
+        repository.markChapterShown(bookId, state.chapterIndex, state.chapterUrl)
+    }
+
+    val chapters: StateFlow<List<ChapterEntity>> = repository.observeReaderIndex(bookId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val bookmarks: StateFlow<List<BookmarkEntity>> = repository.observeBookmarks(bookId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val settings: StateFlow<ReaderSettings> = preferences.settingsForBook(bookId)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReaderSettings())
+    val settings: StateFlow<ReaderSettings?> = preferences.settingsForBook(bookId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val ttsSettings: StateFlow<TtsSettings> = preferences.ttsSettings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TtsSettings())
 
     val characters: StateFlow<List<CharacterCardEntity>> = aiRepository.observeCharacters(bookId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val characterProgress = aiRepository.characterProgress(bookId)
+    fun timeline(id: Long) = aiRepository.timeline(id)
+    fun setRole(id: Long, role: Int) {
+        viewModelScope.launch { aiRepository.setCharacterRole(id, role) }
+    }
 
     private val _uiState = MutableStateFlow(ReaderUiState())
     val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
+    val stories = aiRepository.stories
+    val storyBook get() = bookId
+    val storyLinks = stories.links(bookId)
+    val appearances = stories.appearances(bookId)
+    private val _storyPosition = MutableStateFlow(StoryPosition())
+    val storyPosition = _storyPosition.asStateFlow()
+    fun currentStoryAnchor() = originalOffset(_uiState.value)
+
+    // Hold the first location even through nested references, loading failures or an offline return.
+    private val _reviewOrigin = MutableStateFlow<ReaderUiState?>(null)
+    val reviewOrigin = _reviewOrigin.asStateFlow()
+
+    fun reviewPassage(index: Int, offset: Int) {
+        val here = _uiState.value
+        if (here.loading || here.content.isBlank()) return
+        if (_reviewOrigin.value == null) {
+            persistProgress()
+            _reviewOrigin.value = here.copy(initialCharOffset = latestCharOffset.coerceIn(0, here.displayContent.length))
+        }
+        openChapter(index, offset.coerceAtLeast(0))
+    }
+
+    fun returnFromReview() {
+        val origin = _reviewOrigin.value ?: return
+        loadGeneration.incrementAndGet()
+        chapterLoad?.cancel()
+        _nextChapterPreview.value = null
+        _prevChapterPreview.value = null
+        latestCharOffset = origin.initialCharOffset
+        _uiState.value = origin.copy(loadToken = _uiState.value.loadToken + 1)
+        updateStoryPosition()
+        _reviewOrigin.value = null
+    }
+
+    fun stayAtPassage() {
+        if (_uiState.value.loading || _uiState.value.content.isBlank() || _uiState.value.error != null) return
+        _reviewOrigin.value = null
+        persistProgress()
+    }
+
+    private fun updateStoryPosition() {
+        val state = _uiState.value
+        _storyPosition.value = StoryPosition(state.chapterIndex,
+            CharacterArchive.throughParagraph(state.content, originalOffset(state)))
+    }
 
     /** 下一章预加载快照（标题 + 正文），用于末页向后翻页时无缝预渲染下一章第 1 页 */
     private val _nextChapterPreview = MutableStateFlow<Pair<String, String>?>(null)
@@ -154,6 +221,7 @@ class ReaderViewModel(
 
     /** UI 侧记录的最新位置，退出时用它落库 */
     private var latestCharOffset: Int = 0
+    private val progressWrites = Mutex()
 
     private var lastChapterOpenedAt = 0L
     private var chapterLoad: kotlinx.coroutines.Job? = null
@@ -165,10 +233,13 @@ class ReaderViewModel(
                 _uiState.value = ReaderUiState(loading = false, error = "这本书不见了")
                 return@launch
             }
-            val book=repository.prepareWebBook(savedBook)
+            val targetUrl = if (targetChapterIndex >= 0 && savedBook.isWebNovel)
+                repository.getChapter(bookId, targetChapterIndex)?.chapterUrl else null
+            val book = repository.prepareWebBook(savedBook)
             repository.markOpened(bookId)
             val startChapter = if (targetChapterIndex >= 0) {
-                if(savedBook.chapterCount==book.chapterCount+1) (targetChapterIndex-1).coerceAtLeast(0) else targetChapterIndex
+                targetUrl?.let { repository.chapterIndexForUrl(bookId, it) }
+                    ?: if(savedBook.chapterCount==book.chapterCount+1) (targetChapterIndex-1).coerceAtLeast(0) else targetChapterIndex
             } else book.lastReadChapterIndex
             val startOffset = if (targetChapterIndex >= 0 && targetCharOffset >= 0) {
                 targetCharOffset
@@ -177,7 +248,7 @@ class ReaderViewModel(
             } else {
                 book.lastReadOffset
             }
-            openChapter(startChapter, startOffset)
+            openChapter(startChapter, startOffset, catalogSize = book.chapterCount)
         }
     }
 
@@ -188,8 +259,8 @@ class ReaderViewModel(
         }
     }
 
-    fun openChapter(index: Int, charOffset: Int = 0, forceRefresh: Boolean = false) {
-        val total = chapters.value.size
+    fun openChapter(index: Int, charOffset: Int = 0, forceRefresh: Boolean = false, catalogSize: Int? = null) {
+        val total = catalogSize ?: chapters.value.size
         val safeIndex = if (total > 0) index.coerceIn(0, total - 1) else index.coerceAtLeast(0)
         val elapsed = android.os.SystemClock.elapsedRealtime() - lastChapterOpenedAt
         val depth = when {
@@ -208,8 +279,9 @@ class ReaderViewModel(
                 _uiState.value = _uiState.value.copy(loading = false, error = "章节读取失败")
                 return@launch
             }
+            var problem: String? = null
             val content = try {
-                repository.readChapter(bookId, safeIndex, forceRefresh)
+                repository.readChapter(bookId, safeIndex, forceRefresh) { problem = it }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -236,22 +308,24 @@ class ReaderViewModel(
 
             if (generation != loadGeneration.get()) return@launch
             lastChapterOpenedAt = android.os.SystemClock.elapsedRealtime()
-            latestCharOffset = resolvedOffset
             _nextChapterPreview.value = null
             _prevChapterPreview.value = null
-            _uiState.value = ReaderUiState(
+            val ready = ReaderUiState(
                 position = ReaderPosition(safeIndex, -1),
                 chapterTitle = chapter.title,
+                chapterUrl = chapter.chapterUrl,
                 content = content,
-                initialCharOffset = if (jumpToEnd) Int.MAX_VALUE else latestCharOffset,
                 loading = false,
-                error = if (content.isBlank() && webChapter) "书源暂时无法提供正文" else null,
+                error = if (content.isBlank() && webChapter) problem ?: "书源暂时无法提供正文" else null,
                 usingOldChapterCache = usingOldCache,
                 loadToken = _uiState.value.loadToken + 1,
                 polishedContent = polished,
                 purifiedContent = purified,
                 showingPolished = _uiState.value.showingPolished && !polished.isNullOrBlank()
             )
+            latestCharOffset = ReaderOffsets.restore(resolvedOffset, content.length, ready.displayContent.length)
+            _uiState.value = ready.copy(initialCharOffset = if (jumpToEnd) Int.MAX_VALUE else latestCharOffset)
+            updateStoryPosition()
 
             if (content.isBlank() && webChapter) return@launch
 
@@ -264,7 +338,9 @@ class ReaderViewModel(
                     }.getOrDefault(raw)
                 }
                 val nextChapter = runCatching { repository.getChapter(bookId, safeIndex + 1) }.getOrNull()
-                if (nextChapter != null) {
+                // Novalpie 的网页会自行加载相邻章节，额外打开 WebView 容易触发限流。
+                val prefetch = chapter.chapterUrl?.startsWith(com.starreader.app.data.repo.Novalpie.SITE + "/") != true
+                if (nextChapter != null && (prefetch || repository.hasCurrentContent(nextChapter))) {
                     val nextText = runCatching { repository.readChapter(bookId, safeIndex + 1) }.getOrNull()
                     if (generation != loadGeneration.get()) return@launch
                     if (!nextText.isNullOrBlank()) {
@@ -288,7 +364,7 @@ class ReaderViewModel(
                         }
                     }
                 }
-                if (webChapter && depth > 1 && generation == loadGeneration.get() && _nextChapterPreview.value != null) {
+                if (prefetch && webChapter && depth > 1 && generation == loadGeneration.get() && _nextChapterPreview.value != null) {
                     repository.prefetchWebChapters(bookId, safeIndex + 2, depth - 1)
                 }
             }
@@ -388,7 +464,7 @@ class ReaderViewModel(
     /** 规则更新或手动刷新时重新抓取，保留原缓存直到新版本可用。 */
     fun reloadChapterFromWeb() {
         val state = _uiState.value
-        openChapter(state.chapterIndex, latestCharOffset, forceRefresh = true)
+        openChapter(state.chapterIndex, originalOffset(state), forceRefresh = true)
     }
 
     // ---- 网页追更 ----
@@ -396,13 +472,34 @@ class ReaderViewModel(
     private val _refreshingToc = MutableStateFlow(false)
     val refreshingToc: StateFlow<Boolean> = _refreshingToc.asStateFlow()
 
-    fun refreshWebToc(onDone: (Int) -> Unit = {}) {
+    fun refreshWebToc(onDone: (Int, String?) -> Unit) {
         if (_refreshingToc.value) return
         viewModelScope.launch {
             _refreshingToc.value = true
-            val added = runCatching { repository.refreshWebToc(bookId) }.getOrDefault(0)
-            _refreshingToc.value = false
-            onDone(added)
+            var problem: String? = null
+            val added = try {
+                val count = repository.refreshWebToc(bookId)
+                val shown = _uiState.value
+                if (!shown.loading && shown.chapterUrl != null) {
+                    val index = repository.chapterIndexForUrl(bookId, shown.chapterUrl)
+                    if (index != null && index != shown.chapterIndex) {
+                        val total = repository.getBook(bookId)?.chapterCount
+                        if (_uiState.value.loadToken == shown.loadToken && !_uiState.value.loading)
+                            openChapter(index, originalOffset(shown), catalogSize = total)
+                    }
+                }
+                count
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: LightNovelSource.Problem) {
+                problem = e.message
+                -1
+            } catch (_: Exception) {
+                -1
+            } finally {
+                _refreshingToc.value = false
+            }
+            onDone(added, problem)
         }
     }
 
@@ -423,34 +520,36 @@ class ReaderViewModel(
     }
 
     /** 阅读页滚动/翻页时调用：只更新内存，不写库，避免频繁 IO */
-    fun onCharOffsetChanged(charOffset: Int) {
+    fun onCharOffsetChanged(charOffset: Int, token: Int) {
+        if (_uiState.value.loading || _uiState.value.loadToken != token) return
         latestCharOffset = charOffset
+        updateStoryPosition()
     }
 
     /** 切章、退出、onPause 时调用 */
     fun persistProgress() {
+        if (_reviewOrigin.value != null) return
         val state = _uiState.value
         if (state.loading || state.content.isEmpty()) return
         // UI 的偏移基于 displayContent（可能是润色/净化后的文本），落库前按比例换回原文坐标
-        val displayLength = state.displayContent.length.coerceAtLeast(1)
         val originalLength = state.content.length
-        val displayOffset = latestCharOffset.coerceIn(0, displayLength)
-        val originalOffset = if (originalLength > 0) {
-            (displayOffset.toLong() * originalLength / displayLength).toInt()
-                .coerceIn(0, originalLength)
-        } else {
-            0
-        }
-        viewModelScope.launch {
-            repository.saveProgress(
-                bookId = bookId,
-                chapterIndex = state.chapterIndex,
-                charOffset = originalOffset,
-                chapterCharCount = originalLength
-            )
+        val originalOffset = originalOffset(state)
+        // 退出后 ViewModel 可能立即销毁，最后一次落库要完成，且不能被较早的写入覆盖。
+        viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            withContext(kotlinx.coroutines.NonCancellable) {
+                progressWrites.withLock {
+                    repository.saveProgress(
+                        bookId = bookId, chapterIndex = state.chapterIndex, charOffset = originalOffset,
+                        chapterCharCount = originalLength, chapterUrl = state.chapterUrl
+                    )
+                }
+            }
             maybePromptFinish()
         }
     }
+
+    private fun originalOffset(state: ReaderUiState): Int =
+        ReaderOffsets.save(latestCharOffset, state.displayContent.length, state.content.length)
 
     // ---- 完结盖章 ----
 
@@ -594,7 +693,8 @@ class ReaderViewModel(
                 sourceUrl = source.bookSourceUrl,
                 sourceName = source.bookSourceName,
                 tocUrl = candidate.bookUrl,
-                chapters = chapters
+                chapters = chapters,
+                readingUrl = _uiState.value.chapterUrl
             )
             if (newIndex >= 0) {
                 _switchCandidates.value = emptyList()
@@ -724,9 +824,9 @@ class ReaderViewModel(
             _summaryError.value = null
             _summary.value = null
 
-            val start = (state.chapterIndex - 4).coerceAtLeast(0)
+            val previous = repository.visitedChapters(bookId).filter { it < state.chapterIndex }.takeLast(4)
             val digest = StringBuilder()
-            for (index in start until state.chapterIndex) {
+            for (index in previous) {
                 val chapter = repository.getChapter(bookId, index) ?: continue
                 val text = repository.readChapter(bookId, index)
                 if (text.isBlank()) continue
@@ -734,7 +834,9 @@ class ReaderViewModel(
                 digest.append(text.take(2200)).append("\n\n")
             }
             if (digest.isEmpty()) {
-                digest.append("（这是全书第一章，前面没有任何剧情。）")
+                _summaryError.value = "还没有可回顾的已读章节"
+                _summaryLoading.value = false
+                return@launch
             }
 
             val result = aiClient.complete(
@@ -765,72 +867,57 @@ class ReaderViewModel(
 
     // ================= AI：人物卡 =================
 
-    fun refreshCharacters() {
+    private var characterJob: Job? = null
+
+    /** null = continue from the latest processed chapter. Explicit ranges only fill gaps. */
+    private val _characterFraction = MutableStateFlow(0f)
+    val characterFraction = _characterFraction.asStateFlow()
+
+    fun refreshCharacters(range: IntRange?, finishChapter: Boolean, parallel: Boolean = true) {
         if (_characterBusy.value) return
-        viewModelScope.launch {
-            val profile = aiPreferences.aiSettings.first().activeProfile
-            if (profile == null || profile.apiKey.isBlank()) {
-                _characterMessage.value = "请先在「我的 → AI 配置」里添加并启用一套模型"
-                return@launch
-            }
-            val state = _uiState.value
-            val book = book.value ?: repository.getBook(bookId) ?: run {
-                _characterMessage.value = "书籍信息尚未加载完成，请稍后再试"
-                return@launch
-            }
-
-            _characterBusy.value = true
-            _characterMessage.value = null
-
-            val start = (state.chapterIndex - 9).coerceAtLeast(0)
-            val digest = StringBuilder()
-            for (index in start..state.chapterIndex) {
-                val chapter = repository.getChapter(bookId, index) ?: continue
-                val text = repository.readChapter(bookId, index)
-                if (text.isBlank()) continue
-                digest.append("第 ").append(index + 1).append(" 章 ").append(chapter.title).append("\n")
-                digest.append(text.take(1800)).append("\n\n")
-            }
-            if (digest.isEmpty() && state.displayContent.isNotBlank()) {
-                digest.append("第 ").append(state.chapterIndex + 1).append(" 章 ").append(state.chapterTitle).append("\n")
-                digest.append(state.displayContent.take(3000)).append("\n\n")
-            }
-            if (digest.isEmpty()) {
-                _characterMessage.value = "当前章节暂无可分析的正文内容"
-                _characterBusy.value = false
-                return@launch
-            }
-
-            val existing = characters.value.joinToString("\n") { "${it.name}：${it.summary}" }
-
-            val result = aiClient.complete(
-                profile,
-                listOf(
-                    ChatMessage.system(AiPrompts.CHARACTER_SYSTEM),
-                    ChatMessage.user(
-                        AiPrompts.characterUser(
-                            bookTitle = book.title,
-                            upToChapterIndex = state.chapterIndex,
-                            existingCards = existing,
-                            digest = digest.toString()
-                        )
-                    )
-                )
-            )
-
-            result.onSuccess { raw ->
-                val cards = parseCharacterCards(raw, state.chapterIndex)
-                if (cards.isEmpty()) {
-                    _characterMessage.value = "模型返回的格式无法解析，稍后重试"
-                } else {
-                    aiRepository.upsertCharacters(cards)
-                    _characterMessage.value = "已更新 ${cards.size} 位角色"
+        val state = _uiState.value
+        if (state.loading || state.chapterIndex < 0) return
+        val anchor = originalOffset(state)
+        _characterFraction.value = 0f
+        _characterBusy.value = true
+        _characterMessage.value = "正在检查上次进度…"
+        characterJob = viewModelScope.launch {
+            try {
+                val profile = aiPreferences.aiSettings.first().activeProfile
+                require(profile != null && profile.apiKey.isNotBlank()) { "请先在「我的 → AI 配置」里启用模型" }
+                val scan = CharacterScan(bookId, repository, aiRepository, aiClient, profile, parallel) { message, fraction ->
+                    _characterMessage.value = message
+                    _characterFraction.value = fraction
                 }
-            }.onFailure {
-                _characterMessage.value = it.message ?: "整理失败"
+                _characterMessage.value = withContext(Dispatchers.Default) {
+                    scan.run(state, anchor, range, finishChapter)
+                }
+            } catch (e: CancellationException) {
+                _characterMessage.value = "整理已暂停，已完成的段落会保留。"
+                throw e
+            } catch (e: Exception) {
+                _characterMessage.value = e.message ?: "整理失败，已保留进度"
+            } finally {
+                _characterBusy.value = false
             }
-            _characterBusy.value = false
         }
+    }
+
+    suspend fun synthesizeCharacter(card: CharacterCardEntity) = withContext(Dispatchers.Default) {
+        require(card.bookId == bookId && !_characterBusy.value) { "请等人物整理完成再试" }
+        val profile = aiPreferences.aiSettings.first().activeProfile
+        require(profile != null && profile.apiKey.isNotBlank()) { "请先在「我的 → AI 配置」里启用模型" }
+        val input = aiRepository.timeline(card.id).first()
+        val result = CharacterSynthesis.summarize(card.name, input) { system, user ->
+            aiClient.complete(profile, listOf(ChatMessage.system(system), ChatMessage.user(user)),
+                com.starreader.app.net.ChatOptions(thinking = false)).getOrThrow()
+        }
+        stories.saveSynthesis(card, input, result)
+    }
+
+    fun stopCharacters() {
+        _characterMessage.value = "正在暂停，保留已整理的内容…"
+        characterJob?.cancel()
     }
 
     fun deleteCharacter(id: Long) {
@@ -838,52 +925,7 @@ class ReaderViewModel(
     }
 
     fun clearCharacterMessage() {
-        _characterMessage.value = null
-    }
-
-    private fun parseCharacterCards(raw: String, chapterIndex: Int): List<CharacterCardEntity> {
-        val cleaned = raw.trim()
-            .replace(Regex("^```(?:json)?\\s*", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("\\s*```$"), "")
-            .trim()
-        val array = runCatching {
-            val start = cleaned.indexOf('[')
-            val end = cleaned.lastIndexOf(']')
-            if (start >= 0 && end > start) {
-                JSONArray(cleaned.substring(start, end + 1))
-            } else {
-                val objStart = cleaned.indexOf('{')
-                val objEnd = cleaned.lastIndexOf('}')
-                if (objStart >= 0 && objEnd > objStart) {
-                    val root = org.json.JSONObject(cleaned.substring(objStart, objEnd + 1))
-                    root.optJSONArray("characters") ?: root.optJSONArray("data") ?: root.optJSONArray("list")
-                } else {
-                    null
-                }
-            }
-        }.getOrNull() ?: return emptyList()
-
-        return runCatching {
-            buildList {
-                for (i in 0 until array.length()) {
-                    val obj = array.optJSONObject(i) ?: continue
-                    val name = obj.optString("name", "").trim()
-                    if (name.isEmpty()) continue
-                    add(
-                        CharacterCardEntity(
-                            bookId = bookId,
-                            name = name.take(30),
-                            aliases = obj.optString("aliases", "").take(80),
-                            summary = obj.optString("summary", "").take(200),
-                            firstAppearChapterIndex = obj
-                                .optInt("firstAppearChapterIndex", chapterIndex)
-                                .coerceIn(0, chapterIndex),
-                            lastUpdatedChapterIndex = chapterIndex
-                        )
-                    )
-                }
-            }
-        }.getOrDefault(emptyList())
+        if (!_characterBusy.value) _characterMessage.value = null
     }
 
     // ================= AI：润色 =================
@@ -986,19 +1028,19 @@ class ReaderViewModel(
         viewModelScope.launch { preferences.setLineSpacing(spacing) }
     }
 
-    fun setTheme(index: Int) {
-        viewModelScope.launch { preferences.setTheme(index) }
+    fun setTheme(index: Int, appDark: Boolean) {
+        viewModelScope.launch { preferences.setTheme(index, appDark) }
     }
 
     fun setChineseConvertMode(mode: com.starreader.app.data.prefs.ChineseConvertMode) {
         viewModelScope.launch {
-            if (settings.value.chineseConvertOverride != null) preferences.setBookChineseConvertMode(bookId, mode)
+            if (settings.value?.chineseConvertOverride != null) preferences.setBookChineseConvertMode(bookId, mode)
             else preferences.setChineseConvertMode(mode)
         }
     }
 
     fun setChineseConvertOverride(enabled: Boolean) {
-        val mode = settings.value.chineseConvertMode.takeIf { enabled }
+        val mode = settings.value?.chineseConvertMode.takeIf { enabled }
         viewModelScope.launch { preferences.setBookChineseConvertMode(bookId, mode) }
     }
     fun setConvertTaiwanPhrases(enabled: Boolean) {
@@ -1029,12 +1071,16 @@ class ReaderViewModel(
         viewModelScope.launch { preferences.setKeepScreenOn(enabled) }
     }
 
-    fun setFollowSystemDark(enabled: Boolean) {
-        viewModelScope.launch { preferences.setFollowSystemDark(enabled) }
+    fun setFollowSystemDark(enabled: Boolean, appDark: Boolean) {
+        viewModelScope.launch { preferences.setFollowSystemDark(enabled, appDark) }
     }
 
     fun setPaperTextureEnabled(enabled: Boolean) {
         viewModelScope.launch { preferences.setPaperTextureEnabled(enabled) }
+    }
+
+    fun setShowReadingStatus(enabled: Boolean) {
+        viewModelScope.launch { preferences.setShowReadingStatus(enabled) }
     }
 
     fun setVolumeKeyTurnPage(enabled: Boolean) {

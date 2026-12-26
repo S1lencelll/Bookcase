@@ -12,6 +12,10 @@ import android.webkit.CookieManager
 import android.webkit.WebResourceResponse
 import android.webkit.WebResourceError
 import com.starreader.app.data.repo.LinovelibChapter
+import com.starreader.app.data.repo.LightNovelSource
+import com.starreader.app.data.repo.Novalpie
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.ByteArrayInputStream
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -54,6 +58,17 @@ class WebViewFetcher(context: Context) {
     suspend fun fetch(url: String, timeoutMs: Long = 22_000L): Result<String> =
         render(url, timeoutMs, linovelib = false)
 
+    private val novelPages = Semaphore(1)
+
+    internal suspend fun novalpie(url: String): String = novelPages.withPermit {
+        require(Novalpie.link(url)?.chapterUrl == url)
+        render(url, 24_000L, linovelib = false, pie = true).getOrElse {
+            if (it is CancellationException) throw it
+            if (it is LightNovelSource.Problem) throw it
+            throw LightNovelSource.Problem("Novalpie 正文加载失败，请检查网络或打开原网页后重试")
+        }
+    }
+
     internal suspend fun comicPage(source: String, url: String, copyImages: Boolean? = null): Result<String> {
         val original = url.toHttpUrlOrNull() ?: return Result.failure(IllegalArgumentException("无效的漫画地址"))
         val targets = SourceRoutes.urls(appContext,source,false,original)
@@ -88,7 +103,8 @@ class WebViewFetcher(context: Context) {
         timeoutMs: Long,
         linovelib: Boolean,
         desktop: Boolean = false,
-        copyImages: Boolean? = null
+        copyImages: Boolean? = null,
+        pie: Boolean = false
     ): Result<String> {
         val html = withTimeoutOrNull(timeoutMs) {
             withContext(Dispatchers.Main) {
@@ -135,7 +151,11 @@ class WebViewFetcher(context: Context) {
                         pendingEval?.let { mainHandler.removeCallbacks(it) }
                         val task = Runnable {
                             if (settled) return@Runnable
-                            val script = if (copyImages != null) {
+                            if (pie && Novalpie.link(webView.url.orEmpty()) != Novalpie.link(url)) {
+                                finish(Result.failure(LightNovelSource.Problem("Novalpie 页面已跳转，请重新打开本话")))
+                                return@Runnable
+                            }
+                            val script = if (pie) Novalpie.SNAPSHOT else if (copyImages != null) {
                                 val selector = if (copyImages) ".comicContent-list img[data-src], .comicContent-list img[src], img.lazyload[data-src]"
                                     else "a[href*='/chapter/']:not(.comicParticulars-botton)"
                                 if (copyImages) """
@@ -158,11 +178,15 @@ class WebViewFetcher(context: Context) {
                                 "(function(){return document.documentElement.outerHTML;})()"
                             webView.evaluateJavascript(script) { raw ->
                                 if (settled) return@evaluateJavascript
+                                if (pie && Novalpie.link(webView.url.orEmpty()) != Novalpie.link(url)) {
+                                    finish(Result.failure(LightNovelSource.Problem("Novalpie 页面已跳转，请重新打开本话")))
+                                    return@evaluateJavascript
+                                }
                                 val html = decodeJsString(raw)
-                                if ((linovelib || copyImages != null) && (html.isBlank() || html != lastSnapshot)) {
+                                if ((pie || linovelib || copyImages != null) && (html.isBlank() || html != lastSnapshot)) {
                                     lastSnapshot = html.takeIf { it.isNotBlank() }
                                     scheduleExtraction(280L)
-                                } else if (linovelib || html.length > 200) {
+                                } else if (pie || linovelib || html.length > 200) {
                                     finish(Result.success(html))
                                 } else {
                                     finish(Result.failure(IllegalStateException("WebView 渲染后仍无内容")))
@@ -184,15 +208,15 @@ class WebViewFetcher(context: Context) {
                             loadWithOverviewMode = true
                             useWideViewPort = true
                             blockNetworkImage = true
-                            if (linovelib || copyImages != null) {
+                            if (pie || linovelib || copyImages != null) {
                                 allowFileAccess = false
                                 allowContentAccess = false
                             }
                             cacheMode = WebSettings.LOAD_DEFAULT
-                            mixedContentMode = if (linovelib) WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            mixedContentMode = if (pie || linovelib) WebSettings.MIXED_CONTENT_NEVER_ALLOW
                             else WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                         }
-                        if (linovelib || copyImages != null) {
+                        if (pie || linovelib || copyImages != null) {
                             val metrics = appContext.resources.displayMetrics
                             val width = View.MeasureSpec.makeMeasureSpec(metrics.widthPixels, View.MeasureSpec.EXACTLY)
                             val height = View.MeasureSpec.makeMeasureSpec(metrics.heightPixels, View.MeasureSpec.EXACTLY)
@@ -200,11 +224,12 @@ class WebViewFetcher(context: Context) {
                             webView.layout(0, 0, metrics.widthPixels, metrics.heightPixels)
                         }
                         cookieManager.setAcceptCookie(true)
-                        cookieManager.setAcceptThirdPartyCookies(webView, true)
+                        cookieManager.setAcceptThirdPartyCookies(webView, !pie)
 
                         webView.webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                                linovelib && request.isForMainFrame && !LinovelibChapter.samePage(url, request.url.toString())
+                                request.isForMainFrame && ((linovelib && !LinovelibChapter.samePage(url, request.url.toString())) ||
+                                    (pie && Novalpie.link(request.url.toString()) != Novalpie.link(url)))
 
                             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                                 val host = request.url.host.orEmpty()
@@ -215,6 +240,7 @@ class WebViewFetcher(context: Context) {
                             }
 
                             override fun onPageStarted(view: WebView?, startedUrl: String?, favicon: Bitmap?) {
+                                if (pie && !settled && startedUrl == url) scheduleExtraction(800L)
                                 if (copyImages != null && !settled) scheduleExtraction(500L)
                                 if (linovelib && !settled && LinovelibChapter.samePage(url, startedUrl.orEmpty())) {
                                     lastSnapshot = null
@@ -228,7 +254,7 @@ class WebViewFetcher(context: Context) {
                                     finish(Result.failure(IllegalStateException("正文页面发生跳转")))
                                     return
                                 }
-                                if (!linovelib || pendingEval == null) {
+                                if ((!linovelib && !pie) || pendingEval == null) {
                                     scheduleExtraction(if (linovelib) 150L else 900L)
                                 }
                             }
@@ -238,7 +264,13 @@ class WebViewFetcher(context: Context) {
                                 request: WebResourceRequest,
                                 errorResponse: WebResourceResponse
                             ) {
-                                if (request.isForMainFrame) {
+                                if (pie && request.isForMainFrame && errorResponse.statusCode == 403) {
+                                    finish(Result.failure(LightNovelSource.AccessDenied()))
+                                } else if (pie && errorResponse.statusCode == 429 &&
+                                    (request.isForMainFrame || (request.url.host == "novalpie.cc" &&
+                                        request.url.path?.startsWith("/api/chapters/") == true))) {
+                                    finish(Result.failure(LightNovelSource.RateLimited()))
+                                } else if (request.isForMainFrame) {
                                     val code = errorResponse.statusCode
                                     finish(Result.failure(if (SourceRoutes.transient(code)) TemporaryPageError("HTTP $code")
                                         else IllegalStateException("HTTP $code")))

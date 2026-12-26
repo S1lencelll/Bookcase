@@ -33,6 +33,18 @@ internal object RuleHttp {
                     (it.address.size==4 && it.address[0].toInt()==100 && (it.address[1].toInt() and 192)==64)
             }.ifEmpty { throw java.net.UnknownHostException("非公网地址") }
         }).build()
+    // Same public DNS filtering as rule requests, with HTTPS-only CDN redirects.
+    val artworkClient by lazy {
+        client.newBuilder().followRedirects(true)
+            .connectTimeout(3, TimeUnit.SECONDS).callTimeout(7, TimeUnit.SECONDS)
+            .addNetworkInterceptor { chain ->
+                val req = chain.request()
+                if (!req.url.isHttps || AnimeArtwork.resolve(req.url.toString()) == null) {
+                    throw java.io.IOException("无效的封面地址")
+                }
+                chain.proceed(req)
+            }.build()
+    }
     fun read(request:Request,limit:Int=3*1024*1024):String {
         var req=request
         repeat(4) {
@@ -214,8 +226,8 @@ internal class KazumiRule(raw:String) {
                 if(title.isBlank() || id.isBlank()) return@mapNotNull null
                 val from=cfg.str("sourceTemplate").let { if(it.isBlank()) id else expand(it,mapOf("@source" to id),true) }
                 val src=if(chapterApi==null) link(from) ?: return@mapNotNull null else from
-                val image=listOf(cfg.str("coverPath"),"$.vod_pic","$.pic","$.images.common","$.vodPic")
-                    .firstNotNullOfOrNull {link(row.value(it))}.orEmpty()
+                val image = AnimeArtwork.resolve(row.value(cfg.str("coverPath")), base.toString())
+                    ?: (row as? JSONObject)?.let { AnimeArtwork.json(it, base.toString()) }.orEmpty()
                 RuleHit(name,src,title,image)
             }
         } else {
@@ -230,14 +242,29 @@ internal class KazumiRule(raw:String) {
             page.select(json.str("searchList")).take(100).mapNotNull { row ->
                 val anchor=page.select(json.str("searchResult"),row).firstOrNull() ?: return@mapNotNull null
                 val src=link(anchor.href()) ?: return@mapNotNull null
-                val img=page.select(".//img",row).firstOrNull()
-                val title=page.text(json.str("searchName"),row).ifBlank {anchor.attr("title")}.ifBlank {img?.attr("alt").orEmpty()}
+                val images = page.select(".//img | .//picture/source | .//*[@style or @data-bg or @data-original]",row)
+                val title=page.text(json.str("searchName"),row).ifBlank {anchor.attr("title")}
+                    .ifBlank {images.firstOrNull()?.attr("alt").orEmpty()}
                 if(title.isBlank()) return@mapNotNull null
-                RuleHit(name,src,title,img?.let { link(it.attr("data-src").ifBlank {it.attr("src")}) }.orEmpty())
+                val cover = (images + row).firstNotNullOfOrNull { AnimeArtwork.image(url.toString(), it::attr) }
+                RuleHit(name,src,title,cover.orEmpty())
             }
         }
         return items.filter {it.title.length<=180 && it.source.length<=2048}.distinctBy {it.source}.take(80)
     }
+    /** Repair an old saved result using only its original rule and exact source identifier. */
+    fun savedCover(hit: RuleHit, fetch: (Request) -> String = { RuleHttp.read(it) }): String? {
+        require(hit.rule == name)
+        if (chapterApi == null) {
+            val url = RuleHttp.url(hit.source)
+            val doc = Jsoup.parse(fetch(request(url).build()), hit.source)
+            AnimeArtwork.detail(doc, hit.source)?.let { return it }
+        }
+        return search(hit.title, fetch).firstOrNull {
+            it.source == hit.source && titleKey(it.title) == titleKey(hit.title)
+        }?.cover?.takeIf { it.isNotBlank() }
+    }
+
     fun roads(hit:RuleHit,fetch:(Request)->String={RuleHttp.read(it)}):List<Road> {
         require(hit.rule==name)
         val cfg=chapterApi

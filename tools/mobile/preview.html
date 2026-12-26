@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>星阅 · 双端共用界面预览</title>
+<style>
+:root{color-scheme:light dark;--ink:light-dark(#262142,#faf8ff);--sub:light-dark(#645d7a,#c3bcd8);--focus:light-dark(#5837c7,#cebcff);--bg:light-dark(#f4f3fb,#12111c);--line:light-dark(#dedcea,#36334e);--paper:light-dark(#fff,#201d32)}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:radial-gradient(ellipse at 72% 30%,#9d7dec1c,transparent 65%),var(--bg);font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+main{display:grid;grid-template-columns:340px 1fr;max-width:1120px;margin:auto;padding:24px;gap:30px}
+aside{display:flex;flex-direction:column;padding:14px 0}
+b{letter-spacing:.04em;font-weight:600;color:var(--focus)}
+h1{font-weight:700;font-size:31px;letter-spacing:-.03em;margin:6px 0}
+p{margin:4px 0 14px;font-size:13px;color:var(--sub)}
+nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+h2{grid-column:1/-1;margin:13px 0 2px;font-size:12px;letter-spacing:.12em;color:var(--sub)}
+button,select,a{font:inherit;border:0;color:var(--ink);border-radius:12px;cursor:pointer;background:transparent;padding:9px 12px;min-height:39px}
+button{text-align:left;font-size:14px}
+button:hover,button[aria-pressed=true],a:hover,select{background:var(--paper);box-shadow:0 1px 3px #3023540f}
+button[aria-pressed=true],a{text-decoration:none;color:var(--focus);font-weight:600}
+button[aria-pressed=true]::before{content:"✦ ";font-size:12px}
+article{display:flex;align-items:center;justify-content:center;flex-direction:column;min-width:0;position:sticky;align-self:start;top:18px}
+figure{margin:0;min-width:0;max-width:100%;text-align:center}
+img{display:block;max-width:100%;max-height:calc(100dvh - 120px);width:auto;height:auto;border-radius:22px;outline:1px solid var(--line);box-shadow:0 18px 46px #30235418;margin:auto}
+footer{display:flex;align-items:center;justify-content:center;gap:16px;flex-wrap:wrap;margin:12px auto 0;font-size:13px;color:var(--sub)}
+footer button{font-size:18px;line-height:22px;min-width:44px;text-align:center}
+select{display:none}
+@media(max-width:740px){main{display:block;padding:16px}aside{padding-top:0}b{font-size:13px}h1{font-size:22px;margin:0}p{font-size:12px;margin:2px 0 9px}nav{display:none}select{display:block;max-width:100%;width:100%;min-height:44px}img{max-height:none;max-width:min(100%,430px);border-radius:18px}article{position:relative;top:auto}footer{gap:4px}}
+</style>
+<main>
+ <aside>
+  <b>✦ 星阅　/　iOS</b>
+  <h1 id="title">书架</h1>
+  <p>由应用界面代码在桌面渲染，使用示例书库。iPhone 的字体与安全区会略有不同。</p>
+  <nav aria-label="所有页面"></nav>
+  <select aria-label="查看页面"></select>
+ </aside>
+ <article>
+  <figure><img alt="星阅书架" src="shelf.png"></figure>
+  <footer>
+   <button id="prev" aria-label="前一页">←</button>
+   <span aria-live="polite"></span>
+   <button id="next" aria-label="后一页">→</button>
+   <a target="_blank" rel="noopener" href="shelf.png">查看原图 ↗</a>
+  </footer>
+ </article>
+</main>
+<script>
+const catalog = {
+  '主界面':{shelf:'书架',discover:'发现',circle:'书圈',stats:'阅历',profile:'我的',downloads:'下载管理',login:'书圈登录'},
+  '阅读':{reading:'滚动阅读','reading-menu':'阅读菜单','reading-paged':'星光背景',notes:'金句笔记',speech:'听书设置',rules:'规则管理',ai:'AI 设置',chat:'AI 伴读'},
+  '星光空间':{home:'星光小屋',friend:'看板娘',workshop:'主题工坊',art:'每日一图',music:'星光音乐',beat:'星光音律'},
+  '个人与数据':{history:'历史记录',finished:'完结书墙',footprints:'阅读足迹',report:'阅读报告',backup:'本地备份',cloud:'星光云',settings:'偏好设置',about:'关于星阅'},
+  '深色与适配':{'stats-night':'深色阅历','compact-night':'小屏与大字','profile-wide':'宽屏布局'}
+}
+const nav=document.querySelector('nav'),select=document.querySelector('select'),img=document.querySelector('img'),items=[]
+for(const [label,pages] of Object.entries(catalog)){
+  const h=document.createElement('h2')
+  h.textContent=label
+  nav.append(h)
+  const group=document.createElement('optgroup')
+  group.label=label
+  for(const [file,name] of Object.entries(pages)){
+    const b=document.createElement('button')
+    items.push({file,name,b})
+    b.textContent=name
+    b.onclick=()=>{location.hash=file}
+    nav.append(b)
+    group.append(new Option(name,file))
+  }
+  select.append(group)
+}
+let current=0
+function display(){
+  current=Math.max(0,items.findIndex(o=>o.file===location.hash.slice(1)))
+  const {file,name}=items[current]
+  items.forEach((o,i)=>o.b.setAttribute('aria-pressed',String(i===current)))
+  select.value=file
+  document.getElementById('title').textContent=name
+  img.alt='星阅 · '+name
+  img.src=file+'.png'
+  document.querySelector('a').href=img.src
+  document.querySelector('footer span').textContent=(current+1)+' / '+items.length+'　'+name
+}
+function step(n){location.hash=items[(current+n+items.length)%items.length].file}
+document.querySelector('#prev').onclick=()=>step(-1)
+document.querySelector('#next').onclick=()=>step(1)
+select.onchange=()=>{location.hash=select.value}
+addEventListener('keydown',e=>{
+  if(e.target===select||e.altKey||e.metaKey||e.ctrlKey)return
+  if(e.key==='ArrowLeft')step(-1)
+  if(e.key==='ArrowRight')step(1)
+})
+addEventListener('hashchange',display)
+display()
+</script>
+</html>

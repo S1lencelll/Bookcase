@@ -137,11 +137,12 @@ class CustomHttpTtsEngine(
                     consecutiveFailures++
                     val err = lastError ?: "自定义语音接口合成失败"
                     if (consecutiveFailures >= 2) {
-                        _playbackState.value = EnginePlaybackState(status = EnginePlaybackStatus.ERROR, errorMessage = err)
+                        _playbackState.value = EnginePlaybackState(status = EnginePlaybackStatus.ERROR, currentSegmentIndex = idx, errorMessage = err)
                         withContext(Dispatchers.Main) { onError(err) }
                         return@launch
                     }
-                    idx++
+                    // 重试当前句。不能把合成失败当作播放完毕，尤其是最后一句。
+                    delay(200)
                     continue
                 }
 
@@ -241,7 +242,7 @@ class CustomHttpTtsEngine(
             val speedPct = ((speed - 1f) * 100f).roundToInt()
             val key = cache.keyOf(seg.text, cacheVoiceKey, speedPct, 0)
             if (cache.has(key) || inFlight.containsKey(key)) continue
-            val deferred = scope.async {
+            val deferred = scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                 try {
                     val target = cache.fileOf(key)
                     val ok = requestSpeechAudio(seg.text, voice, speed, config, target)
@@ -253,11 +254,12 @@ class CustomHttpTtsEngine(
                     throw e
                 } catch (_: Exception) {
                     null
-                } finally {
-                    inFlight.remove(key)
                 }
             }
-            inFlight[key] = deferred
+            if (inFlight.putIfAbsent(key, deferred) == null) {
+                deferred.invokeOnCompletion { inFlight.remove(key, deferred) }
+                deferred.start()
+            } else deferred.cancel()
         }
     }
 
@@ -268,11 +270,11 @@ class CustomHttpTtsEngine(
         val speedPct = ((speed - 1f) * 100f).roundToInt()
         val key = cache.keyOf(segment.text, cacheVoiceKey, speedPct, 0)
         val target = cache.fileOf(key)
-        if (cache.has(key)) return target
 
         inFlight[key]?.let { pending ->
-            return runCatching { pending.await() }.getOrNull()
+            return pending.await()
         }
+        if (cache.has(key)) return target
 
         val ok = requestSpeechAudio(segment.text, voice, speed, config, target)
         return if (ok && target.exists() && target.length() > 0L) {
@@ -287,7 +289,7 @@ class CustomHttpTtsEngine(
         return when (segment.roleSlot) {
             RoleSlot.NARRATOR -> nar
             RoleSlot.MALE_YOUNG, RoleSlot.MALE_ELDER -> config.customMaleVoice.ifBlank { nar }
-            RoleSlot.FEMALE_YOUNG, RoleSlot.FEMALE_MATURE -> config.customFemaleVoice.ifBlank { nar }
+            RoleSlot.DEFAULT_DIALOGUE, RoleSlot.FEMALE_YOUNG, RoleSlot.FEMALE_MATURE -> config.customFemaleVoice.ifBlank { nar }
         }
     }
 

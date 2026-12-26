@@ -100,6 +100,8 @@ fun SourceLoginDialog(
     }
 
     val verifying = !searchQuery.isNullOrBlank()
+    val retryChapter = source.bookSourceUrl == com.starreader.app.data.repo.Novalpie.SITE &&
+        com.starreader.app.data.repo.Novalpie.link(overrideInitialUrl.orEmpty())?.chapterId != null
     val biliSearch = verifying && SourceCookieManager.trusted("https://www.linovelib.com", initialUrl) &&
         URI(initialUrl).path.trimEnd('/')=="/S6"
     var challenge by remember { mutableStateOf(false) }
@@ -115,6 +117,8 @@ fun SourceLoginDialog(
             val ok = runCatching { onSaveLogin(page,ua) }.getOrDefault(false)
             saving = false
             if (verified!=null) onSaved("已从哔哩轻小说带回 "+verified.size+" 本作品",true,verified)
+            else if (retryChapter && SourceCookieManager.trusted(source.bookSourceUrl, page))
+                onSaved("正在使用原站网页会话重试本话",true,null)
             else if (ok) onSaved(if (verifying) "已保存，正在补搜「$searchQuery」" else "已保存该源的登录状态",true,null)
             else onSaved("暂未检测到会话，请先在网页完成登录或验证",false,null)
         }
@@ -241,7 +245,7 @@ fun SourceLoginDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = when { saving -> "保存中…"; !loaded -> "载入中…"; verifying -> "完成并补搜"; else -> "完成并保存" },
+                            text = when { saving -> "保存中…"; !loaded -> "载入中…"; retryChapter -> "返回并重试"; verifying -> "完成并补搜"; else -> "完成并保存" },
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold

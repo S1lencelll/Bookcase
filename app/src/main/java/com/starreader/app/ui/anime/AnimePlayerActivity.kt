@@ -9,8 +9,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.ui.layout.ContentScale
-import coil.compose.AsyncImage
 import com.starreader.app.ui.theme.StarTokens
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.automirrored.rounded.Sort
@@ -67,6 +65,7 @@ class AnimePlayerActivity : ComponentActivity() {
     private val prefs by lazy { animePrefs() }
     private val options by lazy { PlaybackOptions(prefs) }
     private var speed by mutableFloatStateOf(1f)
+    private val room = WatchRoom()
 
     private var pip by mutableStateOf(false)
     override fun onPictureInPictureModeChanged(active:Boolean, config:android.content.res.Configuration) {
@@ -102,6 +101,7 @@ class AnimePlayerActivity : ComponentActivity() {
                 }
                 BackHandler(wide) { rotate(false) }
                 val native = player
+                SyncScreening(native)
                 if (native != null) key(native) {
                     MonitorBuffer(native)
                     Watch(native,wide)
@@ -256,7 +256,7 @@ class AnimePlayerActivity : ComponentActivity() {
     private suspend fun prepareFromPage(media: WebMedia, retry: () -> Unit, valid: () -> Boolean): Boolean {
         val token = generation
         if (!valid() || player != null || isFinishing) return false
-        val candidate = CinemaEngine.builder(this,options).build()
+        val candidate = CinemaEngine.builder(this,options,media.pageOrigin).build()
         try {
             options.applyQuality(candidate)
             val item = MediaItem.Builder().setUri(media.url).apply {
@@ -270,6 +270,8 @@ class AnimePlayerActivity : ComponentActivity() {
                 val error = candidate.playerError
                 if (error != null && !transient(error)) return false
                 if (candidate.playbackState == Player.STATE_READY) {
+                    if (media.verifyDuration && (candidate.duration < 90_000L || candidate.videoFormat == null ||
+                            candidate.videoFormat?.drmInitData != null)) return false
                     // Some streams expose seeking only after their final timeline becomes available.
                     if (!corrected && candidate.isCurrentMediaItemSeekable &&
                         media.positionMs in 1 until candidate.duration &&
@@ -308,6 +310,7 @@ class AnimePlayerActivity : ComponentActivity() {
 
     private fun returnToPage(p: ExoPlayer) {
         if (!pagePlayer || player !== p) return
+        if (room.joined || room.pending) room.end()
         save()
         webOnly = true
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -405,7 +408,7 @@ class AnimePlayerActivity : ComponentActivity() {
                 if (player === p && options.preferredHeight > 0) options.applyQuality(p)
             }
             override fun onPlaybackStateChanged(state:Int) {
-                if(state==Player.STATE_ENDED && options.advance && !options.repeat && single && cycIndex<series.episodes.lastIndex) {
+                if(!room.following && state==Player.STATE_ENDED && options.advance && !options.repeat && single && cycIndex<series.episodes.lastIndex) {
                     window.decorView.post {
                         if(player===p && options.advance && !options.repeat && p.playbackState==Player.STATE_ENDED && !switchOpen && !isFinishing) moveTo(series,cycIndex+1)
                     }
@@ -433,15 +436,103 @@ class AnimePlayerActivity : ComponentActivity() {
     }
     override fun onResume() {
         super.onResume()
-        if(resume) player?.play()
+        if(resume && !room.following) player?.play()
     }
     override fun onStop() {
         save()
+        room.tick(null, "waiting")
 
         val old = player
         player=null
         old?.release()
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        room.end()
+        super.onDestroy()
+    }
+
+    private fun screening(p: ExoPlayer): Screening {
+        val i = currentIndex(p).coerceIn(series.episodes.indices)
+        return Screening(series.name, series.episodes[i].name, i, p.currentPosition.coerceAtLeast(0),
+            p.isPlaying, p.playbackParameters.speed)
+    }
+
+    @Composable
+    private fun SyncScreening(native: ExoPlayer?) {
+        DisposableEffect(native, room.following) {
+            val follower = room.following
+            if (native != null && follower) {
+                native.pauseAtEndOfMediaItems = true
+                native.repeatMode = Player.REPEAT_MODE_OFF
+            }
+            onDispose {
+                if (native != null && native === player && follower) {
+                    options.applyMode(native)
+                    native.setPlaybackSpeed(speed)
+                }
+            }
+        }
+        LaunchedEffect(native, room.joined) {
+            if (!room.joined) return@LaunchedEffect
+            if (native == null) {
+                room.tick(null, "waiting")
+                return@LaunchedEffect
+            }
+            var matched: Pair<String, Int>? = null
+            var target = -1
+            var lastSeek = -5000L
+            while (room.joined && player === native) {
+                val state = room.remote
+                if (room.following && state != null) {
+                    val key = state.episode to state.index
+                    if (matched != key) {
+                        matched = key
+                        val exact = episodeMatch(state.episode, series.episodes)
+                        target = when {
+                            series.episodes.size == 1 && key == room.firstEpisode -> 0
+                            exact >= 0 -> exact
+                            state.index in series.episodes.indices && titleKey(series.name) == titleKey(state.title) -> state.index
+                            else -> -1
+                        }
+                        room.mismatch = target < 0
+                        lastSeek = -5000L
+                    }
+                    val ms = state.positionAt(room.now)
+                    val time = android.os.SystemClock.elapsedRealtime()
+                    when {
+                        target < 0 || !room.online -> native.pause()
+                        currentIndex(native) != target -> {
+                            if (usingRule || cycani) {
+                                moveTo(series, target)
+                                return@LaunchedEffect
+                            }
+                            native.seekTo(target, ms)
+                        }
+                        else -> {
+                            if (native.playbackParameters.speed != state.rate) native.setPlaybackSpeed(state.rate)
+                            val diff = kotlin.math.abs(native.currentPosition - ms)
+                            if (native.isCurrentMediaItemSeekable && diff > (if (state.playing) 650 else 120)
+                                && (time - lastSeek > 1800 || diff > 3000 && time - lastSeek > 500)) {
+                                native.seekTo(if (native.duration > 0) ms.coerceAtMost(native.duration) else ms)
+                                lastSeek = time
+                            }
+                            val play = state.playing && room.now - state.at < 10000 &&
+                                (pip || lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+                            if (native.playWhenReady != play) native.playWhenReady = play
+                        }
+                    }
+                }
+                room.tick(screening(native), when {
+                    room.mismatch || native.playerError != null || recoveryFailed -> "error"
+                    native.playbackState == Player.STATE_BUFFERING -> "buffering"
+                    native.playbackState == Player.STATE_IDLE -> "waiting"
+                    else -> "ready"
+                })
+                delay(200)
+            }
+        }
     }
 
     @OptIn(ExperimentalMaterial3Api::class)
@@ -482,6 +573,17 @@ class AnimePlayerActivity : ComponentActivity() {
         LaunchedEffect(hint) { delay(850);hint="" }
         LaunchedEffect(locked,controls) { if(locked && controls) {delay(2200);controls=false} }
         val episode=series.episodes[index]
+        val following=room.following
+        if (room.panel && (!room.joined || (!wide && room.host))) {
+            val suggestion = remember(p, index) {
+                val address = p.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
+                roomVideo(address)?.takeIf {
+                    val path = Uri.parse(it).path.orEmpty().lowercase()
+                    path.endsWith(".mp4") || path.endsWith(".m3u8") || path.endsWith(".m4v")
+                }.orEmpty()
+            }
+            RoomSetup(room, screening(p), suggestion)
+        }
         LaunchedEffect(p) {
             var savedSecond = -1L
             while(player === p) {
@@ -519,28 +621,35 @@ class AnimePlayerActivity : ComponentActivity() {
             if(!ok) hint="请在系统中允许画中画"
         }
         Box(Modifier.fillMaxSize()) {
+        val typing = room.joined && !wide && WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
         Column(Modifier.fillMaxSize().background(if (options.lightsOut) Color.Black else cinema)
             .then(if(wide) Modifier else Modifier.systemBarsPadding())) {
             if(!wide) Row(Modifier.fillMaxWidth().height(46.dp).padding(end=14.dp),
                 verticalAlignment=Alignment.CenterVertically) {
                 IconButton(onClick={finish()}) { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft,"返回",tint=Color.White) }
                 Icon(Icons.Rounded.AutoAwesome,null,Modifier.size(15.dp),tint=Color(0xffffd994))
-                Text("  星阅放映室",fontSize=15.sp,fontWeight=FontWeight.Medium,color=Color.White)
-                Spacer(Modifier.weight(1f))
-                Text(episode.name,Modifier.background(Color.White.copy(.12f),CircleShape).padding(12.dp,5.dp),
+                Text("  星光放映室",fontSize=15.sp,fontWeight=FontWeight.Medium,color=Color.White)
+                Text(episode.name,Modifier.weight(1f).padding(horizontal=10.dp),
                     color=Color(0xffe0d5ff),fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                if (!room.joined) TextButton(onClick={room.panel=true}) {
+                    Icon(Icons.Rounded.Groups,null,tint=accent)
+                    Text(if(room.pending) " 连接中" else " 一起看",color=accent)
+                } else Text("${room.seats.size} 人在看",color=accent,fontSize=13.sp)
             }
-            Box((if(wide) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(16f/9))
+            Box((if(wide) Modifier.fillMaxSize() else if(typing) Modifier.fillMaxWidth().height(100.dp)
+                 else Modifier.fillMaxWidth().aspectRatio(16f/9))
                 .background(Color.Black),contentAlignment=Alignment.Center) {
                 MovieSurface(p,options,videoSize.width,videoSize.height)
                 if(!frame || failed) {
                     Box(Modifier.matchParentSize().background(StarTokens.HeroGradient)) {
                         NightSky(Modifier.matchParentSize())
-                        if(series.cover.isNotBlank()) AsyncImage(series.cover,null,Modifier.matchParentSize(),contentScale=ContentScale.Crop)
+                        AnimeCover(series,Modifier.matchParentSize(),decorative=true)
                         Box(Modifier.matchParentSize().background(Color(0xbb1c142f)))
+                        if (!failed) com.starreader.app.ui.theme.Starfield(Modifier.matchParentSize(), 52, 87)
                     }
                 }
-                Box(Modifier.matchParentSize().pointerInput(p,locked,wide) {
+                if (room.joined) RoomDanmaku(room)
+                Box(Modifier.matchParentSize().pointerInput(p,locked,wide,following) {
                     if(locked) return@pointerInput
                     val audio=getSystemService(android.media.AudioManager::class.java)
                     val stream=android.media.AudioManager.STREAM_MUSIC
@@ -565,7 +674,7 @@ class AnimePlayerActivity : ComponentActivity() {
                         dx+=offset.x;dy+=offset.y
                         if(axis==0) axis=if(kotlin.math.abs(dx)>kotlin.math.abs(dy)) 1 else 2
                         if(axis==1) {
-                            if(p.duration>0 && p.isCurrentMediaItemSeekable) seeking=((start+dx/size.width*120000f)/p.duration).coerceIn(0f,1f)
+                            if(!following && p.duration>0 && p.isCurrentMediaItemSeekable) seeking=((start+dx/size.width*120000f)/p.duration).coerceIn(0f,1f)
                         } else {
                             val value=(level-dy/size.height).coerceIn(if(left) .02f else 0f,1f)
                             if(left) window.attributes=window.attributes.apply { screenBrightness=value }
@@ -573,18 +682,18 @@ class AnimePlayerActivity : ComponentActivity() {
                             hint=(if(left) "亮度 " else "音量 ")+(100*value).toInt()+"%"
                         }
                     }
-                }.pointerInput(p,locked,wide,speed) {
+                }.pointerInput(p,locked,wide,speed,following) {
                     detectTapGestures(
                         onTap={controls=!controls},
                         onDoubleTap={ point ->
-                            if(!locked && duration > 0 && !failed) when {
+                            if(!locked && !following && duration > 0 && !failed) when {
                                 point.x<size.width*.35f -> { p.seekTo((p.currentPosition-10000L).coerceAtLeast(0));hint="后退 10 秒" }
                                 point.x>size.width*.65f -> { p.seekTo((p.currentPosition+10000L).coerceAtMost(p.duration.coerceAtLeast(0)));hint="快进 10 秒" }
                                 p.isPlaying -> p.pause()
                                 else -> p.play()
                             }
                         },
-                        onLongPress={ if(!locked && p.isPlaying) {boost=true;p.setPlaybackSpeed(2f)} },
+                        onLongPress={ if(!locked && !following && p.isPlaying) {boost=true;p.setPlaybackSpeed(2f)} },
                         onPress={
                             try { tryAwaitRelease() } finally {
                                 if(boost) {boost=false;if(player===p) p.setPlaybackSpeed(speed)}
@@ -607,7 +716,7 @@ class AnimePlayerActivity : ComponentActivity() {
                     Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(
                         Color.Black.copy(if(wide) .62f else .12f),Color.Transparent,Color.Black.copy(.72f)))))
                     if(!wide) Row(Modifier.align(Alignment.TopEnd).padding(horizontal=6.dp)) {
-                        if(duration>90000 && position<90000 && p.isCurrentMediaItemSeekable)
+                        if(!following && duration>90000 && position<90000 && p.isCurrentMediaItemSeekable)
                             TextButton(onClick={ p.seekTo(90000) }) { Text("跳过片头",color=Color.White) }
                         if(allowPip) IconButton(onClick=::launchPip) {
                             Icon(Icons.Rounded.PictureInPictureAlt,"画中画",tint=Color.White)
@@ -620,8 +729,11 @@ class AnimePlayerActivity : ComponentActivity() {
                             Text(series.name,color=Color.White,fontSize=17.sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
                             Text(episode.name+"  ·  "+sourceLabel(series),color=accent,fontSize=12.sp)
                         }
+                        TextButton(onClick={room.panel=true}) {
+                            Text(if(room.joined) "聊天 · ${room.seats.size}" else "一起看",color=accent)
+                        }
                         if(canSwitch) TextButton(onClick={switchOpen=true}) {Text("换源",color=accent)}
-                        if(duration>90000 && position<90000 && p.isCurrentMediaItemSeekable)
+                        if(!following && duration>90000 && position<90000 && p.isCurrentMediaItemSeekable)
                             TextButton(onClick={ p.seekTo(90000) }) { Text("跳过片头",color=Color.White) }
                         TextButton(onClick={options.crop=!options.crop;options.ratio=0;options.original=false}) {
                             Icon(Icons.Rounded.AspectRatio,null,Modifier.size(20.dp),tint=Color.White)
@@ -656,7 +768,7 @@ class AnimePlayerActivity : ComponentActivity() {
                             },{menu=it},
                             next=if(index<series.episodes.lastIndex) ({choose(index+1)}) else null,
                             episodes=if(series.episodes.size>1) ({panel=true}) else null,
-                            pip=if(allowPip) ::launchPip else null,rotate={rotate(!wide)})
+                            pip=if(allowPip) ::launchPip else null,rotate={rotate(!wide)},following=following)
                     }
                 }
                 if(panel) {
@@ -681,7 +793,10 @@ class AnimePlayerActivity : ComponentActivity() {
                     }
                 }
             }
-            if(!wide && options.lightsOut) {
+            if(room.joined) {
+                RoomOverlay(room, wide, if (series.episodes.size>1) ({allEpisodes=true}) else null,
+                    speed = {menu=CinemaMenu.SPEED})
+            } else if(!wide && options.lightsOut) {
                 Box(Modifier.fillMaxSize().background(Color.Black),contentAlignment=Alignment.Center) {
                     TextButton(onClick={options.lightsOut=false}) { Text("开灯",color=accent) }
                 }
@@ -693,7 +808,7 @@ class AnimePlayerActivity : ComponentActivity() {
                         Box(Modifier.size(54.dp,76.dp).clip(RoundedCornerShape(10.dp)).background(StarTokens.HeroGradient),
                             contentAlignment=Alignment.Center) {
                             Icon(Icons.Rounded.Theaters,null,tint=Color.White)
-                            if(series.cover.isNotBlank()) AsyncImage(series.cover,null,Modifier.matchParentSize(),contentScale=ContentScale.Crop)
+                            AnimeCover(series,Modifier.matchParentSize())
                         }
                         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                             Text(series.name,color=P.Title,fontWeight=FontWeight.Bold,fontSize=17.sp,lineHeight=23.sp,
@@ -786,32 +901,6 @@ class AnimePlayerActivity : ComponentActivity() {
     }
 }
 
-@Composable
-internal fun NightSky(modifier:Modifier) {
-    Canvas(modifier) {
-        val w=size.width
-        val h=size.height
-        val moon=Offset(w*.68f,h*.35f)
-        drawCircle(Brush.radialGradient(listOf(Color(0x77ffc9af),Color.Transparent),moon,h*.53f),h*.53f,moon)
-        drawCircle(Color(0xffffe1bb),h*.15f,moon)
-        repeat(46) { i ->
-            val x=(i*137%101)/101f
-            drawCircle(Color.White.copy(if(x<.52f) .14f else .72f),(.45f+i%4*.22f).dp.toPx(),Offset(w*x,h*(i*53%83)/100))
-        }
-        repeat(3) { i ->
-            val path=Path().apply {
-                moveTo(w*.29f,h)
-                lineTo(w*.59f,h*(.57f+i*.15f))
-                lineTo(w*.68f,h*(.72f+i*.1f))
-                lineTo(w*(.84f+i*.05f),h*(.36f+i*.17f))
-                lineTo(w,h*(.51f+i*.14f))
-                lineTo(w,h)
-                close()
-            }
-            drawPath(path,listOf(Color(0x888f76e5),Color(0x995441a7),Color(0xaa261e61))[i])
-        }
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

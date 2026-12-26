@@ -1,0 +1,152 @@
+name: 星阅 · Android 与 iOS
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      attach_ipa:
+        type: boolean
+        description: "仅在开启仓库开关且已有匹配的安卓 Release 时附加 iOS 自签包"
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  android:
+    name: Android / shared
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Check versions and project wiring
+        run: python3 tools/mobile/check.py
+      - name: Run shared tests and Android regression suite
+        run: |
+          python3 tools/test_chapter_visits.py
+          python3 tools/test_shelf_migration.py
+          ./gradlew -p shared compileCommonMainKotlinMetadata desktopTest
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug
+      - name: Verify Android package metadata
+        run: python3 tools/mobile/check.py --android app/build/outputs/apk/debug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-debug-${{ github.sha }}
+          overwrite: true
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/debug/output-metadata.json
+          if-no-files-found: error
+          retention-days: 7
+
+  ios:
+    name: iOS / simulator + device
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Build and launch on iPhone simulator, compile device target
+        run: bash tools/mobile/verify-ios.sh
+      - name: iPhone simulator screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iphone-screens-${{ github.sha }}
+          overwrite: true
+          path: build/phone-evidence/*.png
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Simulator build, unsigned device IPA and version metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-${{ github.sha }}
+          overwrite: true
+          path: build/mobile/*
+          if-no-files-found: error
+          retention-days: 7
+
+  mobile:
+    name: Paired mobile build
+    if: always()
+    needs: [android, ios]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require both builds for the same revision
+        if: needs.android.result != 'success' || needs.ios.result != 'success'
+        run: exit 1
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          path: build/verified
+      - name: Match both binaries to the shared version
+        run: |
+          python3 tools/mobile/check.py \
+            --android "build/verified/android-debug-$GITHUB_SHA" \
+            --ios "build/verified/ios-$GITHUB_SHA/Info.plist" \
+            --ios "build/verified/ios-$GITHUB_SHA/DeviceInfo.plist" \
+            --ipa "build/verified/ios-$GITHUB_SHA/StarReader-unsigned.ipa" \
+            --receipt build/verified/mobile-receipt.json
+          echo 'Android 调试包、iOS 模拟器与真机包版本一致。IPA 需要个人签名。' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-receipt-${{ github.sha }}
+          overwrite: true
+          path: build/verified/mobile-receipt.json
+          if-no-files-found: error
+          retention-days: 7
+
+  attach:
+    name: Attach personal-signing IPA to the matching Android release
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.attach_ipa &&
+      vars.PUBLISH_IOS == 'true' && github.ref == 'refs/heads/main'
+    needs: mobile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: "{ios-${{ github.sha }},mobile-receipt-${{ github.sha }}}"
+          path: verified
+          merge-multiple: true
+      - name: Check receipt, tag and asset before upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd verified
+          tag="v$(jq -er '.versionName | select(test("^[0-9]+[.][0-9]+([.][0-9]+)?$"))' mobile-receipt.json)"
+          test "$(jq -r .revision mobile-receipt.json)" = "$GITHUB_SHA"
+          sha="$(jq -er '.unsignedIpaSHA256 | select(test("^[0-9a-f]{64}$"))' mobile-receipt.json)"
+          echo "$sha  StarReader-unsigned.ipa" | sha256sum --check
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets > release.json
+          jq -e --arg apk "StarReader-$tag.apk" '.isDraft == false and any(.assets[]; .name == $apk and .size > 0)' release.json
+          ipa="StarReader-$tag-unsigned.ipa"
+          cp StarReader-unsigned.ipa "$ipa"
+          gh release upload "$tag" "$ipa" --repo "$GITHUB_REPOSITORY"

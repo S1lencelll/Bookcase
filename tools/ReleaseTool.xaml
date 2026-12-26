@@ -1,0 +1,527 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="星阅 · 发版台" Width="1060" Height="752" MinWidth="910" MinHeight="640"
+        WindowStartupLocation="CenterScreen" Background="#F4F5FC" Foreground="#25243E"
+        FontFamily="Microsoft YaHei UI" FontSize="14" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+  <Window.Resources>
+    <SolidColorBrush x:Key="Accent" Color="#6748D8"/>
+    <SolidColorBrush x:Key="Muted" Color="#777892"/>
+    <SolidColorBrush x:Key="Line" Color="#E8E8F2"/>
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="#F1EEFF"/>
+      <Setter Property="Foreground" Value="#563BC1"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Padding" Value="13,8"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Grid>
+              <Border Background="{TemplateBinding Background}" CornerRadius="9" BorderBrush="{TemplateBinding BorderBrush}"
+                      BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
+                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+              </Border>
+              <Border x:Name="Hover" CornerRadius="9" IsHitTestVisible="False"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Hover" Property="Background" Value="#155C3EE2"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Hover" Property="Background" Value="#24462EAF"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.44"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Foreground" Value="White"/><Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Background" Value="{StaticResource Accent}"/><Setter Property="Padding" Value="16,11"/>
+    </Style>
+    <Style x:Key="Quiet" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="#55546D"/>
+      <Setter Property="Padding" Value="10,8"/>
+    </Style>
+    <Style x:Key="Step" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="#22FFFFFF"/><Setter Property="Foreground" Value="White"/>
+      <Setter Property="BorderBrush" Value="#46FFFFFF"/><Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Margin" Value="0,0,6,0"/><Setter Property="Padding" Value="4,6"/>
+    </Style>
+    <Style x:Key="Card" TargetType="Border">
+      <Setter Property="Background" Value="White"/><Setter Property="CornerRadius" Value="16"/>
+      <Setter Property="BorderThickness" Value="1"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+      <Setter Property="Padding" Value="20"/>
+    </Style>
+    <Style x:Key="Sub" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource Muted}"/><Setter Property="FontSize" Value="12"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <Style x:Key="Heading" TargetType="TextBlock">
+      <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="FontSize" Value="17"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <Style x:Key="Metric" TargetType="TextBlock">
+      <Setter Property="FontFamily" Value="Segoe UI"/><Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="FontSize" Value="27"/><Setter Property="Margin" Value="0,2,0,0"/>
+    </Style>
+    <Style x:Key="Icon" TargetType="TextBlock">
+      <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/><Setter Property="FontSize" Value="16"/>
+      <Setter Property="VerticalAlignment" Value="Center"/><Setter Property="Margin" Value="0,0,7,0"/>
+    </Style>
+    <Style TargetType="CheckBox">
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="FontSize" Value="13"/>
+      <Setter Property="Foreground" Value="#454663"/><Setter Property="Padding" Value="5,0"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Margin" Value="0,7,0,7"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <StackPanel Orientation="Horizontal" Background="Transparent">
+              <Border x:Name="Box" BorderThickness="1" BorderBrush="#BCBCD0" CornerRadius="5" Width="17" Height="17">
+                <Path x:Name="Tick" Visibility="Hidden" Stroke="White" StrokeThickness="1.7" HorizontalAlignment="Center" VerticalAlignment="Center" Data="M0,4 L3,7 10,0"/>
+              </Border>
+              <ContentPresenter Margin="8,0,0,0" VerticalAlignment="Center"/>
+            </StackPanel>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Box" Property="Background" Value="{StaticResource Accent}"/>
+                <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
+              </Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Accent}"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="TextBox">
+      <Setter Property="BorderThickness" Value="0"/><Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="#32324B"/><Setter Property="SelectionBrush" Value="#9984FF"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style TargetType="ComboBox">
+      <Setter Property="FontSize" Value="13"/><Setter Property="Padding" Value="9,5"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="Background" Value="White"/>
+      <Setter Property="BorderBrush" Value="#DCDCEB"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBox">
+            <Grid>
+              <ToggleButton Focusable="False" ClickMode="Press" Cursor="Hand"
+                            IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                <ToggleButton.Template>
+                  <ControlTemplate TargetType="ToggleButton">
+                    <Border x:Name="Box" Background="#F9F9FD" BorderThickness="1" BorderBrush="#E4E1F2" CornerRadius="8">
+                      <Path HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0" Stroke="#605482" StrokeThickness="1.5" Data="M0,0 L4,4 8,0"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#9884E9"/></Trigger>
+                      <Trigger Property="IsChecked" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#7456D8"/></Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate>
+                </ToggleButton.Template>
+              </ToggleButton>
+              <ContentPresenter Margin="10,7,27,7" VerticalAlignment="Center" IsHitTestVisible="False"
+                                Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"/>
+              <Popup x:Name="PART_Popup" AllowsTransparency="True" Focusable="False" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}">
+                <Border Background="White" BorderBrush="#E4E1F2" BorderThickness="1" CornerRadius="9" Margin="0,3" Padding="4"
+                        MinWidth="{Binding ActualWidth,RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
+                  <ScrollViewer CanContentScroll="True" VerticalScrollBarVisibility="Auto">
+                    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                  </ScrollViewer>
+                </Border>
+              </Popup>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ComboBoxItem">
+      <Setter Property="Padding" Value="9,6"/><Setter Property="Foreground" Value="#3C3953"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBoxItem">
+            <Border x:Name="Bg" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bg" Property="Background" Value="#F0EDFF"/><Setter Property="Foreground" Value="#5836C2"/></Trigger>
+              <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Bg" Property="Background" Value="#E6E1FF"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Read" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+      <Setter Property="IsReadOnly" Value="True"/><Setter Property="TextWrapping" Value="Wrap"/>
+      <Setter Property="VerticalScrollBarVisibility" Value="Auto"/><Setter Property="VerticalContentAlignment" Value="Top"/>
+      <Setter Property="Padding" Value="0,4,8,4"/><Setter Property="TextBlock.LineHeight" Value="24"/>
+    </Style>
+    <Style x:Key="BaseField" TargetType="Border">
+      <Setter Property="BorderThickness" Value="1"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+      <Setter Property="CornerRadius" Value="10"/><Setter Property="Background" Value="#F9F9FD"/>
+      <Setter Property="Padding" Value="10,8"/>
+      <Style.Triggers><Trigger Property="IsKeyboardFocusWithin" Value="True">
+        <Setter Property="BorderBrush" Value="#9B8DFA"/>
+      </Trigger></Style.Triggers>
+    </Style>
+    <Style x:Key="Nav" TargetType="RadioButton">
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="Foreground" Value="#696A83"/>
+      <Setter Property="FontSize" Value="14"/><Setter Property="Padding" Value="16,8"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="Bg" CornerRadius="9" Background="Transparent" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bg" Property="Background" Value="#F7F7FC"/></Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter Property="Foreground" Value="#593AC9"/><Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter TargetName="Bg" Property="Background" Value="#EFEBFF"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.55"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <LinearGradientBrush x:Key="Night" StartPoint="0,0.5" EndPoint="1,0.15">
+      <GradientStop Color="#332668" Offset="0"/><GradientStop Color="#5A41B7" Offset="0.66"/><GradientStop Color="#8062E7" Offset="1"/>
+    </LinearGradientBrush>
+    <DrawingBrush x:Key="Sky" Stretch="Uniform" AlignmentX="Right" AlignmentY="Top">
+      <DrawingBrush.Drawing>
+        <DrawingGroup>
+          <GeometryDrawing Brush="Transparent" Geometry="M0,0 H220 V128 H0Z"/>
+          <GeometryDrawing Brush="#15D8C7FF" Geometry="M18,120 C64,44 139,3 225,16 C139,15 67,57 18,120"/>
+          <GeometryDrawing Brush="#48CABCFF" Geometry="M50,125 C91,70 172,25 224,30 C154,31 95,77 50,125"/>
+          <GeometryDrawing Brush="#57B896FE" Geometry="M113,110 C125,70 176,33 217,39 C160,44 133,79 113,110"/>
+          <GeometryDrawing Brush="#FFDBA1" Geometry="M162,19 Q162,41 182,43 Q163,44 162,66 Q160,44 142,43 Q161,41 162,19Z"/>
+          <GeometryDrawing Brush="White" Geometry="M124,56 Q124,68 135,69 Q124,70 124,82 Q123,70 113,69 Q123,68 124,56Z M198,69 Q198,76 205,77 Q198,78 198,86 Q197,78 191,77 Q197,76 198,69Z"/>
+          <GeometryDrawing Brush="#B8FFFFFF" Geometry="M93,17 L95,20 98,22 95,23 93,27 92,23 89,22 92,20Z M204,11 h2 v2 h-2Z M141,92 h3 v3 h-3Z M68,53 h2 v2 h-2Z M167,84 h2 v2 h-2Z M126,11 h3 v3 h-3Z"/>
+        </DrawingGroup>
+      </DrawingBrush.Drawing>
+    </DrawingBrush>
+  </Window.Resources>
+  <Grid x:Name="appRoot" Background="#F4F5FC">
+    <DockPanel x:Name="workspace">
+      <Border DockPanel.Dock="Top" Background="White" BorderThickness="0,0,0,1" BorderBrush="{StaticResource Line}" Padding="24,14">
+        <DockPanel LastChildFill="False">
+          <Image x:Name="brandIcon" Width="39" Height="39" Margin="0,0,10,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+          <TextBlock VerticalAlignment="Center" Text="星阅发版台" FontSize="19" FontWeight="Bold" Margin="0,0,32,0"/>
+          <RadioButton x:Name="navRelease" GroupName="pages" Content="准备发布" Style="{StaticResource Nav}" IsChecked="True"/>
+          <RadioButton x:Name="navHistory" GroupName="pages" Content="版本历史" Style="{StaticResource Nav}" Margin="4,0"/>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+            <Button x:Name="btnOpenReleases" Style="{StaticResource Quiet}"><StackPanel Orientation="Horizontal"><Path Margin="0,0,7,0" VerticalAlignment="Center" Stroke="#55546D" StrokeThickness="1.3" StrokeLineJoin="Round" Data="M0,12 V0 H6 L8,2 H15 V12 Z M0,5 H15"/><TextBlock Text="归档目录"/></StackPanel></Button>
+            <Button x:Name="btnOpenGithub" Style="{StaticResource Quiet}"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xE8A7;"/><TextBlock Text="GitHub"/></StackPanel></Button>
+            <Border Width="1" Height="20" Background="{StaticResource Line}" Margin="9,0"/>
+            <Button x:Name="btnToggleSettings" Style="{StaticResource Quiet}"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xE713;"/><TextBlock Text="发版设置"/></StackPanel></Button>
+          </StackPanel>
+        </DockPanel>
+      </Border>
+      <Grid Margin="23,18,23,18">
+        <DockPanel x:Name="releasePage">
+          <Border DockPanel.Dock="Bottom" Style="{StaticResource Card}" Padding="18,10" Margin="0,14,0,0">
+            <DockPanel>
+              <Button DockPanel.Dock="Right" x:Name="btnToggleLog" Style="{StaticResource Quiet}" Content="构建日志" Margin="12,0,0,0"/>
+              <TextBlock DockPanel.Dock="Right" x:Name="txtElapsed" Style="{StaticResource Sub}" Text="准备就绪" MaxWidth="255" TextTrimming="CharacterEllipsis" Margin="14,0,0,0"/>
+              <StackPanel VerticalAlignment="Center">
+                <UniformGrid Rows="1" Margin="0,0,0,8" TextElement.FontSize="12">
+                  <TextBlock x:Name="step1" Text="01   版本检查"/><TextBlock x:Name="step2" Text="02   测试与构建"/>
+                  <TextBlock x:Name="step3" Text="03   校验归档"/><TextBlock x:Name="step4" Text="04   发布"/>
+                </UniformGrid>
+                <ProgressBar x:Name="prgBuild" Height="4" Foreground="{StaticResource Accent}" Background="#ECEAF7" BorderThickness="0"/>
+              </StackPanel>
+            </DockPanel>
+          </Border>
+          <Border DockPanel.Dock="Top" x:Name="pnlSuccess" Visibility="Collapsed" Background="#E1F6EF" Padding="14,7" CornerRadius="11" Margin="0,0,0,12">
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button x:Name="btnOpenLastRelease" Style="{StaticResource Quiet}" Content="发布页"/>
+                <Button x:Name="btnCopyDirect" Style="{StaticResource Quiet}" Content="复制直链"/>
+                <Button x:Name="btnCopyMirror" Style="{StaticResource Quiet}" Content="加速链接"/>
+                <Button x:Name="btnSuccessQr" Content="安装二维码" Background="White" Foreground="#16735B" Margin="8,0"/>
+                <Button x:Name="btnCloseSuccess" Style="{StaticResource Quiet}" Content="✕" ToolTip="关闭提示"/>
+              </StackPanel>
+              <TextBlock x:Name="txtSuccessInfo" VerticalAlignment="Center" Foreground="#15634C" TextTrimming="CharacterEllipsis"/>
+            </DockPanel>
+          </Border>
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="344"/></Grid.ColumnDefinitions>
+            <Border Style="{StaticResource Card}" Margin="0,0,16,0">
+              <DockPanel>
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,15">
+                  <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                    <Button x:Name="btnLoadDraft" Style="{StaticResource Quiet}" Content="合并文件" ToolTip="合并 release-notes.txt 中尚未写入的条目"/>
+                    <Button x:Name="btnGenNotes" Style="{StaticResource Quiet}" Content="从 Git 导入"/>
+                    <Button x:Name="btnPreview" Content="发布预览" Margin="6,0,0,0"/>
+                  </StackPanel>
+                  <TextBlock x:Name="editorTitle" Style="{StaticResource Heading}" Text="更新日志"/>
+                </DockPanel>
+                <DockPanel x:Name="draftFooter" DockPanel.Dock="Bottom" Margin="0,12,0,0">
+                  <TextBlock DockPanel.Dock="Right" x:Name="txtDraftState" Style="{StaticResource Sub}"/>
+                  <TextBlock x:Name="txtSaved" Style="{StaticResource Sub}" Foreground="#33826F" Text="草稿已载入" TextTrimming="CharacterEllipsis"/>
+                </DockPanel>
+                <Border DockPanel.Dock="Bottom" x:Name="summaryCard" CornerRadius="10" Background="#F3F1FE" Padding="13,10" Margin="0,12,0,0">
+                  <StackPanel>
+                    <TextBlock Text="发布摘要" FontWeight="SemiBold" FontSize="13" Foreground="#563BC1"/>
+                    <TextBlock x:Name="txtSummary" FontSize="12" MaxHeight="48" TextWrapping="Wrap" Foreground="#575576" Margin="0,5,0,0"/>
+                  </StackPanel>
+                </Border>
+                <Grid>
+                  <Border x:Name="editorPanel" Style="{StaticResource BaseField}" Padding="12,10">
+                    <Grid>
+                      <TextBox x:Name="txtNotes" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"
+                               TextWrapping="Wrap" VerticalContentAlignment="Top" SpellCheck.IsEnabled="False" FontSize="14" TextBlock.LineHeight="25"/>
+                      <TextBlock x:Name="txtHint" Foreground="#9293AB" IsHitTestVisible="False" Margin="3,5" Text="写下这次的新增功能、体验改进和问题修复…"/>
+                    </Grid>
+                  </Border>
+                  <DockPanel x:Name="previewPanel" Visibility="Collapsed">
+                    <TextBlock x:Name="txtPreviewTitle" DockPanel.Dock="Top" Style="{StaticResource Metric}" Margin="0,0,0,12"/>
+                    <TextBox x:Name="txtPreview" Style="{StaticResource Read}"/>
+                  </DockPanel>
+                  <Border Background="#201F35" CornerRadius="11" Padding="10" Visibility="{Binding Visibility, ElementName=txtLog}"/>
+                  <TextBox x:Name="txtLog" Visibility="Collapsed" Style="{StaticResource Read}" Foreground="#E8E8FA" Margin="13"
+                           FontFamily="Cascadia Mono,Consolas,Microsoft YaHei UI" FontSize="13" TextBlock.LineHeight="21"/>
+                </Grid>
+              </DockPanel>
+            </Border>
+
+            <DockPanel Grid.Column="1">
+              <Border DockPanel.Dock="Top" Background="{StaticResource Night}" CornerRadius="16" Padding="0" Margin="0,0,0,13">
+                <Grid>
+                  <Border Background="{StaticResource Sky}" Margin="91,3,6,24" IsHitTestVisible="False"/>
+                  <StackPanel Margin="19,16,13,16">
+                    <TextBlock x:Name="txtCurrent" Foreground="#E2DDFF" FontSize="12"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,5,0,12">
+                      <TextBlock FontFamily="Segoe UI" FontSize="28" Foreground="#D2C6FF" VerticalAlignment="Center" Text="v"/>
+                      <TextBox x:Name="txtVersion" Foreground="White" Width="194" FontWeight="SemiBold" FontFamily="Segoe UI" FontSize="31" CaretBrush="White"
+                               Padding="0" MaxLength="29" ToolTip="直接输入目标版本号，例如 2.4.15"/>
+                    </StackPanel>
+                    <TextBlock x:Name="txtVersionWarn" Visibility="Collapsed" FontSize="12" Foreground="#FFE09D" Margin="0,-6,0,8" Text="版本未递增，请确认版本号"/>
+                    <UniformGrid Rows="1">
+                      <Button x:Name="btnBumpPatch" Content="修订  +0.0.1" Style="{StaticResource Step}"/>
+                      <Button x:Name="btnBumpMinor" Content="小版  +0.1" Style="{StaticResource Step}"/>
+                      <Button x:Name="btnBumpMajor" Content="大版  +1" Style="{StaticResource Step}"/>
+                    </UniformGrid>
+                  </StackPanel>
+                </Grid>
+              </Border>
+              <Border Style="{StaticResource Card}" Padding="18,16">
+                <DockPanel>
+                  <Grid DockPanel.Dock="Bottom" Margin="0,12,0,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="96"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <Button x:Name="btnPreflight" Content="发版预检" ToolTip="只检查环境和参数，不改版本、不编译、不上传"/>
+                    <Button Grid.Column="1" x:Name="btnRelease" Margin="10,0,0,0" Style="{StaticResource Primary}" FontSize="14" Content="打包并发布"/>
+                    <Button Grid.Column="1" x:Name="btnCancel" Margin="10,0,0,0" Visibility="Collapsed" Background="#FEECF0" Foreground="#B02B52" Content="中止任务"/>
+                  </Grid>
+                  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel>
+                      <DockPanel>
+                        <Border DockPanel.Dock="Right" CornerRadius="6" Background="#E9F7F3" Padding="9,4">
+                          <TextBlock x:Name="txtBuildLabel" Foreground="#146B58" FontSize="12" Text="正式包"/>
+                        </Border>
+                        <TextBlock Style="{StaticResource Heading}" Text="发布选项"/>
+                      </DockPanel>
+                      <UniformGrid Margin="0,13,0,5" Rows="1">
+                        <RadioButton x:Name="chkGithub" Content="发布到 GitHub" GroupName="dest" Style="{StaticResource Nav}" Padding="5,9" IsChecked="True"/>
+                        <RadioButton x:Name="chkLocalOnly" Content="仅本地打包" GroupName="dest" Style="{StaticResource Nav}" Padding="5,9"/>
+                      </UniformGrid>
+                      <TextBlock x:Name="txtDestination" Style="{StaticResource Sub}" Margin="2,3,0,11" TextTrimming="CharacterEllipsis"/>
+                      <Border Height="1" Background="{StaticResource Line}" Margin="0,0,0,6"/>
+                      <UniformGrid Columns="2">
+                        <CheckBox x:Name="chkSkipBuild" Content="重用已归档包" ToolTip="按 version.json 校验正式包后重传，跳过编译"/>
+                        <CheckBox x:Name="chkTests" Content="构建前跑单测"/>
+                        <CheckBox x:Name="chkForce" Content="强制更新" ToolTip="在 version.json 标记强制更新"/>
+                        <CheckBox x:Name="chkAutoPush" Content="推送版本提交" ToolTip="发布后在 main 上提交版本文件并推送到 origin/main"/>
+                      </UniformGrid>
+                      <Border CornerRadius="8" Background="#F7F7FC" Padding="10,8" Margin="0,6,0,0">
+                        <TextBlock x:Name="txtArchive" Style="{StaticResource Sub}" TextWrapping="Wrap"/>
+                      </Border>
+                    </StackPanel>
+                  </ScrollViewer>
+                </DockPanel>
+              </Border>
+            </DockPanel>
+          </Grid>
+        </DockPanel>
+        <DockPanel x:Name="historyPage" Visibility="Collapsed">
+          <DockPanel DockPanel.Dock="Top" Margin="2,0,0,14">
+            <Button DockPanel.Dock="Right" x:Name="btnRefreshStats" ToolTip="从 GitHub 获取已发布 APK 的下载次数，保留上次成功结果" Style="{StaticResource Primary}" Padding="16,9">
+              <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xE72C;"/><TextBlock Text="刷新 GitHub"/></StackPanel>
+            </Button>
+            <TextBlock Style="{StaticResource Heading}" Text="版本历史" Margin="0,0,14,0"/>
+            <TextBlock x:Name="txtSync" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0"/>
+          </DockPanel>
+          <UniformGrid DockPanel.Dock="Top" Margin="0,0,0,15" Rows="1">
+            <Border CornerRadius="15" Background="{StaticResource Night}" Margin="0,0,9,0">
+              <Grid>
+                <Border Background="{StaticResource Sky}" HorizontalAlignment="Right" Width="158" Margin="0,3,5,0"/>
+                <StackPanel Margin="18,13">
+                  <TextBlock Style="{StaticResource Sub}" Text="累计 APK 下载" Foreground="#E0D9FF"/>
+                  <TextBlock x:Name="txtTotal" Style="{StaticResource Metric}" Foreground="White"/>
+                  <TextBlock x:Name="txtTotalHint" Style="{StaticResource Sub}" Foreground="#E0D9FF"/>
+                </StackPanel>
+              </Grid>
+            </Border>
+            <Border Style="{StaticResource Card}" Margin="5,0" Padding="18,12">
+              <StackPanel>
+                <TextBlock Style="{StaticResource Sub}" Text="最近发布"/>
+                <TextBlock x:Name="txtRecent" Style="{StaticResource Metric}" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="txtRecentHint" Style="{StaticResource Sub}"/>
+              </StackPanel>
+            </Border>
+            <Border Style="{StaticResource Card}" Margin="9,0,0,0" Padding="18,12">
+              <StackPanel>
+                <TextBlock Style="{StaticResource Sub}" Text="下载最多"/>
+                <TextBlock x:Name="txtTop" Style="{StaticResource Metric}" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Accent}"/>
+                <TextBlock x:Name="txtTopHint" Style="{StaticResource Sub}"/>
+              </StackPanel>
+            </Border>
+          </UniformGrid>
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="279"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <Border Style="{StaticResource Card}" Padding="10,14,7,10" Margin="0,0,14,0">
+              <DockPanel>
+                <DockPanel DockPanel.Dock="Top" Margin="10,0,18,10">
+                  <TextBlock DockPanel.Dock="Right" Style="{StaticResource Sub}" Text="下载次数"/>
+                  <TextBlock x:Name="txtVersions" FontWeight="SemiBold"/>
+                </DockPanel>
+                <ListBox x:Name="lstVersions" BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         HorizontalContentAlignment="Stretch" ScrollViewer.CanContentScroll="True" VirtualizingStackPanel.VirtualizationMode="Recycling">
+                  <ListBox.ItemContainerStyle>
+                    <Style TargetType="ListBoxItem">
+                      <Setter Property="Cursor" Value="Hand"/>
+                      <Setter Property="Template">
+                        <Setter.Value>
+                          <ControlTemplate TargetType="ListBoxItem">
+                            <Border x:Name="Row" Background="Transparent" Padding="10,9" CornerRadius="9" Margin="0,1,3,1">
+                              <ContentPresenter/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#F6F6FC"/></Trigger>
+                              <Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="Background" Value="#EFEBFF"/><Setter Property="Foreground" Value="#563BC1"/></Trigger>
+                            </ControlTemplate.Triggers>
+                          </ControlTemplate>
+                        </Setter.Value>
+                      </Setter>
+                    </Style>
+                  </ListBox.ItemContainerStyle>
+                  <ListBox.ItemTemplate>
+                    <DataTemplate>
+                      <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+                          <TextBlock Text="{Binding DownloadsLabel}" HorizontalAlignment="Right" FontWeight="SemiBold" FontSize="13"/>
+                          <Border Background="#DFDEF1" Height="4" CornerRadius="2" Margin="0,6,0,0" Width="58">
+                            <Border Background="#8264EE" CornerRadius="2" HorizontalAlignment="Left" Width="{Binding BarWidth}"/>
+                          </Border>
+                        </StackPanel>
+                        <StackPanel>
+                          <TextBlock Text="{Binding Tag}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+                          <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                            <TextBlock Style="{StaticResource Sub}" Text="{Binding DateLabel}"/>
+                            <TextBlock Style="{StaticResource Sub}" Text="{Binding Origin}" Margin="8,0,0,0"/>
+                          </StackPanel>
+                        </StackPanel>
+                      </DockPanel>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+              </DockPanel>
+            </Border>
+            <Border Grid.Column="1" Style="{StaticResource Card}" Padding="18">
+              <DockPanel>
+                <DockPanel DockPanel.Dock="Top">
+                  <Button x:Name="btnHistoryQr" DockPanel.Dock="Right" Content="安装二维码" Style="{StaticResource Primary}" Padding="14,8"/>
+                  <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" Margin="0,0,14,0">
+                    <TextBlock Style="{StaticResource Sub}" Text="对比版本" Margin="0,0,9,0"/>
+                    <ComboBox x:Name="cmbBase" Width="122" MaxDropDownHeight="260" Height="35">
+                      <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Tag}" TextTrimming="CharacterEllipsis"/></DataTemplate></ComboBox.ItemTemplate>
+                    </ComboBox>
+                  </StackPanel>
+                  <TextBlock x:Name="txtSelected" Style="{StaticResource Heading}" TextTrimming="CharacterEllipsis"/>
+                </DockPanel>
+                <UniformGrid Rows="1" DockPanel.Dock="Top" Margin="0,14,0,13">
+                  <Border Background="#F6F5FD" Padding="13,10" CornerRadius="10" Margin="0,0,5,0">
+                    <StackPanel>
+                      <TextBlock Style="{StaticResource Sub}" Text="安装包大小  ·  MB"/>
+                      <TextBlock x:Name="txtSizeDelta" FontSize="14" FontWeight="SemiBold" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                  </Border>
+                  <Border Background="#F6F5FD" Padding="13,10" CornerRadius="10" Margin="5,0,0,0">
+                    <StackPanel>
+                      <TextBlock Style="{StaticResource Sub}" Text="累计下载次数"/>
+                      <TextBlock x:Name="txtCountDelta" FontSize="14" FontWeight="SemiBold" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                  </Border>
+                </UniformGrid>
+                <TextBlock DockPanel.Dock="Bottom" x:Name="txtStatsHint" Style="{StaticResource Sub}" Margin="0,11,0,0" TextWrapping="Wrap"/>
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="1"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                  <DockPanel Margin="0,0,10,0">
+                    <TextBlock DockPanel.Dock="Top" x:Name="txtLeftHeading" FontWeight="SemiBold" Foreground="#66637D" Margin="0,0,0,7" TextTrimming="CharacterEllipsis"/>
+                    <TextBox x:Name="txtBaseNotes" Style="{StaticResource Read}" FontSize="13"/>
+                  </DockPanel>
+                  <Border Grid.Column="1" Background="{StaticResource Line}"/>
+                  <DockPanel Grid.Column="2" Margin="15,0,0,0">
+                    <TextBlock DockPanel.Dock="Top" x:Name="txtRightHeading" FontWeight="SemiBold" Foreground="{StaticResource Accent}" Margin="0,0,0,7" TextTrimming="CharacterEllipsis"/>
+                    <TextBox x:Name="txtReleaseNotes" Style="{StaticResource Read}" FontSize="13"/>
+                  </DockPanel>
+                </Grid>
+              </DockPanel>
+            </Border>
+          </Grid>
+        </DockPanel>
+      </Grid>
+    </DockPanel>
+    <Grid x:Name="pnlSettings" Background="#67231D41" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
+      <Border Style="{StaticResource Card}" Width="492" Padding="25" VerticalAlignment="Center">
+        <StackPanel>
+          <DockPanel Margin="0,0,0,14">
+            <Button x:Name="btnCloseSettings" DockPanel.Dock="Right" Content="✕" Style="{StaticResource Quiet}" ToolTip="取消设置"/>
+            <TextBlock Style="{StaticResource Heading}" Text="发版设置"/>
+          </DockPanel>
+          <TextBlock Text="GitHub 仓库" Margin="0,0,0,8"/>
+          <Border Style="{StaticResource BaseField}"><TextBox x:Name="txtRepo" ToolTip="owner/repo"/></Border>
+          <DockPanel Margin="0,8,0,4">
+            <Button x:Name="btnGetToken" DockPanel.Dock="Right" Content="创建令牌 ↗" Style="{StaticResource Quiet}"/>
+            <TextBlock Text="访问令牌" VerticalAlignment="Center"/>
+          </DockPanel>
+          <Border Style="{StaticResource BaseField}"><PasswordBox x:Name="txtToken" Background="Transparent" BorderThickness="0"/></Border>
+          <TextBlock Text="填写后保存在本机配置中。也可以留空，使用环境变量或 GitHub CLI 发布。" Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,6,0,14"/>
+          <DockPanel>
+            <TextBlock DockPanel.Dock="Left" Text="构建类型" VerticalAlignment="Center"/>
+            <ComboBox x:Name="cmbBuildType" Margin="24,0,0,0">
+              <ComboBoxItem Content="正式包 · Release"/><ComboBoxItem Content="调试包 · Debug（仅本地）"/>
+            </ComboBox>
+          </DockPanel>
+          <Border Height="1" Background="{StaticResource Line}" Margin="0,19"/>
+          <TextBlock Text="维护工具" FontWeight="SemiBold" Margin="0,0,0,11"/>
+          <StackPanel Orientation="Horizontal">
+            <Button x:Name="btnArchive" Content="补归档" ToolTip="校验并归档已有的正式包"/>
+            <Button x:Name="btnBumpOnly" Content="仅改版本号" Margin="9,0" ToolTip="只修改工程的版本号和版本代码"/>
+            <Button x:Name="btnCleanGradle" Content="清理 Gradle 锁"/>
+          </StackPanel>
+          <Button x:Name="btnSaveConfig" Style="{StaticResource Primary}" Content="保存设置" Margin="0,23,0,0"/>
+        </StackPanel>
+      </Border>
+    </Grid>
+    <Grid x:Name="pnlQr" Background="#70231D41" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
+      <Border Width="428" Style="{StaticResource Card}" VerticalAlignment="Center" Padding="21,17,21,22">
+        <StackPanel>
+          <DockPanel>
+            <Button x:Name="btnCloseQr" DockPanel.Dock="Right" Content="✕" Style="{StaticResource Quiet}" ToolTip="关闭二维码"/>
+            <TextBlock x:Name="txtQrTitle" Style="{StaticResource Heading}" TextTrimming="CharacterEllipsis"/>
+          </DockPanel>
+          <TextBlock Text="使用手机扫码下载 APK" HorizontalAlignment="Center" Margin="0,9,0,2"/>
+          <Image x:Name="qrImage" Stretch="Uniform" RenderOptions.BitmapScalingMode="NearestNeighbor" SnapsToDevicePixels="True" Margin="0,4"/>
+          <TextBlock x:Name="txtQrInfo" Style="{StaticResource Sub}" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+          <TextBox x:Name="txtQrUrl" IsReadOnly="True" TextWrapping="Wrap" FontFamily="Consolas" Foreground="#73718B" Background="#F7F7FC" Padding="9,7" FontSize="12" Margin="0,12,0,14" MaxHeight="65" VerticalScrollBarVisibility="Auto"/>
+          <UniformGrid Rows="1">
+            <Button x:Name="btnQrLink" Content="复制直链" Margin="0,0,6,0"/>
+            <Button x:Name="btnCopyQr" Content="复制图片" Margin="3,0"/>
+            <Button x:Name="btnSaveQr" Content="保存 PNG" Margin="6,0,0,0" Style="{StaticResource Primary}"/>
+          </UniformGrid>
+        </StackPanel>
+      </Border>
+    </Grid>
+  </Grid>
+</Window>

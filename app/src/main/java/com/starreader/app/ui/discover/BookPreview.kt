@@ -69,7 +69,8 @@ internal fun PreviewDialog(entry: BrowsingHistoryEntity, close: () -> Unit) {
             } else {
                 val source = repo.getLegadoSource(entry.sourceUrl) ?: error("原书源已删除")
                 if (toc.isEmpty()) {
-                    val info = runCatching { service.loadBookInfo(source, entry.url) }.getOrNull()
+                    val info = if (LightNovelSource.supports(source)) null else
+                        runCatching { service.loadBookInfo(source, entry.url) }.getOrNull()
                     toc = service.loadToc(source, info?.bookUrl?.ifBlank { entry.url } ?: entry.url)
                 }
                 count = toc.size
@@ -92,7 +93,19 @@ internal fun PreviewDialog(entry: BrowsingHistoryEntity, close: () -> Unit) {
                 error?.let { TextButton(onClick = { attempt++ }) { Text("$it · 重试") } }
                 val paragraphs = remember(text) { text.lines().filter { it.isNotBlank() }.flatMap { it.chunked(1800) } }
                 LazyColumn(Modifier.weight(1f), state = scroll, contentPadding = PaddingValues(vertical = 16.dp)) {
-                    items(paragraphs) { Text(it, fontSize = 18.sp, lineHeight = 30.sp, modifier = Modifier.padding(bottom = 8.dp)) }
+                    items(paragraphs) { line ->
+                        if (entry.sourceUrl == EsjZone.SITE && line.startsWith("[[img:http") && line.endsWith("]]")) {
+                            coil.compose.AsyncImage(
+                                model = coil.request.ImageRequest.Builder(app)
+                                    .data(line.removePrefix("[[img:").removeSuffix("]]"))
+                                    .addHeader("Referer", EsjZone.SITE + "/").build(),
+                                contentDescription = "章节插图",
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                            )
+                        } else {
+                            Text(line, fontSize = 18.sp, lineHeight = 30.sp, modifier = Modifier.padding(bottom = 8.dp))
+                        }
+                    }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(enabled = !loading && index > 0, onClick = { index-- }) { Text("上一章") }
