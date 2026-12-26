@@ -7,13 +7,20 @@ on:
   workflow_dispatch:
     inputs:
       mac_host:
-        description: "Mac 构建环境。遇到 GitHub 排队失败时可切换，iPhone 真机包均为 arm64"
+        description: "模拟器 Mac 环境。遇到资源排队时可切换"
         type: choice
         options:
           - macos-26
           - macos-26-intel
           - macos-15
         default: macos-26
+      device_host:
+        description: "真机包构建环境。使用大内存 Intel Mac 交叉编译 arm64"
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-15-intel
+        default: macos-26-intel
       attach_ipa:
         type: boolean
         description: "仅在开启仓库开关且已有匹配的安卓 Release 时附加 iOS 自签包"
@@ -74,7 +81,7 @@ jobs:
           retention-days: 7
 
   ios:
-    name: iOS / simulator + device
+    name: iOS / simulator
     # Prefer native arm64, keep Intel as a separate capacity pool. Only allow known runner labels.
     runs-on: ${{ inputs.mac_host == 'macos-15' && 'macos-15' || inputs.mac_host == 'macos-26-intel' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 110
@@ -142,26 +149,70 @@ jobs:
           if-no-files-found: ignore
           overwrite: true
           retention-days: 1
+      - name: Upload simulator app and version metadata
+        uses: actions/upload-artifact@v7
+        with:
+          name: simulator-app-${{ github.sha }}
+          overwrite: true
+          path: |
+            build/mobile/Info.plist
+            build/mobile/StarReader-Simulator.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  device:
+    name: iOS / arm64 device
+    # The Kotlin/Native release optimizer needs more heap than our simulator job.
+    # Use a fresh 14 GB Intel host. Kotlin and Xcode still target iPhone arm64.
+    runs-on: ${{ inputs.device_host == 'macos-15-intel' && 'macos-15-intel' || 'macos-26-intel' }}
+    timeout-minutes: 110
+    env:
+      GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx9216m -Dorg.gradle.workers.max=1 -Dorg.gradle.project.kotlin.native.jvmArgs=-Xmx9216m
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Verify the Gradle distribution on macOS
+        run: bash tools/mobile/ci-gradle.sh
+      - name: Restore Kotlin Native compiler and dependency caches
+        uses: actions/cache/restore@v5
+        id: native
+        with:
+          path: ~/.konan
+          key: konan-device-${{ runner.os }}-${{ runner.arch }}-xcode26.2-${{ hashFiles('shared/build.gradle.kts', 'shared/gradle.properties') }}
       - name: Compile and verify the iPhone arm64 package
         run: bash tools/mobile/verify-ios.sh device
-      - name: Simulator build, unsigned device IPA and version metadata
+      - name: Upload unsigned device IPA and version metadata
         uses: actions/upload-artifact@v7
         with:
           name: ios-${{ github.sha }}
           overwrite: true
-          path: build/mobile/*
+          path: |
+            build/mobile/StarReader-unsigned.ipa
+            build/mobile/DeviceInfo.plist
           if-no-files-found: error
           retention-days: 7
+      - name: Cache native compiler for subsequent builds
+        if: steps.native.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.konan
+          key: ${{ steps.native.outputs.cache-primary-key }}
 
   mobile:
     name: Paired mobile build
     if: always()
-    needs: [android, ios]
+    needs: [android, ios, device]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require both builds for the same revision
-        if: needs.android.result != 'success' || needs.ios.result != 'success'
+        if: needs.android.result != 'success' || needs.ios.result != 'success' || needs.device.result != 'success'
         run: exit 1
       - uses: actions/checkout@v5
         with:
@@ -173,7 +224,7 @@ jobs:
         run: |
           python3 tools/mobile/check.py \
             --android "build/verified/android-debug-$GITHUB_SHA" \
-            --ios "build/verified/ios-$GITHUB_SHA/Info.plist" \
+            --ios "build/verified/simulator-app-$GITHUB_SHA/Info.plist" \
             --ios "build/verified/ios-$GITHUB_SHA/DeviceInfo.plist" \
             --ipa "build/verified/ios-$GITHUB_SHA/StarReader-unsigned.ipa" \
             --receipt build/verified/mobile-receipt.json

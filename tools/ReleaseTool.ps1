@@ -925,6 +925,13 @@ if ($CheckUi) {
     Show-MobileSnapshot ([pscustomobject]@{revision='12345678' * 5; repo='example/reader';runId=10;versionName='2.6.0';versionCode=70;android='success';ios='in_progress';macWait=5;macRun=900;iosStep='启动 iPhone 模拟器';iosStepSeconds=134;paired='waiting';ready=$false})
     if ($txtIosStep.Text -notlike '*2 分 14 秒' -or $txtIosStep.ToolTip -notlike '*15 分*' -or $txtMobileHint.Text -notlike '*自动重试*') { throw '启动与编译计时不应混用' }
     Export-UiCheck 'mac-boot' 894 600
+    $parts = [pscustomobject]@{
+        simulator=[pscustomobject]@{ios='success';macWait=5;macRun=821}
+        device=[pscustomobject]@{ios='in_progress';macWait=11;macRun=904;iosStep='编译并校验真机包';iosStepSeconds=807}
+    }
+    Show-MobileSnapshot ([pscustomobject]@{revision='12345678' * 5; repo='example/reader';runId=11;versionName='2.6.0';versionCode=70;android='success';ios='in_progress';iosParts=$parts;iosFocus='device';macWait=11;macRun=904;iosStep='编译并校验真机包';iosStepSeconds=807;paired='waiting';ready=$false;hasScreens=$true})
+    if ($txtMobileHint.Text -notlike '*模拟器 已通过*真机包 编译*' -or $txtIosStep.ToolTip -notlike '*13 分 41 秒*15 分 04 秒*' -or $btnMobileDownload.IsEnabled -or !$btnMobileScreens.IsEnabled) { throw '两台 Mac 的进度或附件不可混用' }
+    Export-UiCheck 'mobile-parallel'
     Show-MobileSnapshot ([pscustomobject]@{revision='12345678' * 5; repo='example/reader';runId=9;versionName='2.6.0';versionCode=70;android='success';ios='queued';macWait=366;paired='waiting';ready=$false})
     if ($txtIosStep.Text -notlike '*6 分 06 秒*' -or $txtMobileHint.Text -notlike '*尚未开始*') { throw '排队被计入了编译时长' }
     Export-UiCheck 'mac-queue' 894 600

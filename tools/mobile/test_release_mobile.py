@@ -213,6 +213,46 @@ class PairTest(unittest.TestCase):
         job.update(steps=None, runner_id=0, conclusion="cancelled")
         self.assertEqual(mobile.apple_times(job), {"macUnassigned": True, "macWait": 2121})
 
+    def test_split_mac_jobs_do_not_unlock_download_until_both_pass(self):
+        jobs = [dict(name=mobile.JOB_NAMES[key], status="completed", conclusion="success")
+                for key in ("android", "paired")]
+        sim = dict(name=mobile.IOS_PARTS["simulator"], status="completed", conclusion="success",
+                   steps=[{"name": "iPhone simulator screenshots", "conclusion": "success"}])
+        device = dict(name=mobile.IOS_PARTS["device"], status="in_progress", conclusion=None,
+                      steps=[{"name": "Compile and verify the iPhone arm64 package", "status": "in_progress"}])
+        self.gh.artifacts.append(dict(name="iphone-screens-" + REV, expired=False))
+        original = self.gh.get
+
+        def get(path, **query):
+            return {"jobs": jobs} if path.endswith("/jobs") else original(path, **query)
+
+        with patch.object(self.gh, "get", get):
+            jobs.append(sim)
+            partial = mobile.snapshot(self.gh)
+            self.assertTrue(partial["hasScreens"])
+            self.assertFalse(partial["ready"])
+            self.assertEqual(partial["ios"], "waiting")
+            jobs.append(device)
+            running = mobile.snapshot(self.gh)
+            self.assertTrue(running["hasScreens"])
+            self.assertFalse(running["ready"])
+            self.assertEqual(running["iosFocus"], "device")
+            self.assertEqual(running["iosStep"], "编译并校验真机包")
+            self.assertEqual(running["iosParts"]["simulator"]["ios"], "success")
+            device.update(status="completed", conclusion="success", steps=[])
+            self.assertTrue(mobile.snapshot(self.gh)["ready"])
+            jobs.remove(sim)
+            self.assertFalse(mobile.snapshot(self.gh)["ready"])
+
+    def test_device_failure_is_visible_during_simulator_test(self):
+        sim = dict(status="in_progress", conclusion=None, steps=[])
+        device = dict(status="completed", conclusion="failure",
+                      steps=[{"name": "Compile and verify the iPhone arm64 package", "conclusion": "failure"}])
+        state = mobile.apple_summary({mobile.IOS_PARTS["simulator"]: sim, mobile.IOS_PARTS["device"]: device})
+        self.assertEqual(state["iosFocus"], "device")
+        self.assertEqual(state["ios"], "failure")
+        self.assertIn("真机包", state["iosFailure"])
+
     def test_apple_job_phase_is_reported(self):
         job = dict(name=mobile.JOB_NAMES["ios"], status="in_progress", conclusion=None,
                    steps=[{"name": "Compile and verify the iPhone arm64 package", "status": "in_progress"}])

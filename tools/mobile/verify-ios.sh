@@ -69,9 +69,10 @@ if [[ "$phase" = all || "$phase" = simulator ]]; then
   xcrun simctl install "$device" "$simapp"
   cp "$evidence/shelf.png" "$out/iPhone.png"
   cp "$simapp/Info.plist" "$out/Info.plist"
+  python3 tools/mobile/check.py --ios "$out/Info.plist"
   ditto -c -k --keepParent "$simapp" "$out/StarReader-Simulator.zip"
-  # Reclaim simulator memory on disposable hosted runners before the release linker starts.
-  if [[ "${GITHUB_ACTIONS:-}" = true ]]; then xcrun simctl shutdown "$device" || true; fi
+  # Only shut down the selected simulator on a disposable hosted runner.
+  if [[ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]]; then xcrun simctl shutdown "$device" || true; fi
 fi
 
 if [[ "$phase" = all || "$phase" = device ]]; then
@@ -86,5 +87,5 @@ if [[ "$phase" = all || "$phase" = device ]]; then
   mkdir "$stage/Payload"
   ditto "$deviceapp" "$stage/Payload/StarReader.app"
   ditto -c -k --norsrc --keepParent "$stage/Payload" "$out/StarReader-unsigned.ipa"
-  python3 tools/mobile/check.py --ios "$out/Info.plist" --ios "$out/DeviceInfo.plist" --ipa "$out/StarReader-unsigned.ipa"
+  python3 tools/mobile/check.py --ios "$out/DeviceInfo.plist" --ipa "$out/StarReader-unsigned.ipa"
 fi

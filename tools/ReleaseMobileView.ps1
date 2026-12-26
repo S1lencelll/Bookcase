@@ -39,6 +39,27 @@ function Format-MobileDuration([long]$Seconds) {
     return ('{0} 分 {1:00} 秒' -f [math]::Floor($Seconds / 60), ($Seconds % 60))
 }
 
+function Format-AppleJob($Job, [string]$Label, [switch]$Detailed) {
+    $phase = switch ($Job.ios) {
+        'in_progress' { if ($Job.iosStep) { $Job.iosStep } else { '准备中' } }
+        'success' { '已通过' }
+        'failure' { '未通过' }
+        'timed_out' { '已超时' }
+        'cancelled' { '已取消' }
+        'skipped' { '已跳过' }
+        default { '排队中' }
+    }
+    if ($phase -eq '编译并校验真机包') { $phase = '编译和校验中' }
+    if ($phase -eq '启动 iPhone 模拟器') { $phase = '启动中' }
+    $line = "$Label $phase"
+    if ($Detailed) {
+        if ($null -ne $Job.macWait) { $line += '   排队 ' + (Format-MobileDuration $Job.macWait) }
+        if ($null -ne $Job.macRun) { $line += '   运行 ' + (Format-MobileDuration $Job.macRun) }
+        if ($null -ne $Job.iosStepSeconds) { $line += '   当前步骤 ' + (Format-MobileDuration $Job.iosStepSeconds) }
+    }
+    return $line
+}
+
 function Show-MobileSnapshot($Info) {
     $script:mobileRefresh.Stop()
     $script:mobileResult = $Info
@@ -65,6 +86,18 @@ function Show-MobileSnapshot($Info) {
         $txtIosStep.Text += '  ·  ' + (Format-MobileDuration $Info.iosStepSeconds)
     }
     if ($awaitingMac -and $null -ne $Info.macWait) { $txtIosStep.Text += '  ·  ' + (Format-MobileDuration $Info.macWait) }
+    if ($Info.iosParts) {
+        $sim = $Info.iosParts.simulator
+        $dev = $Info.iosParts.device
+        $txtIosStep.ToolTip = (Format-AppleJob $sim '模拟器' -Detailed) + "`n" + (Format-AppleJob $dev '真机包' -Detailed)
+        if ($Info.ios -eq 'success') {
+            $txtIosStep.Text = "模拟器 $(Format-MobileDuration $sim.macRun)  ·  真机包 $(Format-MobileDuration $dev.macRun)"
+        } elseif ($awaitingMac) {
+            $which = if ($Info.iosFocus -eq 'device') { '真机包' } else { '模拟器' }
+            $txtIosStep.Text = "$which 排队中"
+            if ($null -ne $Info.macWait) { $txtIosStep.Text += '  ·  ' + (Format-MobileDuration $Info.macWait) }
+        }
+    }
     Set-MobileJob $statePair $dotPair $Info.paired
     $btnMobileScreens.IsEnabled = [bool]$Info.hasScreens -and !$script:running
     $btnMobileDownload.IsEnabled = [bool]$Info.ready -and !$script:running
@@ -83,6 +116,11 @@ function Show-MobileSnapshot($Info) {
     elseif ($Info.iosFailure) { $Info.iosFailure }
     elseif ($Info.state -in 'cancelled','timed_out','failure','action_required' -or $Info.android -eq 'failure' -or $Info.ios -eq 'failure') {
         '本次构建未通过。请查看 Actions 日志，修复后重新运行。'
+    } elseif ($Info.iosParts -and $Info.ios -ne 'success') {
+        $progress = (Format-AppleJob $sim '模拟器') + '   /   ' + (Format-AppleJob $dev '真机包')
+        if ($Info.hasScreens) { $progress + '。可以先查看 iPhone 截图。' }
+        elseif ($Info.iosStep -eq '启动 iPhone 模拟器') { $progress + '。启动异常时自动重试一次。' }
+        else { $progress + '。两项均通过后执行双端校验。' }
     } elseif ($awaitingMac) { 'iOS 还在排队，尚未开始编译。本页会自动刷新，无需重新提交。' }
     elseif ($Info.iosStep -eq '启动 iPhone 模拟器') { '正在初始化云端模拟器，首次启动需要几分钟。启动超时会自动重试一次。' }
     elseif ($Info.hasScreens) { '模拟器截图已就绪，等待双端校验时可以先查看界面。' }

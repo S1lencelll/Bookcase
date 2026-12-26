@@ -55,7 +55,7 @@ Android 和 iOS 使用 Kotlin 和 Compose Multiplatform，共用书架、发现�
 
 自己编译的调试包与发布版使用不同签名。切换安装来源前，请先备份书架、进度和笔记。
 
-**iOS**　若 [Releases](https://github.com/S1lencelll/Bookcase/releases) 中有 `StarReader-v*-unsigned.ipa`，可直接下载该文件用于个人签名。若只有 APK，登录 GitHub 后在 [双端构建](https://github.com/S1lencelll/Bookcase/actions/workflows/mobile.yml) 中打开主分支上一次成功的构建，下载 `ios-` 开头的附件。解压后的 `StarReader-unsigned.ipa` 需要自行签名安装，`StarReader-Simulator.zip` 仅供 Mac 模拟器使用。`iphone-screens-` 附件展示同一次构建在模拟器上的实际界面，使用离线示例数据。新版本仍需重新签名安装。
+**iOS**　若 [Releases](https://github.com/S1lencelll/Bookcase/releases) 中有 `StarReader-v*-unsigned.ipa`，可直接下载该文件用于个人签名。若只有 APK，登录 GitHub 后在 [双端构建](https://github.com/S1lencelll/Bookcase/actions/workflows/mobile.yml) 中打开主分支上一次成功的构建，下载 `ios-` 开头的附件。解压后的 `StarReader-unsigned.ipa` 需要自行签名安装，`simulator-app-` 附件中的 `StarReader-Simulator.zip` 仅供 Mac 模拟器使用。`iphone-screens-` 附件展示同一次构建在模拟器上的实际界面，使用离线示例数据。新版本仍需重新签名安装。
 
 ## 本地构建
 

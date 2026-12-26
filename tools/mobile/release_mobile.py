@@ -30,6 +30,7 @@ CLEAN_PATHS = ("app", "shared", "iosApp", ".github", "tools/mobile", "gradle",
                "gradlew", "gradlew.bat", "gradle.properties", "build.gradle.kts", "settings.gradle.kts")
 JOB_NAMES = {"android": "Android / shared", "ios": "iOS / simulator + device", "paired": "Paired mobile build"}
 
+IOS_PARTS = {"simulator": "iOS / simulator", "device": "iOS / arm64 device"}
 IOS_STEPS = {
     "Verify the Gradle distribution on macOS": "准备构建环境",
     "Restore Kotlin Native compiler and dependency caches": "恢复编译缓存",
@@ -44,6 +45,8 @@ IOS_STEPS = {
     "iPhone simulator screenshots": "上传模拟器截图",
     "Compile and verify the iPhone arm64 package": "编译并校验真机包",
     "Simulator build, unsigned device IPA and version metadata": "上传 iOS 附件",
+    "Upload simulator app and version metadata": "上传模拟器附件",
+    "Upload unsigned device IPA and version metadata": "上传 IPA",
 }
 
 
@@ -218,6 +221,53 @@ def apple_times(job):
     return times
 
 
+def apple_job(job):
+    if not job:
+        return {"ios": "waiting"}
+    result = dict(ios=job["conclusion"] or job["status"])
+    result.update(apple_times(job))
+    result["screensDone"] = any(
+        s.get("name") == "iPhone simulator screenshots" and s.get("conclusion") == "success"
+        for s in (job.get("steps") or [])
+    )
+    step = next((s for s in (job.get("steps") or []) if s.get("conclusion") in ("failure", "timed_out") or
+                 s.get("status") == "in_progress"), None)
+    if step and step["name"] in IOS_STEPS:
+        result["iosStep"] = IOS_STEPS[step["name"]]
+        started = action_time(step.get("started_at"))
+        if started:
+            end = action_time(step.get("completed_at")) or action_time(job.get("completed_at")) or datetime.now(timezone.utc)
+            result["iosStepSeconds"] = max(0, int((end - started).total_seconds()))
+        if job["conclusion"] in ("failure", "timed_out"):
+            result["iosFailure"] = {
+                "Boot the iPhone simulator": "iPhone 模拟器启动失败，尚未进入界面测试。请换一台 Mac 重新构建。",
+                "Test the iPhone interface and capture screenshots": "iPhone 界面测试或截图未通过，请查看 Actions 的测试日志与诊断截图。",
+                "Compile and verify the iPhone arm64 package": "iPhone 真机包编译或校验失败，请查看 Actions 的设备构建日志。",
+            }.get(step["name"], f"iOS 在「{result['iosStep']}」阶段未通过，请查看 Actions 日志。")
+    return result
+
+
+def apple_summary(by_name):
+    # Keep existing builds readable. A split build needs both Mac jobs, even
+    # when one has not been assigned a runner or is missing from the API.
+    if not any(name in by_name for name in IOS_PARTS.values()):
+        return apple_job(by_name.get(JOB_NAMES["ios"]))
+    parts = {key: apple_job(by_name.get(name)) for key, name in IOS_PARTS.items()}
+    priority = ("failure", "timed_out", "cancelled", "skipped", "in_progress", "queued", "pending", "waiting")
+
+    def rank(job):
+        state = job["ios"]
+        if state == "success":
+            return len(priority) + 1
+        return priority.index(state) if state in priority else len(priority)
+
+    # The compact card leads with a failure, then a running job, then any
+    # pending job. Do not add the durations of two parallel jobs together.
+    focus = min(parts, key=lambda key: rank(parts[key]))
+    return dict(parts[focus], iosFocus=focus, iosParts=parts,
+                screensDone=parts["simulator"].get("screensDone", False))
+
+
 def snapshot(gh, revision=None, run_id=None):
     revision = revision or gh.main()
     version = gh.get("/contents/" + VERSION_FILE, ref=revision)
@@ -233,29 +283,13 @@ def snapshot(gh, revision=None, run_id=None):
     rid = int(run["id"])
     result.update(runId=rid, state=run["conclusion"] or run["status"])
     jobs = gh.get(f"/actions/runs/{rid}/jobs", per_page=100)["jobs"]
-    screens_done = False
-    for key, name in JOB_NAMES.items():
-        job = next((job for job in jobs if job["name"] == name), None)
+    by_name = {job["name"]: job for job in jobs}
+    for key in ("android", "paired"):
+        job = by_name.get(JOB_NAMES[key])
         if job:
             result[key] = job["conclusion"] or job["status"]
-            if key == "ios":
-                result.update(apple_times(job))
-                screens_done = any(s.get("name") == "iPhone simulator screenshots" and
-                                   s.get("conclusion") == "success" for s in (job.get("steps") or []))
-                step = next((s for s in (job.get("steps") or []) if s.get("conclusion") in ("failure", "timed_out") or
-                             s.get("status") == "in_progress"), None)
-                if step and step["name"] in IOS_STEPS:
-                    result["iosStep"] = IOS_STEPS[step["name"]]
-                    started = action_time(step.get("started_at"))
-                    if started:
-                        end = action_time(step.get("completed_at")) or action_time(job.get("completed_at")) or datetime.now(timezone.utc)
-                        result["iosStepSeconds"] = max(0, int((end - started).total_seconds()))
-                    if job["conclusion"] in ("failure", "timed_out"):
-                        result["iosFailure"] = {
-                            "Boot the iPhone simulator": "iPhone 模拟器启动失败，尚未进入界面测试。请换一台 Mac 重新构建。",
-                            "Test the iPhone interface and capture screenshots": "iPhone 界面测试或截图未通过，请查看 Actions 的测试日志与诊断截图。",
-                            "Compile and verify the iPhone arm64 package": "iPhone 真机包编译或校验失败，请查看 Actions 的设备构建日志。",
-                        }.get(step["name"], f"iOS 在「{result['iosStep']}」阶段未通过，请查看 Actions 日志。")
+    result.update(apple_summary(by_name))
+    screens_done = result.pop("screensDone", False)
     passed = result["state"] == "success" and all(result[key] == "success" for key in JOB_NAMES)
     if passed or screens_done:
         rows = gh.get(f"/actions/runs/{rid}/artifacts", per_page=100)["artifacts"]
