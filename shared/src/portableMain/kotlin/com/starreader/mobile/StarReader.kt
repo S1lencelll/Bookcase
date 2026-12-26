@@ -96,7 +96,11 @@ internal fun StarShell(a: LibraryState) {
                         a.fatal.isNotBlank() -> StarEmptyState(Icons.Rounded.Warning,"书架未打开",a.fatal,Modifier.align(Alignment.Center))
                         r != null -> key(r.nonce) { ReadingRoom(a,r) }
                         else -> Scaffold(
-                            containerColor=colors.background,contentWindowInsets=WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical),
+                            containerColor=colors.background,
+                            // ShelfContent draws its gradient under the status bar and insets the grid itself.
+                            contentWindowInsets=WindowInsets.safeDrawing.only(
+                                if (a.page == Panel.SHELF) WindowInsetsSides.Bottom else WindowInsetsSides.Vertical
+                            ),
                             bottomBar = {
                                 if (root) Column {
                                     MainMusic(a)

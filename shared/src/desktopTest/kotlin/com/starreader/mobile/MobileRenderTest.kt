@@ -104,6 +104,7 @@ class MobileRenderTest {
                 app.page=Panel.CIRCLE
                 capture("login",360,736)
                 app.vault.connect("https://readers.example.org","fixture","offline")
+                checkScreenNavigation(app)
                 for(panel in Panel.entries) {
                     app.page=panel
                     capture(panel.name.lowercase(),360,736)

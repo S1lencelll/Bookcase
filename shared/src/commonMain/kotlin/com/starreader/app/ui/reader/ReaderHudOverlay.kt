@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -72,6 +73,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import com.starreader.app.ui.components.StarSegmentedPill
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -598,13 +600,22 @@ fun DualColorTocSheet(
         }
     }
 
-    val initialListIndex = remember(displayEntries, currentChapterIndex) {
-        val idx = displayEntries.indexOfFirst { it is TocEntry.ChapterRow && it.chapter.chapterIndex == currentChapterIndex }
-        (idx - 2).coerceAtLeast(0)
+    // Only the initial view opens near the current chapter. A new order/filter must not
+    // inherit the old keyed list's scroll anchor or its partially clipped accessibility frames.
+    var startAtCurrent by remember { mutableStateOf(true) }
+    val listState = key(reversed, mode, query) {
+        val first = remember {
+            if (startAtCurrent) {
+                val row = displayEntries.indexOfFirst {
+                    it is TocEntry.ChapterRow && it.chapter.chapterIndex == currentChapterIndex
+                }
+                (row - 2).coerceAtLeast(0)
+            } else 0
+        }
+        rememberLazyListState(initialFirstVisibleItemIndex = first)
     }
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialListIndex)
 
-    LaunchedEffect(locate, displayEntries) {
+    LaunchedEffect(locate, displayEntries, listState) {
         if (locate) {
             val row = displayEntries.indexOfFirst { it is TocEntry.ChapterRow && it.chapter.chapterIndex == currentChapterIndex }
             if (row >= 0) listState.animateScrollToItem((row - 2).coerceAtLeast(0))
@@ -696,8 +707,7 @@ fun DualColorTocSheet(
                 }
                 IconButton(onClick = {
                     reversed = !reversed
-                    // A keyed LazyColumn otherwise follows the old first chapter to the other end.
-                    listState.requestScrollToItem(0)
+                    startAtCurrent = false
                 }) {
                     Icon(
                         Icons.AutoMirrored.Filled.Sort,
@@ -711,13 +721,13 @@ fun DualColorTocSheet(
             val seen = remember(chapters,visited) { chapters.count { it.chapterIndex in visited } }
             StarSegmentedPill(
                 listOf("全部", "未读 ${chapters.size - seen}", "读过 $seen"),
-                mode, { mode = it; listState.requestScrollToItem(0) }, dark = isDark
+                mode, { mode = it; startAtCurrent = false }, dark = isDark
             )
 
             // 章节搜索栏
             TextField(
                 value = query,
-                onValueChange = { query = it; listState.requestScrollToItem(0) },
+                onValueChange = { query = it; startAtCurrent = false },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 8.dp),
@@ -725,7 +735,7 @@ fun DualColorTocSheet(
                 singleLine = true,
                 trailingIcon = {
                     if (query.isNotEmpty()) {
-                        IconButton(onClick = { query = ""; listState.requestScrollToItem(0) }) {
+                        IconButton(onClick = { query = ""; startAtCurrent = false }) {
                             Icon(Icons.Filled.Close, contentDescription = "清除", modifier = Modifier.size(18.dp))
                         }
                     }
@@ -839,6 +849,7 @@ fun DualColorTocSheet(
                                         }
                                         .semantics { stateDescription = if (isCurrent) "正在阅读" else if (isRead) "读过" else "未读" }
                                         .clickable { onSelect(chapter.chapterIndex) }
+                                        .heightIn(min = 48.dp)
                                         .padding(horizontal = 12.dp, vertical = 13.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -851,7 +862,7 @@ fun DualColorTocSheet(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Filled.Check,
-                                            contentDescription = "正在阅读",
+                                            contentDescription = null, // The row already announces this state alongside its title.
                                             tint = Color.White,
                                             modifier = Modifier.size(13.dp)
                                         )
@@ -887,6 +898,7 @@ fun DualColorTocSheet(
                                         .clip(RoundedCornerShape(12.dp))
                                         .semantics { stateDescription = if (isCurrent) "正在阅读" else if (isRead) "读过" else "未读" }
                                         .clickable { onSelect(chapter.chapterIndex) }
+                                        .heightIn(min = 48.dp)
                                         .padding(horizontal = 12.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {

@@ -6,6 +6,22 @@ import tempfile
 import time
 
 
+class BootFailure(Exception):
+    pass
+
+
+def check_result(code, last):
+    # Xcode 26.2 can exit 0 even for a terminal "Data Migration Failed".
+    # "Device already booted" also exits 0 and has no terminal progress line.
+    if code:
+        raise BootFailure(f"simctl exited {code}")
+    for index, line in enumerate(last):
+        if "isTerminal=YES" in line and "Finished" not in last[index + 1:]:
+            raise BootFailure("simctl did not finish startup: " + " ".join(last[index:index + 2]))
+    if last and last[-1].lower().endswith("failed"):
+        raise BootFailure(last[-1])
+
+
 def wait_until_ready(device, seconds):
     # simctl prints a block every second during data migration. Only repeat
     # the latest status periodically, including on timeout, to keep CI logs useful.
@@ -28,8 +44,7 @@ def wait_until_ready(device, seconds):
                     last = [row.strip() for row in tail.decode("utf-8", "replace").splitlines() if row.strip()]
                     print(f"iPhone boot {int(time.monotonic() - start)}s: {' '.join(last[-3:])}", flush=True)
                     if code is not None:
-                        if code:
-                            raise subprocess.CalledProcessError(code, proc.args)
+                        check_result(code, last)
                         return
             finally:
                 if proc.poll() is None:
@@ -45,7 +60,7 @@ def boot(device, *, hosted):
         try:
             wait_until_ready(device, timeout)
             return
-        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as ex:
+        except (subprocess.TimeoutExpired, BootFailure) as ex:
             if attempt == len(attempts):
                 raise SystemExit(f"iPhone simulator failed to boot before UI tests: {ex}") from ex
             print(f"::warning::Simulator startup failed ({ex}). Retrying once without erasing data.", flush=True)

@@ -57,8 +57,23 @@ final class StarReaderUITests: XCTestCase {
         showMenu()
         tap("目录")
         tap("正倒序")
-        tap("第10章")
+        let chapter = label("第10章")
+        XCTAssertTrue(waitFor(chapter, in: app, timeout: 18, name: "第10章"))
+        // A recycled cell can briefly exist while clipped by the list's top edge.
+        // Require a full touch target before tapping, and verify the actual reader below.
+        let deadline = Date().addingTimeInterval(8)
+        while (!chapter.isHittable || chapter.frame.height < 44) && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        }
+        guard chapter.isHittable, chapter.frame.height >= 44 else {
+            capture("diagnostic-current")
+            print("Chapter row unavailable: \(chapter.debugDescription)")
+            XCTFail("Chapter 10 does not have a full, tappable row after reversing the list")
+            return
+        }
+        chapter.tap()
         XCTAssertTrue(label("正倒序").waitForNonExistence(timeout: 10))
+        XCTAssertTrue(appears("第10章", 15))
         XCTAssertTrue(appears("海面升起", 15))
         showMenu()
         tap("目录")

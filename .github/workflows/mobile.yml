@@ -95,8 +95,11 @@ jobs:
         with:
           path: ~/.konan
           key: konan-${{ runner.os }}-${{ runner.arch }}-xcode26.2-${{ hashFiles('shared/build.gradle.kts', 'shared/gradle.properties') }}
-      - name: Build the Kotlin simulator test binary
-        run: bash tools/mobile/verify-ios.sh test-binary
+      - name: Compile Kotlin simulator test sources
+        run: bash tools/mobile/verify-ios.sh test-sources
+      - name: Run Kotlin tests on the iPhone simulator
+        timeout-minutes: 25
+        run: bash tools/mobile/verify-ios.sh tests
       - name: Link the simulator framework
         run: bash tools/mobile/verify-ios.sh framework
       - name: Cache native compiler for subsequent builds
@@ -115,14 +118,11 @@ jobs:
       - name: Boot the iPhone simulator
         timeout-minutes: 14
         run: bash tools/mobile/verify-ios.sh boot
-      - name: Run Kotlin tests on the iPhone simulator
-        timeout-minutes: 12
-        run: bash tools/mobile/verify-ios.sh tests
       - name: Test the iPhone interface and capture screenshots
         id: simulator
         run: bash tools/mobile/verify-ios.sh simulator
       - name: iPhone simulator screenshots
-        if: always() && steps.simulator.outcome != 'skipped'
+        if: always() && steps.simulator.outcome != 'skipped' && hashFiles('build/phone-evidence/index.html') != ''
         uses: actions/upload-artifact@v7
         with:
           name: iphone-screens-${{ github.sha }}
@@ -138,7 +138,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: simulator-failure-${{ github.sha }}
-          path: build/phone-evidence/diagnostic-*.png
+          path: build/phone-evidence/*.png
           if-no-files-found: ignore
           overwrite: true
           retention-days: 1

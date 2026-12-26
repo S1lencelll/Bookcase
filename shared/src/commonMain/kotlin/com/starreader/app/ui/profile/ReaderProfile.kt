@@ -36,8 +36,12 @@ internal fun ReaderProfile(
     NightCard(Modifier.fillMaxWidth(),stars=42,seed=66) {
         Column(Modifier.padding(16.dp)){
             Row(Modifier.heightIn(min=66.dp), verticalAlignment=Alignment.CenterVertically){
-                Row(Modifier.weight(1f).clickable(onClick=edit),verticalAlignment=Alignment.CenterVertically){
-                    if(joined) avatar() else Box(Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(StarTokens.AccentGradient),
+                Row(Modifier.weight(1f).clickable(onClickLabel=if(joined) "编辑书圈名片" else null, onClick=edit),
+                    verticalAlignment=Alignment.CenterVertically) {
+                    // The adjacent nickname already identifies the reader. An image label would
+                    // otherwise replace the entire card's text for VoiceOver after the photo loads.
+                    if (joined) Box(Modifier.clearAndSetSemantics { }) { avatar() }
+                    else Box(Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(StarTokens.AccentGradient),
                         contentAlignment=Alignment.Center) { Icon(Icons.AutoMirrored.Rounded.MenuBook,null,tint=Color.White) }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)){

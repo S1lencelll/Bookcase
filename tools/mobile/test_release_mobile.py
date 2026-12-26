@@ -251,6 +251,14 @@ class PairTest(unittest.TestCase):
                 mobile.wait_for_ci(self.gh, REV, timeout=2)
             self.assertFalse(self.gh.records)
 
+    def test_simulator_reports_migration_failure_despite_success_exit(self):
+        boot_simulator.check_result(0, ["Status=4294967295, isTerminal=YES, Elapsed=01:40.", "Finished"])
+        boot_simulator.check_result(0, ["Device already booted, nothing to do."])
+        with self.assertRaisesRegex(boot_simulator.BootFailure, "Data Migration Failed"):
+            boot_simulator.check_result(0, ["Status=3, isTerminal=YES, Elapsed=03:40.", "Data Migration Failed"])
+        with self.assertRaises(boot_simulator.BootFailure):
+            boot_simulator.check_result(1, ["Finished"])
+
     def test_hung_boot_process_is_terminated(self):
         with patch.object(boot_simulator.subprocess, "Popen") as start:
             proc = start.return_value.__enter__.return_value
@@ -271,7 +279,7 @@ class PairTest(unittest.TestCase):
     @patch("builtins.print")
     def test_boot_fails_closed_without_restarting_a_developer_device(self, _log):
         for hosted in (True, False):
-            error = boot_simulator.subprocess.CalledProcessError(1, "simctl")
+            error = boot_simulator.BootFailure("simctl exited 1")
             with patch.object(boot_simulator, "wait_until_ready", side_effect=error) as wait, \
                     patch.object(boot_simulator.subprocess, "run") as stop, self.assertRaises(SystemExit):
                 boot_simulator.boot("the-phone", hosted=hosted)
