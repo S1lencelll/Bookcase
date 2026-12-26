@@ -36,6 +36,11 @@ function Test-ApkLink([string]$Link, [string]$Repo) {
         '/releases/download/(?!\.\.?/)[a-z0-9._~%+-]+/[^/?#\\\s]+\.apk\z')
 }
 
+function Test-IpaLink([string]$Link, [string]$Repo, [string]$Tag) {
+    if (!(Test-ReleaseRepo $Repo) -or $Tag -cnotmatch '^v[0-9]+\.[0-9]+(\.[0-9]+)?\z') { return $false }
+    return $Link -ceq "https://github.com/$Repo/releases/download/$Tag/StarReader-$Tag-unsigned.ipa"
+}
+
 function Save-ArchiveSnapshot($Directory, $Meta, [string]$PublishedRepo = '') {
     try {
         $dir = Join-Path $Directory 'history'
@@ -98,6 +103,22 @@ function ConvertTo-ReleaseRow($Item, [string]$Repo) {
     }
 }
 
+function ConvertTo-IpaRow($Item, [string]$Repo) {
+    if ($Item.draft -or !$Item.published_at) { return }
+    $tag = [string]$Item.tag_name
+    $items = @($Item.assets | Where-Object {
+        $_.state -eq 'uploaded' -and $_.size -gt 0 -and $_.name -ceq "StarReader-$tag-unsigned.ipa" -and
+        (Test-IpaLink $_.browser_download_url $Repo $tag)
+    })
+    if ($items.Count -ne 1) { return }
+    $asset = $items[0]
+    [pscustomobject]@{
+        Version = $tag.Substring(1); Date = ([datetime]$Item.published_at).ToUniversalTime().ToString('o')
+        Bytes = [long]$asset.size; Count = [long]$asset.download_count; Notes = [string]$Item.body
+        Url = $asset.browser_download_url; Tag = $tag; Asset = [string]$asset.name
+    }
+}
+
 function Get-GitHubStats([string]$Repo, [string]$Token, [scriptblock]$ReadPage) {
     if (!(Test-ReleaseRepo $Repo)) { throw '仓库格式应为 owner/repo。' }
     $client = $null
@@ -133,6 +154,7 @@ function Get-GitHubStats([string]$Repo, [string]$Token, [scriptblock]$ReadPage) 
             }
         }
         $rows = [Collections.Generic.List[object]]::new()
+        $ios = [Collections.Generic.List[object]]::new()
         $seen = @{}
         $page = 0
         do {
@@ -147,9 +169,11 @@ function Get-GitHubStats([string]$Repo, [string]$Token, [scriptblock]$ReadPage) 
                 $seen[$item.id] = $true
                 $row = ConvertTo-ReleaseRow $item $Repo
                 if ($row) { $rows.Add($row) }
+                $ipa = ConvertTo-IpaRow $item $Repo
+                if ($ipa) { $ios.Add($ipa) }
             }
         } while ($n -eq 100)
-        [pscustomobject]@{Repo=$Repo; AsOf=[datetime]::UtcNow.ToString('o'); Rows=$rows.ToArray()}
+        [pscustomobject]@{Repo=$Repo; AsOf=[datetime]::UtcNow.ToString('o'); Rows=$rows.ToArray(); IosRows=$ios.ToArray()}
     } finally {
         if ($client) { $client.Dispose() }
     }
@@ -165,15 +189,17 @@ function Format-Downloads($Count) {
     return ('{0:N0}' -f $Count)
 }
 
-function Get-ReleaseHistory([string]$Directory, [string]$Repo, $Stats) {
+function Get-ReleaseHistory([string]$Directory, [string]$Repo, $Stats, [switch]$Ios) {
     $remote = @{}
     $result = [Collections.Generic.List[object]]::new()
     if ($Stats -and $Stats.Repo -eq $Repo) {
-        foreach ($row in $Stats.Rows) {
+        $source = if ($Ios) { $Stats.IosRows } else { $Stats.Rows }
+        foreach ($row in $source) {
             $result.Add($row)
             $remote[$row.Version] = $row
         }
     }
+    if (!$Ios) {
     $latest = Read-ReleaseJson (Join-Path $Directory 'version.json')
     foreach ($file in (Get-ChildItem -LiteralPath $Directory -File -Filter 'StarReader-v*.apk' -ErrorAction SilentlyContinue)) {
         if ($file.Name -notmatch '^StarReader-v(\d+\.\d+(?:\.\d+)?)\.apk$') { continue }
@@ -195,6 +221,7 @@ function Get-ReleaseHistory([string]$Directory, [string]$Repo, $Stats) {
             $row | Add-Member NoteProperty Code $meta.versionCode -Force
             if (!$row.Notes) { $row.Notes = $meta.releaseNotes }
         }
+    }
     }
     $peak = 0L
     foreach ($row in $result) { if ($row.Count -gt $peak) { $peak = $row.Count } }

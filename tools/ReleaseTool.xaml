@@ -206,8 +206,9 @@
       <Border DockPanel.Dock="Top" Background="White" BorderThickness="0,0,0,1" BorderBrush="{StaticResource Line}" Padding="24,14">
         <DockPanel LastChildFill="False">
           <Image x:Name="brandIcon" Width="39" Height="39" Margin="0,0,10,0" RenderOptions.BitmapScalingMode="HighQuality"/>
-          <TextBlock VerticalAlignment="Center" Text="星阅发版台" FontSize="19" FontWeight="Bold" Margin="0,0,32,0"/>
+          <TextBlock VerticalAlignment="Center" Text="星阅发版台" FontSize="19" FontWeight="Bold" Margin="0,0,17,0"/>
           <RadioButton x:Name="navRelease" GroupName="pages" Content="准备发布" Style="{StaticResource Nav}" IsChecked="True"/>
+          <RadioButton x:Name="navMobile" GroupName="pages" Content="双端构建" Style="{StaticResource Nav}" Margin="4,0,0,0"/>
           <RadioButton x:Name="navHistory" GroupName="pages" Content="版本历史" Style="{StaticResource Nav}" Margin="4,0"/>
           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
             <Button x:Name="btnOpenReleases" Style="{StaticResource Quiet}"><StackPanel Orientation="Horizontal"><Path Margin="0,0,7,0" VerticalAlignment="Center" Stroke="#55546D" StrokeThickness="1.3" StrokeLineJoin="Round" Data="M0,12 V0 H6 L8,2 H15 V12 Z M0,5 H15"/><TextBlock Text="归档目录"/></StackPanel></Button>
@@ -321,12 +322,17 @@
                         </Border>
                         <TextBlock Style="{StaticResource Heading}" Text="发布选项"/>
                       </DockPanel>
-                      <UniformGrid Margin="0,13,0,5" Rows="1">
+                      <UniformGrid Margin="0,9,0,4" Rows="1">
                         <RadioButton x:Name="chkGithub" Content="发布到 GitHub" GroupName="dest" Style="{StaticResource Nav}" Padding="5,9" IsChecked="True"/>
                         <RadioButton x:Name="chkLocalOnly" Content="仅本地打包" GroupName="dest" Style="{StaticResource Nav}" Padding="5,9"/>
                       </UniformGrid>
-                      <TextBlock x:Name="txtDestination" Style="{StaticResource Sub}" Margin="2,3,0,11" TextTrimming="CharacterEllipsis"/>
-                      <Border Height="1" Background="{StaticResource Line}" Margin="0,0,0,6"/>
+                      <TextBlock x:Name="txtDestination" Style="{StaticResource Sub}" Margin="2,3,0,8" TextTrimming="CharacterEllipsis"/>
+                      <Border Background="#F3F0FF" CornerRadius="8" Margin="0,0,0,4" Padding="9,1">
+                        <DockPanel>
+                          <TextBlock DockPanel.Dock="Right" Text="APK  +  IPA" FontFamily="Segoe UI" FontWeight="SemiBold" Foreground="#6748D8" FontSize="12" VerticalAlignment="Center"/>
+                          <CheckBox x:Name="chkDual" Foreground="#5037B1" Content="同时发布 iOS" ToolTip="提交共享版本号到 main，等待两端构建完成后一起发布。需要 Python 3.10+、Git 及 GitHub 授权。"/>
+                        </DockPanel>
+                      </Border>
                       <UniformGrid Columns="2">
                         <CheckBox x:Name="chkSkipBuild" Content="重用已归档包" ToolTip="按 version.json 校验正式包后重传，跳过编译"/>
                         <CheckBox x:Name="chkTests" Content="构建前跑单测"/>
@@ -343,12 +349,90 @@
             </DockPanel>
           </Grid>
         </DockPanel>
+        <DockPanel x:Name="mobilePage" Visibility="Collapsed">
+          <DockPanel DockPanel.Dock="Top" Margin="2,0,0,14">
+            <Button x:Name="btnMobileRefresh" DockPanel.Dock="Right" Style="{StaticResource Primary}" Padding="15,9">
+              <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xE72C;"/><TextBlock Text="刷新状态"/></StackPanel>
+            </Button>
+            <Button x:Name="btnMobileActions" DockPanel.Dock="Right" Content="查看 Actions  ↗" Margin="0,0,9,0"/>
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Style="{StaticResource Heading}" Text="双端构建"/>
+              <TextBlock x:Name="txtMobileRepo" Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis" MaxWidth="298" Margin="14,0,0,0"/>
+            </StackPanel>
+          </DockPanel>
+          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel>
+              <Border Background="{StaticResource Night}" CornerRadius="16">
+                <Grid>
+                  <Border Background="{StaticResource Sky}" Margin="0,0,14,0" Width="254" HorizontalAlignment="Right" Opacity="0.87"/>
+                  <StackPanel Margin="23,17,20,18">
+                    <TextBlock Text="GITHUB ACTIONS     /     MAIN" Foreground="#DED5FF" FontFamily="Segoe UI" FontWeight="SemiBold" FontSize="12"/>
+                    <TextBlock x:Name="txtMobileBuild" Text="读取主分支构建" Foreground="White" FontSize="25" FontWeight="SemiBold" Margin="0,4"/>
+                    <TextBlock x:Name="txtMobileCommit" Text="刷新查看云端版本和提交" Foreground="#E2DFF9" FontSize="13"/>
+                  </StackPanel>
+                </Grid>
+              </Border>
+              <UniformGrid Rows="1" Margin="0,14,0,14">
+                <Border Style="{StaticResource Card}" Padding="18,15" Margin="0,0,9,0">
+                  <StackPanel>
+                    <DockPanel>
+                      <Ellipse x:Name="dotAndroid" Width="9" Height="9" DockPanel.Dock="Right" Fill="#C0BBD9"/>
+                      <TextBlock Foreground="#52506B" FontWeight="SemiBold" Text="Android"/>
+                    </DockPanel>
+                    <TextBlock x:Name="stateAndroid" Text="等待查询" FontSize="20" FontWeight="SemiBold" Margin="0,6,0,4"/>
+                    <TextBlock Style="{StaticResource Sub}" Text="调试包 · 版本与回归测试"/>
+                  </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}" Padding="18,15" Margin="5,0">
+                  <StackPanel>
+                    <DockPanel>
+                      <Ellipse x:Name="dotIos" Width="9" Height="9" DockPanel.Dock="Right" Fill="#C0BBD9"/>
+                      <TextBlock Foreground="#52506B" FontWeight="SemiBold" Text="iOS"/>
+                    </DockPanel>
+                    <TextBlock x:Name="stateIos" Text="等待查询" FontSize="20" FontWeight="SemiBold" Margin="0,6,0,4"/>
+                    <TextBlock Style="{StaticResource Sub}" Text="模拟器测试 · 真机编译"/>
+                  </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}" Padding="18,15" Margin="9,0,0,0">
+                  <StackPanel>
+                    <DockPanel>
+                      <Ellipse x:Name="dotPair" Width="9" Height="9" DockPanel.Dock="Right" Fill="#C0BBD9"/>
+                      <TextBlock Foreground="#52506B" FontWeight="SemiBold" Text="双端校验"/>
+                    </DockPanel>
+                    <TextBlock x:Name="statePair" Text="等待查询" FontSize="20" FontWeight="SemiBold" Margin="0,6,0,4"/>
+                    <TextBlock Style="{StaticResource Sub}" Text="版本号 · 构建号 · 文件摘要"/>
+                  </StackPanel>
+                </Border>
+              </UniformGrid>
+              <Border Style="{StaticResource Card}" Padding="21,18">
+                <DockPanel>
+                  <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+                    <DockPanel>
+                      <TextBlock x:Name="txtMobileTime" DockPanel.Dock="Right" Style="{StaticResource Sub}"/>
+                      <TextBlock Style="{StaticResource Heading}" Text="iPhone 真机包"/>
+                    </DockPanel>
+                    <TextBlock x:Name="txtMobileHint" Text="构建通过后可下载未签名 IPA。" TextWrapping="Wrap" Margin="0,9,0,2" FontSize="13" Foreground="#514F70"/>
+                    <TextBlock Style="{StaticResource Sub}" TextWrapping="Wrap" Text="下载只会保存到本地。安装或更新前需要个人签名，续签时请保持应用标识和签名团队一致。"/>
+                  </StackPanel>
+                  <DockPanel>
+                    <Button x:Name="btnMobileDownload" DockPanel.Dock="Left" Content="下载并校验 IPA" Style="{StaticResource Primary}" IsEnabled="False" Padding="18,9"/>
+                    <Button x:Name="btnMobileFolder" DockPanel.Dock="Left" Content="打开所在文件夹" Margin="8,0,12,0" Visibility="Collapsed"/>
+                    <TextBlock x:Name="txtMobileFile" Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis"/>
+                  </DockPanel>
+                </DockPanel>
+              </Border>
+              <TextBlock Style="{StaticResource Sub}" Margin="3,13,0,3" TextWrapping="Wrap" Text="发布两端时，在「准备发布」勾选「同时发布 iOS」。只有正式 APK、未签名 IPA 和更新清单全部校验通过后才会公开。"/>
+            </StackPanel>
+          </ScrollViewer>
+        </DockPanel>
         <DockPanel x:Name="historyPage" Visibility="Collapsed">
           <DockPanel DockPanel.Dock="Top" Margin="2,0,0,14">
-            <Button DockPanel.Dock="Right" x:Name="btnRefreshStats" ToolTip="从 GitHub 获取已发布 APK 的下载次数，保留上次成功结果" Style="{StaticResource Primary}" Padding="16,9">
+            <Button DockPanel.Dock="Right" x:Name="btnRefreshStats" ToolTip="从 GitHub 分别获取已发布 APK 和 IPA 的下载次数，保留上次成功结果" Style="{StaticResource Primary}" Padding="16,9">
               <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xE72C;"/><TextBlock Text="刷新 GitHub"/></StackPanel>
             </Button>
             <TextBlock Style="{StaticResource Heading}" Text="版本历史" Margin="0,0,14,0"/>
+            <RadioButton x:Name="historyApk" GroupName="historyOs" Content="Android" Style="{StaticResource Nav}" Padding="13,8" IsChecked="True"/>
+            <RadioButton x:Name="historyIos" GroupName="historyOs" Content="iOS" Style="{StaticResource Nav}" Padding="13,8" Margin="2,0,14,0"/>
             <TextBlock x:Name="txtSync" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0"/>
           </DockPanel>
           <UniformGrid DockPanel.Dock="Top" Margin="0,0,0,15" Rows="1">
@@ -356,7 +440,7 @@
               <Grid>
                 <Border Background="{StaticResource Sky}" HorizontalAlignment="Right" Width="158" Margin="0,3,5,0"/>
                 <StackPanel Margin="18,13">
-                  <TextBlock Style="{StaticResource Sub}" Text="累计 APK 下载" Foreground="#E0D9FF"/>
+                  <TextBlock Style="{StaticResource Sub}" x:Name="totalLabel" Text="累计 APK 下载" Foreground="#E0D9FF"/>
                   <TextBlock x:Name="txtTotal" Style="{StaticResource Metric}" Foreground="White"/>
                   <TextBlock x:Name="txtTotalHint" Style="{StaticResource Sub}" Foreground="#E0D9FF"/>
                 </StackPanel>
@@ -511,7 +595,7 @@
             <Button x:Name="btnCloseQr" DockPanel.Dock="Right" Content="✕" Style="{StaticResource Quiet}" ToolTip="关闭二维码"/>
             <TextBlock x:Name="txtQrTitle" Style="{StaticResource Heading}" TextTrimming="CharacterEllipsis"/>
           </DockPanel>
-          <TextBlock Text="使用手机扫码下载 APK" HorizontalAlignment="Center" Margin="0,9,0,2"/>
+          <TextBlock x:Name="txtQrHint" Text="使用手机扫码下载 APK" HorizontalAlignment="Center" Margin="0,9,0,2"/>
           <Image x:Name="qrImage" Stretch="Uniform" RenderOptions.BitmapScalingMode="NearestNeighbor" SnapsToDevicePixels="True" Margin="0,4"/>
           <TextBlock x:Name="txtQrInfo" Style="{StaticResource Sub}" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis"/>
           <TextBox x:Name="txtQrUrl" IsReadOnly="True" TextWrapping="Wrap" FontFamily="Consolas" Foreground="#73718B" Background="#F7F7FC" Padding="9,7" FontSize="12" Margin="0,12,0,14" MaxHeight="65" VerticalScrollBarVisibility="Auto"/>

@@ -2,7 +2,10 @@
 function Update-Comparison {
     $selected = $lstVersions.SelectedItem
     $base = $cmbBase.SelectedItem
-    $btnHistoryQr.IsEnabled = Test-ApkLink $selected.Url $txtRepo.Text.Trim()
+    $iosView = [bool]$historyIos.IsChecked
+    $btnHistoryQr.IsEnabled = if ($iosView) { Test-IpaLink $selected.Url $txtRepo.Text.Trim() $selected.Tag }
+        else { Test-ApkLink $selected.Url $txtRepo.Text.Trim() }
+    $btnHistoryQr.Content = if ($iosView) { 'IPA 下载码' } else { '安装二维码' }
     $cmbBase.IsEnabled = $cmbBase.Items.Count -gt 0
     $txtSelected.Text = '暂无版本'
     $txtLeftHeading.Text = '对比版'
@@ -13,6 +16,10 @@ function Update-Comparison {
     $txtBaseNotes.Text = '暂无可对比版本'
     $txtReleaseNotes.Text = '归档正式包或刷新 GitHub 后可查看版本记录。'
     $txtStatsHint.Text = '仅已发布的 GitHub APK 可生成安装二维码。'
+    if ($iosView) {
+        $txtStatsHint.Text = '统计已公开的真机 IPA 下载次数。安装和更新需要个人签名。'
+        $txtReleaseNotes.Text = '暂无已发布的 iOS 版本。刷新 GitHub 获取最新记录，测试包请前往「双端构建」。'
+    }
     if (!$selected) { return }
     $txtSelected.Text = "$($selected.Tag)  ·  $($selected.DateLabel)"
     $txtSelected.ToolTip = "$($selected.Asset) · $($selected.Origin)"
@@ -40,6 +47,7 @@ function Update-Comparison {
     }
     $txtBaseNotes.ScrollToHome()
     $txtReleaseNotes.ScrollToHome()
+    if ($iosView) { return }
     $txtStatsHint.Text = if (!$btnHistoryQr.IsEnabled) {
         '未确认此版有可下载的 APK。请刷新 GitHub，缺少统计时用「—」显示。'
     } else { '从对比版到所选版，括号内为差值。下载次数合计全部 APK，二维码对应主安装包。' }
@@ -65,13 +73,17 @@ function Set-CompareOptions([string]$Preferred = '') {
 function Show-HistoryData($Stats, [string]$SelectTag = '') {
     $repo = $txtRepo.Text.Trim()
     if ($Stats -and $Stats.Repo -ne $repo) { $Stats = $null }
-    $rows = @(Get-ReleaseHistory $script:releaseDir $repo $Stats)
+    $iosView = [bool]$historyIos.IsChecked
+    $totalLabel.Text = if ($iosView) { '累计 IPA 下载' } else { '累计 APK 下载' }
+    if ($iosView -and $Stats -and !($Stats.PSObject.Properties.Name -contains 'IosRows')) { $Stats = $null }
+    $rows = @(Get-ReleaseHistory $script:releaseDir $repo $Stats -Ios:$iosView)
     $online = @($rows | Where-Object { $null -ne $_.Count })
     $txtVersions.Text = "全部版本  ·  $($rows.Count)"
     $txtTotal.Text = $txtRecent.Text = $txtTop.Text = '—'
     $txtRecentHint.Text = $txtTopHint.Text = '尚无统计'
     $txtTotalHint.Text = '刷新 GitHub 获取下载量'
     $txtSync.Text = "$repo  ·  本地归档"
+    if ($iosView) { $txtSync.Text = "$repo  ·  请刷新 GitHub 获取 IPA 下载量" }
     if ($Stats) {
         $asOf = ([datetime]$Stats.AsOf).ToLocalTime().ToString('yyyy-MM-dd HH:mm')
         $txtSync.Text = "$repo  ·  更新于 $asOf"
@@ -189,7 +201,8 @@ function Save-Png($Bitmap, [string]$Path) {
 
 function Show-InstallQr([string]$Url, [string]$Tag, [string]$Repo) {
     try {
-        if (!(Test-ApkLink $Url $Repo)) { throw 'Missing APK URL' }
+        $ipa = Test-IpaLink $Url $Repo $Tag
+        if (!$ipa -and !(Test-ApkLink $Url $Repo)) { throw 'Missing asset URL' }
         if (!('StarReader.ReleaseQr' -as [type])) { Add-Type -Path (Join-Path $ScriptDir 'ReleaseQr.cs') }
         $width = 0
         $pixels = [StarReader.ReleaseQr]::Pixels(([Uri]$Url).AbsoluteUri, 8, [ref]$width)
@@ -198,10 +211,12 @@ function Show-InstallQr([string]$Url, [string]$Tag, [string]$Repo) {
         $qrImage.Source = $image
         $modules = $width / 8
         $qrImage.Width = $qrImage.Height = [Math]::Floor(285 / $modules) * $modules
-        $txtQrTitle.Text = "星阅  $Tag  ·  安装二维码"
+        $txtQrTitle.Text = if ($ipa) { "星阅  $Tag  ·  iOS 下载" } else { "星阅  $Tag  ·  安装二维码" }
+        $txtQrHint.Text = if ($ipa) { '扫码下载 IPA · 需个人签名后安装' } else { '使用手机扫码下载 APK' }
         $txtQrUrl.Text = ([Uri]$Url).AbsoluteUri
         $txtQrInfo.Text = "GitHub  ·  $Repo"
         $script:qrName = 'StarReader-' + ($Tag -replace '[^a-zA-Z0-9_.-]', '_') + '-QR.png'
+        if ($ipa) { $script:qrName = 'StarReader-' + $Tag + '-IPA-QR.png' }
         $pnlQr.Visibility = 'Visible'
         $workspace.IsEnabled = $false
         [void]$btnCloseQr.Focus()
@@ -216,6 +231,8 @@ function Close-InstallQr {
     $workspace.IsEnabled = $true
 }
 
+$historyApk.Add_Checked({ Read-History })
+$historyIos.Add_Checked({ Read-History })
 $navHistory.Add_Checked({
     $releasePage.Visibility = 'Collapsed'
     $historyPage.Visibility = 'Visible'
@@ -232,7 +249,7 @@ $btnHistoryQr.Add_Click({ Show-InstallQr $lstVersions.SelectedItem.Url $lstVersi
 $btnSuccessQr.Add_Click({ Show-InstallQr $script:lastApkUrl "v$($script:activeVersion)" $script:activeRepo })
 $btnCloseQr.Add_Click({ Close-InstallQr })
 $btnQrLink.Add_Click({
-    try { [Windows.Clipboard]::SetText($txtQrUrl.Text); $txtQrInfo.Text = 'APK 下载直链已复制' }
+    try { [Windows.Clipboard]::SetText($txtQrUrl.Text); $txtQrInfo.Text = '下载直链已复制' }
     catch { $txtQrInfo.Text = '剪贴板正忙，请重试' }
 })
 $btnCopyQr.Add_Click({

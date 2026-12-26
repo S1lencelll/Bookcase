@@ -19,7 +19,9 @@ $apk = [pscustomobject]@{name='StarReader-v2.4.10.apk';state='uploaded';size=10;
 $secondary = @{name='secondary.APK';state='uploaded';size=99;download_count=3}
 $other = @{name='version.json';state='uploaded';size=20;download_count=900}
 $incomplete = @{name='failed.apk';state='starter';size=0;download_count=800}
-$sample = [pscustomobject]@{id=100;published_at='2025-02-01T12:00:00Z';tag_name='v2.4.10';draft=$false;body='历史日志';assets=@($other,$secondary,$apk,$incomplete)}
+$ipaUrl = "https://github.com/$repo/releases/download/v2.4.10/StarReader-v2.4.10-unsigned.ipa"
+$ipa = @{name='StarReader-v2.4.10-unsigned.ipa';state='uploaded';size=40;download_count=51;browser_download_url=$ipaUrl}
+$sample = [pscustomobject]@{id=100;published_at='2025-02-01T12:00:00Z';tag_name='v2.4.10';draft=$false;body='历史日志';assets=@($other,$secondary,$apk,$incomplete,$ipa)}
 $stats = Get-GitHubStats $repo '' {
     param($n)
     if ($n -eq 1) {
@@ -30,6 +32,12 @@ $stats = Get-GitHubStats $repo '' {
         ConvertTo-Json -InputObject @($sample,$second,@{id=102;assets=@($other);tag_name='v3.0.0';published_at='2025-01-25'}) -Depth 6 -Compress
     } else { throw 'Unexpected pagination' }
 }
+Assert-History ($stats.IosRows.Count -eq 1 -and $stats.IosRows[0].Count -eq 51 -and $stats.IosRows[0].Bytes -eq 40) 'Independent IPA counts'
+Assert-History (Test-IpaLink $ipaUrl $repo 'v2.4.10') 'IPA URL'
+Assert-History (!(Test-IpaLink ($ipaUrl + '?key=test') $repo 'v2.4.10')) 'Signed URL rejected'
+Assert-History (!(Test-IpaLink $ipaUrl $repo 'v2.4.11')) 'Other version rejected'
+Assert-History (!(Test-IpaLink $ipaUrl 'other/repo' 'v2.4.10')) 'Other repository rejected'
+Assert-History (!(Test-ApkLink $ipaUrl $repo)) 'Platform mismatch rejected'
 Assert-History ($stats.Rows.Count -eq 2) 'Pagination or duplicates'
 Assert-History ($stats.Rows[0].Count -eq 10 -and $stats.Rows[0].Url -eq $url -and $stats.Rows[0].Bytes -eq 10) 'APK aggregation or main asset'
 Assert-History ($stats.Rows[1].Count -eq 0 -and (Format-Downloads $stats.Rows[1].Count) -eq '0') 'Zero downloads must be visible'
@@ -38,6 +46,8 @@ Assert-History ((Get-GitHubStats $repo '' { ConvertTo-Json -InputObject @($sampl
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('StarReader-history-' + [guid]::NewGuid().ToString('N'))
 try {
     [void][IO.Directory]::CreateDirectory($dir)
+    $iosRows = @(Get-ReleaseHistory $dir $repo $stats -Ios)
+    Assert-History ($iosRows.Count -eq 1 -and $iosRows[0].DownloadsLabel -eq '51' -and $iosRows[0].Url -eq $ipaUrl) 'iOS comparison'
     $file = Join-Path $dir 'StarReader-v2.4.10.apk'
     $versionFile = Join-Path $dir 'version.json'
     [IO.File]::WriteAllBytes($file, [byte[]]::new(10))

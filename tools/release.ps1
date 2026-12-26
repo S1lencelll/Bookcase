@@ -6,7 +6,11 @@
     1) 自动把 mobile-version.xcconfig 里的双端版本改成指定版本，构建号自增 1
     2) 自动探测 JDK 21 与 Gradle 8.9，构建 APK（默认 release 签名包）
     3) 计算 SHA-256 与文件大小，输出到 releases/ 目录并生成 version.json
-    4) 通过 GitHub REST API 直接创建/更新 Release 并上传 APK（无需安装 gh CLI）
+    4) 默认上传 APK 和版本清单。-Dual 先同步版本文件，等待 GitHub Actions 验证后通过草稿一起发布 APK 和未签名 IPA。
+
+.EXAMPLE
+    .\release.ps1 -Version 2.6.0 -Dual -CheckOnly
+    双端只读预检。正式发布去掉 -CheckOnly。已归档的同一双端任务可加 -SkipBuild 续传。
 
 .EXAMPLE
     .\release.ps1 -Version 1.1.3 -Notes "修复若干问题"
@@ -48,6 +52,7 @@ param(
     # 手动指定 gradle.bat 路径；留空则自动探测
     [string]$GradlePath = "",
 
+    [switch]$Dual,
     [switch]$BumpOnly,
     [switch]$SkipBuild,
     [switch]$ArchiveOnly,
@@ -74,6 +79,9 @@ if (-not (Test-Path $MobileVersionFile)) {
 }
 
 # 发布与跳过构建都校验已分发版本的签名，避免误上传测试包。
+if ($Dual -and ($Upload -ne 'github' -or $BumpOnly -or $ArchiveOnly -or $BuildType -ne 'release')) {
+    throw '双端发布仅支持 GitHub 正式版。'
+}
 if ($BumpOnly -and ($CheckOnly -or $SkipBuild -or $RunTests)) { throw '仅改版本号不能与预检、重传或测试同时使用。' }
 if ($BuildType -ne 'release' -and ($Upload -ne 'local' -or $SkipBuild)) {
     throw "调试包仅限本地测试，请选择 release 正式签名包。"
@@ -182,10 +190,17 @@ if ($NotesFile -and (Test-Path -LiteralPath $NotesFile)) {
 }
 
 if (!$currentCode -or !$currentName) { throw '无法识别当前项目的版本，请检查 mobile-version.xcconfig。' }
+if ($Dual) {
+    . (Join-Path $ScriptDir 'ReleaseMobile.ps1')
+    Write-Host '[CHECK] 双端模式 · 只读检查 GitHub main、版本和工作流。'
+    $dualParams = @{ repo = $Repo; token = $effectiveToken; version = $Version; resume = [bool]$SkipBuild }
+    $baseRevision = Invoke-MobileReleaseStep 'check' $dualParams
+    Write-Host "[CHECK] 已核对双端代码基线 $baseRevision。正式发布时将先同步版本文件。"
+}
 if ($CheckOnly) {
     Write-Host "[CHECK] 工程版本 v$currentName ($currentCode) · 目标 v$Version · $BuildType · $Upload"
     if (!$Notes.Trim()) { Write-Host '[提示] 未填写更新日志，将使用默认文案。' }
-    if ($Upload -eq 'github') { Write-Host '[CHECK] 仓库和登录方式已配置。预检不会联网验证写入权限。' }
+    if ($Upload -eq 'github' -and !$Dual) { Write-Host '[CHECK] 仓库和登录方式已配置。预检不会联网验证写入权限。' }
     if (!$env:JAVA_HOME -or !(Test-Path -LiteralPath (Join-Path $env:JAVA_HOME 'bin\java.exe'))) {
         if (!(Get-Command java.exe -ErrorAction SilentlyContinue)) { throw '未找到 Java，请配置 JDK。' }
     }
@@ -463,6 +478,13 @@ function Get-HttpErrorDetail($errRecord) {
 }
 
 # ---------- 上传 ----------
+if ($Dual) {
+    $dualParams.base = $baseRevision
+    $dualParams.code = [int]$newCode
+    $dualParams.sha256 = $sha256
+    Invoke-MobileReleaseStep 'release' $dualParams
+    Write-Host '已发布正式 APK、个人签名用 IPA 和安卓更新清单。' -ForegroundColor Green
+} else {
 switch ($Upload) {
     'local' {
         Write-Host ""
@@ -689,6 +711,8 @@ switch ($Upload) {
             }
         }
     }
+}
+
 }
 
 Write-Host ""

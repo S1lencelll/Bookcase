@@ -9,7 +9,30 @@ Android 和 iOS 使用仓库根目录的 `mobile-version.xcconfig`。Android 的
 3. iPhone 需要自签真机 IPA。自己保管签名资料，更新时保持签名团队和应用标识符一致。卸载前先备份书架。GitHub 上的安装包无法静默覆盖 iPhone 上的应用。
 4. 构建附件保留 7 天。CI 默认不发布到 Releases，不使用个人证书、账号、书圈地址或签名口令。
 
-维护者可选用附件发布。仓库变量 `PUBLISH_IOS` 设为 `true`，在主分支手动运行并选中 `attach_ipa`。任务要求同一提交的版本标签、非草稿 Release、对应版本的安卓 APK 及匹配的双端校验记录。条件满足时仅新增未签名 IPA。默认不会写入 Release 或覆盖旧附件。
+## 在 Windows 上一起发版
+
+双击 [启动发版工具.bat](../启动发版工具.bat)。单独发 Android 或本地打包沿用原来的流程。选择「双端构建」只读取主分支状态，可跳到对应的 Actions 任务，或将已验证的 IPA 下载到本机的 `releases/ios/提交号`。这里显示的是主分支构建，正式发布记录在「版本历史」中，Android 和 iOS 分别统计。IPA 下载码只用于取文件。
+
+首次使用双端模式，请准备 Git、Python 3.10+（无额外 Python 依赖）、JDK 21、Android SDK 及本机的正式签名配置。在「发版设置」填写仓库和 GitHub 令牌。查询公开仓库可以不填令牌。下载构建附件需要 Actions 读取权限，正式发布还需要 Contents 读写权限和本机 Git 对 main 的推送权限。发版台的配置保存在本地，请勿分享配置文件。无需上传安卓密钥、Apple ID 或个人证书。
+
+1. 核对准备公开的客户端代码，先自行同步到 main，清空暂存区。发布工具只会提交 `mobile-version.xcconfig`。如果本机有未提交的客户端改动或尚未推送的提交，预检会停止。
+2. 在「准备发布」选正式包、发布到 GitHub，勾选「同时发布 iOS」。填递增的版本号和本版说明，点击「发版预检」。双端预检会读取 GitHub，不写版本文件，也不创建 Release。
+3. 确认发布后，本地构建并验签 APK，再提交版本号，等待同一次 Actions 的 Android、iOS、双端核验全部成功。工具核对 IPA 的提交、版本、构建号、应用标识、设备平台和摘要。APK 来自本地正式签名构建，Actions 的调试包仅用于测试。
+4. 工具将 APK、未签名 IPA 和 `version.json` 上传至同一份 GitHub 草稿，核对三个附件后公开。公开成功才清理对应日志。选择「版本历史 → iOS」查看公开 IPA 的大小、下载量、版本对比和下载码。
+5. 网络中断或等待超时时，保留 `releases` 下的归档和隐藏的 `.paired-v*.json`。确认同一提交的 Actions 已通过，勾选「同时发布 iOS」和「重用已归档包」续传，保持原来的发布说明与强制更新选项。若已更换源码，需要重新构建。中止本地进程不会撤销远端提交或草稿。
+
+也可使用命令行。以下仅做只读预检，移除 `-CheckOnly` 将正式发布。
+
+```powershell
+.\tools\release.ps1 -Version 2.6.0 -Dual -NotesFile .\tools\release-notes.txt -CheckOnly
+```
+
+<details>
+<summary>仅给已有的安卓 Release 补上同一提交的 IPA</summary>
+
+仓库变量 `PUBLISH_IOS` 设为 `true`，在主分支手动运行并选中 `attach_ipa`。任务要求同一提交的版本标签、非草稿 Release、对应版本的安卓 APK 及匹配的双端校验记录。条件满足时仅新增未签名 IPA。默认不会写入 Release 或覆盖旧附件。
+
+</details>
 
 ## 在本地验证
 
@@ -17,6 +40,7 @@ Windows 下把 `./gradlew` 换成 `.\gradlew.bat`。Android 需要 JDK 21 和 An
 
 ```bash
 python3 tools/mobile/check.py
+python3 tools/mobile/test_release_mobile.py
 ./gradlew -p shared compileCommonMainKotlinMetadata desktopTest
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 python3 tools/mobile/check.py --android app/build/outputs/apk/debug
