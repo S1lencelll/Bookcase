@@ -34,7 +34,12 @@
 | 平台 | 从哪里开始 | 更新方式 |
 | --- | --- | --- |
 | Android 8.0+ | [正式版 APK](https://github.com/S1lencelll/Bookcase/releases/latest) | 使用同签名安装包覆盖更新 |
+| Windows x64 · 预览版 | [下载 MSI 安装包](https://github.com/S1lencelll/Bookcase/releases/tag/windows-v2.5.10-preview.1) · [使用说明](https://github.com/S1lencelll/Bookcase/blob/windows-preview/windows/USAGE.txt) | 本地自签，使用同版本或更高版本覆盖安装，保留个人书架 |
 | iOS 16.0+ · 适配中 | [查看双端构建](https://github.com/S1lencelll/Bookcase/actions/workflows/mobile.yml) | 需要下载未签名 IPA 并自行签名，更新后需重新签名 |
+
+Windows 版支持拖入 TXT、Markdown、EPUB、PDF、CBZ 和图片 ZIP，可用快捷键翻页、查找正文、听书并迁移阅读记录。首次联网前可选择仅在本地使用。预览包使用本地开发证书，Windows 可能提示未知发布者。请核对发布页的 SHA-256。
+
+[Windows 源码与构建](https://github.com/S1lencelll/Bookcase/tree/windows-preview/windows) · [Code signing policy](https://github.com/S1lencelll/Bookcase/blob/windows-preview/windows/CODE_SIGNING.md) · [Windows 隐私说明](https://github.com/S1lencelll/Bookcase/blob/windows-preview/windows/PRIVACY.txt)
 
 Android 和 iOS 使用 Kotlin 和 Compose Multiplatform，共用书架、发现、书圈、阅历、我的和主题工坊等界面组件。两端沿用同一版本号，**不会因此自动同步个人数据**。文件授权、听书引擎、视频播放和后台任务由各平台实现，下表以 Android 为例。iOS 的适配范围见[双端开发指南](tools/mobile/README.md)。
 
