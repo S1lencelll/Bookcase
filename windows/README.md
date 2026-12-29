@@ -37,6 +37,8 @@ pwsh -NoProfile -STA -File .\windows\tests\NativeSlider.ps1
 pwsh -NoProfile -File .\windows\tests\InstalledReader.ps1
 ```
 
+桌面测试会查询 Windows 音频输出设备。有设备时，测试通过静音播放验证计时、暂停和恢复。无可用输出时，测试会验证播放请求立即返回设备提示，并检查播放器没有进入播放状态。
+
 第一条检查系统播放器滑条在起点、中间和终点的定位。第二条读取安装包表，验证用户范围、快捷方式和文件关联，通过 Windows Installer 管理解包并逐个比对 SHA-256。它还会在隔离目录启动解出的程序，依次打开两份含中文和空格的样书，复查单实例转发、重复导入及退出保存。测试不会注册或卸载应用。
 
 默认由 WiX 运行 ICE 检查。若构建环境无法运行 ICE，但 Windows Installer 可以管理解包，可向构建命令传入 `-OfflineValidation`，改用上述表结构与文件完整性检查。这个选项无法代替 Windows 实机安装、升级和卸载测试。

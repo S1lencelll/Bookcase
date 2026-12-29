@@ -223,7 +223,7 @@ class WindowsLibraryTest {
         assertTrue(Files.isSameFile(Path.of(uri),p.store.media(track.id).toFile().toPath()))
     }
 
-    @Test fun windowsUserSecretsAndSilentPlayerClock() = deskTest { p,home ->
+    @Test fun windowsUserSecretsAndVoices() = deskTest { p,home ->
         val key="secret-for-fixture"
         val value="本地测试 • "+java.util.UUID.randomUUID()
         assertEquals("",p.bridge.getKey(key))
@@ -235,13 +235,29 @@ class WindowsLibraryTest {
         assertEquals("",p.bridge.getKey(key))
         assertTrue(p.native.call("ping").flag("ok"))
         assertTrue(p.native.call("voices")["items"] is JsonArray)
-        p.bridge.call("studio",json("op" to "play","key" to "stellar_letter","channel" to "music","volume" to 0))
+    }
+
+    @Test fun playerChecksAudioOutputAndSilentClock() = deskTest { p,_ ->
+        val outputs=p.state.audio.send("outputs").getValue("count").jsonPrimitive.int
+        val request=json("op" to "play","key" to "stellar_letter","channel" to "music","volume" to 0)
+        assertTrue(outputs>=0)
+        println("Windows audio output count: $outputs")
+        if(outputs==0) {
+            val failure=assertFailsWith<ReadFailure>{p.bridge.call("studio",request)}
+            assertContains(failure.message.orEmpty(),"音频输出")
+            assertFalse(p.state.audio.send("clock").flag("active"))
+            assertFalse(p.state.audio.send("stop").flag("active"))
+            return@deskTest
+        }
+        assertTrue(p.bridge.call("studio",request).flag("active"))
         try {
             withTimeout(10000) {
                 var stamp=0
                 while(stamp<80) {
                     delay(125)
-                    stamp=p.state.audio.send("clock").int("ms")
+                    val clock=p.state.audio.send("clock")
+                    assertTrue(clock.flag("active"),"Playback stopped before the clock advanced")
+                    stamp=clock.int("ms")
                 }
                 assertTrue(p.state.audio.send("pause").int("duration")>1000)
                 assertFalse(p.state.audio.send("clock").flag("active"))

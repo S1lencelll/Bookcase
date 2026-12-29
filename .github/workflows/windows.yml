@@ -44,7 +44,13 @@ jobs:
           $tool[0].DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - name: Build from this commit, run desktop tests and validate MSI
         run: |
-          ./windows/Build.ps1 -Gradle gradle.bat -OfflineValidation
+          try {
+            ./windows/Build.ps1 -Gradle gradle.bat -OfflineValidation
+          } finally {
+            Get-ChildItem shared/build/test-results/desktopTest -Filter '*WindowsLibraryTest*.xml' -ErrorAction SilentlyContinue |
+              Select-String -Pattern 'Windows audio output count: [0-9]+' |
+              ForEach-Object { $_.Matches[0].Value }
+          }
           ./windows/tests/InstalledReader.ps1 -NoLaunch
           pwsh -NoProfile -STA -File ./windows/tests/NativeSlider.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Native control test failed' }

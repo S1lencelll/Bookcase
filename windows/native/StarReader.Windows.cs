@@ -17,6 +17,8 @@ using System.Windows.Threading;
 using Row = System.Collections.Generic.Dictionary<string, object>;
 
 internal static class NativeServices {
+    [System.Runtime.InteropServices.DllImport("winmm.dll", ExactSpelling = true)]
+    static extern uint waveOutGetNumDevs();
     static Dispatcher ui;
     static StreamWriter output;
     static readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
@@ -56,7 +58,14 @@ internal static class NativeServices {
                 case "speak": Voice.Start(data); break;
                 case "pauseSpeech": Voice.Pause(Flag(data,"paused")); break;
                 case "stopSpeech": Voice.Stop(); break;
-                case "studio": result = Music.Command(data); break;
+                case "studio":
+                    // WPF may accept Play() with no output device and never advance its clock.
+                    var op = Text(data, "op");
+                    if (op == "outputs") result = new { count = waveOutGetNumDevs() };
+                    else if ((op == "play" || op == "resume") && waveOutGetNumDevs() == 0)
+                        result = new { error = "Windows 未检测到可用的音频输出，请连接耳机或扬声器后重试" };
+                    else result = Music.Command(data);
+                    break;
                 case "media": Cinema.Show(data); break;
                 case "ping": result = new { ok = true }; break;
                 default: throw new ArgumentException();
