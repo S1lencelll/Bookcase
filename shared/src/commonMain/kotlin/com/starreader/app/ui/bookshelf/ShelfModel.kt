@@ -91,7 +91,10 @@ internal data class FolderView<out B : ShelfBook>(
     val name: String, val books: List<B>, val isPinned: Boolean,
     val matchCount: Int? = null,
     val look: ShelfLook = ShelfLook()
-)
+) {
+    // Folder membership is immutable for the lifetime of an index.
+    internal val lastRead = books.maxOfOrNull { it.lastReadTimestamp }
+}
 
 // Imported books have an initial timestamp even before the reader opens them.
 // Restored progress can predate the current installation.
@@ -99,7 +102,7 @@ internal val ShelfBook.hasReadingRecord: Boolean
     get() = hasReadingRecord(lastReadTimestamp, addedAt, progressPercent, lastReadChapterIndex, lastReadOffset)
 
 // An online comic may have been at 100% before its latest episode arrived.
-private val ShelfBook.shelfFinished get() = finished && newChapters == 0
+internal val ShelfBook.shelfFinished get() = finished && newChapters == 0
 
 internal data class ShelfResults<B : ShelfBook>(
     val books: List<B>,
@@ -109,7 +112,7 @@ internal data class ShelfResults<B : ShelfBook>(
     val recent get() = continuing.firstOrNull()
 }
 
-private fun ShelfBook.facts() = ShelfFacts(
+internal fun ShelfBook.facts() = ShelfFacts(
     isWebNovel || sourceType == "WEB_COMIC", isComic, isWebNovel,
     lastReadTimestamp, addedAt, progressPercent, lastReadChapterIndex, lastReadOffset,
     chapterCount, charCount, finished, newChapters, groupName.isEmpty()
@@ -134,11 +137,18 @@ internal data class ShelfIndex<B : ShelfBook>(
         val query = state.query.trim()
         val matches = if (query.isEmpty() && state.filter == ShelfFilter.ALL) source
             else source.filter { book ->
-                state.filter.matches(book.facts()) && (query.isEmpty() ||
+                (state.filter == ShelfFilter.ALL || state.filter.matches(book.facts())) && (query.isEmpty() ||
                     book.title.contains(query, ignoreCase = true) || book.author.contains(query, ignoreCase = true))
             }
-        val recent = matches.asSequence().filter { it.hasReadingRecord && !it.shelfFinished }
-            .sortedByDescending { it.lastReadTimestamp }.take(5).toList()
+        // Keep a stable top five. Equal times retain the current manual/title order.
+        val recent = ArrayList<B>(5)
+        for (book in matches) {
+            if (!book.hasReadingRecord || book.shelfFinished) continue
+            if (recent.size == 5 && book.lastReadTimestamp <= recent.last().lastReadTimestamp) continue
+            val index = recent.indexOfFirst { it.lastReadTimestamp < book.lastReadTimestamp }
+            if (recent.size == 5) recent.removeAt(4)
+            if (index < 0) recent.add(book) else recent.add(index, book)
+        }
         if (!state.showFolders) return ShelfResults(matches, emptyList(), recent)
         val visibleFolders = if (state.filter == ShelfFilter.ALL) folders else {
             val counts = matches.groupingBy { it.groupName }.eachCount()
@@ -151,8 +161,8 @@ internal data class ShelfIndex<B : ShelfBook>(
         fun <B : ShelfBook> build(books: List<B>, groups: List<ShelfGroup>, sort: ShelfSort, order: ShelfOrder,
                   offline: Set<Long>, now: Long): ShelfIndex<B> {
             val pinnedFirst = compareByDescending<B> { it.isPinned }
-            val bookRanks = order.books.withIndex().associate { it.value to it.index }
-            val folderRanks = order.folders.withIndex().associate { it.value to it.index }
+            val bookRanks = if (sort == ShelfSort.MANUAL) order.books.withIndex().associate { it.value to it.index } else emptyMap()
+            val folderRanks = if (sort == ShelfSort.MANUAL) order.folders.withIndex().associate { it.value to it.index } else emptyMap()
             val ordered = books.sortedWith(when (sort) {
                 ShelfSort.RECENT -> pinnedFirst.thenByDescending { it.lastReadTimestamp }
                 ShelfSort.TITLE -> pinnedFirst.thenBy { it.title }
@@ -167,14 +177,17 @@ internal data class ShelfIndex<B : ShelfBook>(
             }
             val folderOrder = compareByDescending<FolderView<B>> { it.isPinned }
             val sortedFolders = when (sort) {
-                ShelfSort.RECENT -> folderOrder.thenByDescending { folder ->
-                    folder.books.maxOfOrNull { it.lastReadTimestamp }
-                }.thenBy { it.name }
+                ShelfSort.RECENT -> folderOrder.thenByDescending { it.lastRead }.thenBy { it.name }
                 ShelfSort.TITLE -> folderOrder.thenBy { it.name }
                 ShelfSort.MANUAL -> folderOrder.thenBy { folderRanks[it.name] ?: Int.MAX_VALUE }
             }
-            val smart = SmartShelf.entries.associateWith { group ->
-                ordered.filter { group.matches(it.facts(), it.id in offline, now) }
+            val smart = SmartShelf.entries.associateWith { ArrayList<B>() }
+            for (book in ordered) {
+                val facts = book.facts()
+                val cached = book.id in offline
+                for ((group, matches) in smart) {
+                    if (group.matches(facts, cached, now)) matches.add(book)
+                }
             }
             return ShelfIndex(ordered, folders.sortedWith(sortedFolders), smart)
         }

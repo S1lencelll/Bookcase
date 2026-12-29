@@ -36,6 +36,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.*
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.gestures.awaitEachGesture
 import kotlin.math.roundToInt
 import kotlin.time.TimeSource
@@ -68,7 +71,7 @@ import kotlin.time.TimeSource
         verticalArrangement=Arrangement.spacedBy(15.dp)){
         NightCard(Modifier.fillMaxWidth(),stars=60,seed=18){
             Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
-                Text("✦   S T A R B E A T",style=type.labelLarge,color=Ice)
+                Text("S T A R B E A T",style=type.labelLarge,color=Ice)
                 Text(song.title,style=type.headlineLarge,fontWeight=FontWeight.Bold,color=Color.White)
                 Text(song.artist,color=Lilac)
                 Text("${chart.name}   /   ${chart.bpm} BPM   /   ${chart.notes.size} NOTES",style=type.titleSmall,color=Ice)
@@ -79,8 +82,11 @@ import kotlin.time.TimeSource
         if(score==null){
             StarSegmentedPill(song.charts.map{it.name},difficulty,{difficulty=it})
             StarCaption("四轨演奏")
-            Text("音符落到判定线时，按下对应轨道。长条音符需要按住至尾端。",style=type.bodyMedium,color=colors.onSurfaceVariant)
-            Setting(Icons.Rounded.School,"练习模式",s.practice,"不计入最高成绩"){b->a.studio{it.copy(practice=b)}}
+            PocketMessage(Icons.Rounded.MusicNote,if(a.bridge.desktop) "从左至右按 D、F、J、K 键。长条音符请按住至尾端，空格键暂停。"
+                else "音符落到判定线时，按下对应轨道。长条音符需要按住至尾端。")
+            StarSectionCard {
+                Setting(Icons.Rounded.School,"练习模式",s.practice,"不计入最高成绩"){b->a.studio{it.copy(practice=b)}}
+            }
         }else{
             StarCaption("准确度 ${(score.accuracy*100).roundToInt()/100.0}% · 最大连击 ${score.maxCombo}")
             StarSectionCard{
@@ -100,10 +106,8 @@ import kotlin.time.TimeSource
     if(settings) Sheet("演奏设置",{settings=false}){
         var speed by remember{mutableFloatStateOf(s.speed)}
         var offset by remember{mutableFloatStateOf(s.offset.toFloat())}
-        StarCaption("下落速度 · ${(speed*10).roundToInt()/10.0}")
-        Slider(speed,{speed=it},valueRange=2f..10f)
-        StarCaption("判定偏移 · ${offset.roundToInt()} ms")
-        Slider(offset,{offset=it},valueRange=-250f..250f,steps=99)
+        StarAdjustment("下落速度", "${(speed*10).roundToInt()/10.0}×", speed, {speed=it}, valueRange=2f..10f)
+        StarAdjustment("判定偏移", "${offset.roundToInt()} ms", offset, {offset=it}, valueRange=-250f..250f, steps=99, reference=0f)
         TextButton({speed=5.5f;offset=0f}){Text("恢复默认")}
         Button({a.studio{it.copy(speed=speed,offset=offset.roundToInt())};settings=false},Modifier.fillMaxWidth()){Text("保存")}
     }
@@ -160,7 +164,25 @@ import kotlin.time.TimeSource
             }
         }catch(e:CancellationException){throw e}catch(e:Exception){error=e.notice()}
     }
-    Column(Modifier.fillMaxSize().background(Color(0xff14152d)).padding(12.dp)){
+    val keys=remember { listOf(Key.D,Key.F,Key.J,Key.K) }
+    val pressed=remember { mutableSetOf<Int>() }
+    val focus=remember { FocusRequester() }
+    LaunchedEffect(paused,active) {
+        if(a.bridge.desktop && active && !paused) focus.requestFocus()
+        if(paused) pressed.clear()
+    }
+    val keyboard=if(!a.bridge.desktop) Modifier else Modifier.focusRequester(focus).onPreviewKeyEvent { e ->
+        val lane=keys.indexOf(e.key)
+        if(!active || paused) false
+        else if(e.key==Key.Spacebar && e.type==KeyEventType.KeyDown) { audio.beatPaused=true; true }
+        else if(lane<0) false
+        else {
+            if(e.type==KeyEventType.KeyDown && pressed.add(lane)) engine.down(lane,clock())
+            if(e.type==KeyEventType.KeyUp && pressed.remove(lane)) engine.up(lane,clock())
+            true
+        }
+    }.focusable()
+    Column(Modifier.fillMaxSize().background(StarNight).padding(12.dp).then(keyboard)){
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             IconButton(exit){Icon(Icons.Rounded.Close,"退出演奏",tint=Color.White)}
             Text("微光序曲 · ${chart.name}",Modifier.weight(1f),color=Color.White,style=type.titleMedium)
@@ -206,6 +228,11 @@ import kotlin.time.TimeSource
                     val color=if(n.hold)Gold else if(n.lane==1 || n.lane==2)Lilac else Ice
                     if(n.hold)drawRect(color.copy(.55f),Offset(top,end),Size(w*.88f,(head-end).coerceAtLeast(1f)))
                     drawRoundRect(color,Offset(top,head-6.dp.toPx()),Size(w*.88f,12.dp.toPx()),androidx.compose.ui.geometry.CornerRadius(4.dp.toPx()))
+                }
+            }
+            if(a.bridge.desktop) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom=6.dp)) {
+                listOf("D","F","J","K").forEach { key ->
+                    Text(key,Modifier.weight(1f),color=Ice,fontWeight=FontWeight.Bold,textAlign=TextAlign.Center)
                 }
             }
             if(time-labelTime<540&&!paused)Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){

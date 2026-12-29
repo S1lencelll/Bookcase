@@ -25,55 +25,90 @@ import androidx.compose.ui.unit.*
 import com.starreader.app.ui.components.*
 import com.starreader.app.ui.theme.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 
 
 import kotlinx.serialization.encodeToString
 
-@Composable internal fun CloudScreen(a:LibraryState){
-    val client=a.vault
-    val owner=client.id
-    val scope=rememberCoroutineScope()
-    var action by remember(owner){mutableIntStateOf(0)}
-    var busy by remember(owner){mutableStateOf(false)}
-    var message by remember(owner){mutableStateOf("")}
-    fun sync(upload:Boolean){
-        if(busy)return
-        busy=true
-        message=""
-        scope.launch{
-            val created=mutableListOf<Long>()
-            try {
-                val remote=client.readCloud()
-                val old=withContext(Dispatchers.Default){remote?.let{MirrorBackup.unpack(it.str("payload"))}}
-                ensureActive()
-                val snapshot=a.data
-                if(upload){
-                    val packed=withContext(Dispatchers.Default){MirrorBackup.pack(MirrorBackup.snapshot(snapshot,old,a.store::catalog))}
-                    client.writeCloud(owner,remote,packed)
-                    message="已备份至星光云"
-                }else{
-                    if(old==null)problem("星光云暂无备份")
-                    val merged=withContext(Dispatchers.Default){
-                        MirrorBackup.restore(snapshot,old){id,chapters->
-                            ensureActive()
-                            created+=id
-                            a.store.write(a.store.toc(id),codec.encodeToString(chapters))
-                        }
+/** A login may change while decoding, fingerprinting or writing a catalog. Revert even
+ * an existing book's extended catalog before letting another sync observe it. */
+internal suspend fun LibraryState.restoreCloud(session: CloudSession, snapshot: Library, old: JsonObject): Merged =
+    catalogChanges.withLock {
+        fun validate() {
+            vault.requireSession(session)
+            if (snapshot != data) problem("书架已变化，请重试")
+        }
+        validate()
+        val previous = mutableMapOf<Long, String?>()
+        try {
+            val merged = withContext(Dispatchers.Default) {
+                MirrorBackup.restore(store.forTransfer(snapshot), old, store::catalog) { id, chapters ->
+                    ensureActive()
+                    if (id !in previous) {
+                        previous[id] = if (snapshot.book(id) == null) null else store.read(store.toc(id))
                     }
-                    if(snapshot!=a.data || client.id!=owner)problem("书架或账号已变化，请重试")
-                    a.edit{merged.value}
-                    created.clear()
-                    message="已匹配 ${merged.matched} 本，跳过 ${merged.missed} 本。未匹配的本地书请先导入原文件。"
+                    store.write(store.toc(id), codec.encodeToString(chapters))
                 }
-            }catch(e:CancellationException){throw e}catch(e:Exception){message=e.notice()}
-            finally{
-                if(created.isNotEmpty())withContext(NonCancellable+Dispatchers.Default){created.forEach{id->runCatching{a.store.deleteBook(id)}}}
-                busy=false
+            }
+            validate()
+            edit { merged.value }
+            previous.clear()
+            merged
+        } finally {
+            if (previous.isNotEmpty()) withContext(NonCancellable + Dispatchers.Default) {
+                previous.forEach { (id, contents) ->
+                    runCatching {
+                        if (contents == null) store.deleteBook(id) else store.write(store.toc(id), contents)
+                    }
+                }
             }
         }
     }
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
+
+@Composable internal fun CloudScreen(a:LibraryState){
+    val client=a.vault
+    val session=client.cloudSession
+    val owner=session.owner
+    val scope=rememberCoroutineScope()
+    var action by remember(session){mutableIntStateOf(0)}
+    var busy by remember(session){mutableStateOf(false)}
+    var message by remember(session){mutableStateOf("")}
+    var failed by remember(session){mutableStateOf(false)}
+    fun sync(upload:Boolean){
+        if(busy)return
+        busy=true
+        failed=false
+        message=""
+        scope.launch{
+            try {
+                val remote=client.readCloud(session)
+                val old=withContext(Dispatchers.Default){remote?.let{MirrorBackup.unpack(it.str("payload"))}}
+                ensureActive()
+                client.requireSession(session)
+                val snapshot=a.data
+                if(upload){
+                    val packed=withContext(Dispatchers.Default){
+                        MirrorBackup.pack(MirrorBackup.snapshot(a.store.forTransfer(snapshot),old,a.store::catalog))
+                    }
+                    client.writeCloud(session,remote,packed)
+                    message="已备份至星光云"
+                }else{
+                    if(old==null)problem("星光云暂无备份")
+                    message=a.restoreCloud(session,snapshot,old).summary()
+                }
+            }catch(e:CancellationException){throw e}catch(e:Exception){failed=true;message=e.notice()}
+            finally{busy=false}
+        }
+    }
+    val scroll = rememberScrollState()
+    LaunchedEffect(message) {
+        if(message.isNotBlank()){
+            withFrameNanos { }
+            scroll.scrollTo(scroll.maxValue)
+        }
+    }
+    Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
         NightCard(Modifier.fillMaxWidth(),stars=36,seed=97){
             Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                 Icon(Icons.Rounded.Cloud,null,tint=Color.White,modifier=Modifier.size(32.dp))
@@ -81,14 +116,21 @@ import kotlinx.serialization.encodeToString
                 Text(client.site.ifBlank{"书架、分组与阅读足迹"},style=type.bodyMedium,color=Color.White.copy(.88f))
             }
         }
+        StarSectionCard {
+            Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text("同步内容",style=type.titleMedium)
+                Text("阅读进度、已读章节、书签摘录、分组、阅历和兼容的网络书目录。",style=type.bodyMedium)
+                Text("原书文件、登录凭证和对话记录不会上传。",style=type.bodySmall,color=colors.onSurfaceVariant)
+            }
+        }
         if(owner.isEmpty()) Button({a.panel(Panel.CIRCLE)},Modifier.fillMaxWidth()){Text("去书圈登录")}
         else {
-            Text("同步进度、已读章节、书签摘录、分组、阅历和兼容的网络书目录。原书文件、登录凭证及对话记录不会上传。",style=type.bodyMedium)
-            Text("恢复时会合并已读章节，保留时间较新的进度。请先导入本地原书。",style=type.bodyMedium,color=colors.onSurfaceVariant)
+            PocketMessage(Icons.Rounded.Info,"恢复前请先导入本地原书。恢复时会合并已读章节，保留较新的进度。")
             if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             Button({action=1},Modifier.fillMaxWidth(),enabled=!busy){Text("一键备份到星光云")}
             OutlinedButton({action=2},Modifier.fillMaxWidth(),enabled=!busy){Text("从星光云恢复")}
-            if(message.isNotBlank()) Text(message,style=type.bodyLarge,color=colors.primary)
+            if(message.isNotBlank()) PocketMessage(if(failed)Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                message,error=failed)
         }
     }
     if(action!=0){

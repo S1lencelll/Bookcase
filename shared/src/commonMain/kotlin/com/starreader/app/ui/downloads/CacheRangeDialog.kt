@@ -33,16 +33,16 @@ internal fun CacheRangeDialog(current: Int, total: Int, dismiss: () -> Unit, sta
                     for (size in sizes) {
                         val lo = if (size == 0) 1 else next
                         val hi = if (size == 0) total else minOf(next + size - 1, total)
-                        AssistChip(onClick = { first = lo.toString(); last = hi.toString() },
+                        FilterChip(selected = from == lo && to == hi, onClick = { first = lo.toString(); last = hi.toString() },
                             label = { Text(if (size == 0) "全本" else "$size $unit", fontSize = 12.sp) })
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val keyboard = KeyboardOptions(keyboardType = KeyboardType.Number)
                     OutlinedTextField(first, { first = it.filter(Char::isDigit).take(7) }, Modifier.weight(1f),
-                        label = { Text("起始$unit") }, singleLine = true, keyboardOptions = keyboard)
+                        label = { Text("起始$unit") }, isError = from !in 1..total, singleLine = true, keyboardOptions = keyboard)
                     OutlinedTextField(last, { last = it.filter(Char::isDigit).take(7) }, Modifier.weight(1f),
-                        label = { Text("结束$unit") }, singleLine = true, keyboardOptions = keyboard)
+                        label = { Text("结束$unit") }, isError = to !in from..total, singleLine = true, keyboardOptions = keyboard)
                 }
                 Text(when {
                     !valid -> "请输入 1 到 $total 之间的有效范围。"
@@ -50,7 +50,11 @@ internal fun CacheRangeDialog(current: Int, total: Int, dismiss: () -> Unit, sta
                     pending != null -> "需要下载 $pending $unit · 已跳过 ${to - from + 1 - pending} $unit"
                     else -> "共 ${to - from + 1} $unit，自动跳过已缓存的章节。"
                 },
-                    fontSize = 13.sp, color = if (valid) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+                    modifier = Modifier.fillMaxWidth().background(
+                        if (valid) MaterialTheme.colorScheme.primary.copy(.07f) else MaterialTheme.colorScheme.errorContainer,
+                        MaterialTheme.shapes.medium).padding(12.dp),
+                    fontSize = 13.sp, lineHeight = 19.sp,
+                    color = if (valid) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onErrorContainer)
             }
         },
         confirmButton = { TextButton(onClick = { dismiss(); start(from - 1, to - from + 1) }, enabled = valid && pending != 0) { Text("开始缓存") } },

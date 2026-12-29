@@ -67,7 +67,9 @@ data class StatsUiState(
     val topBooks: List<TopBookRow> = emptyList(),
 
     // ---- 徽章 ----
-    val badges: List<BadgeProgress> = emptyList()
+    val badges: List<BadgeProgress> = emptyList(),
+    /** Legacy day-only imports are stored in readSeconds, with no evidence of reading mode. */
+    val rangeUnknownSeconds: Long = 0L
 ) {
     val goalProgress: Float
         get() = if (dailyGoalMinutes <= 0) 0f
@@ -78,23 +80,23 @@ data class StatsUiState(
     /** 环形图：眼读占比 0~1 */
     val readRatio: Float
         get() {
-            val total = rangeTotalSeconds
-            return if (total <= 0) 0f else rangeReadSeconds.toFloat() / total
+            val total = rangeTotalSeconds - rangeUnknownSeconds
+            return if (total <= 0) 0f else (rangeReadSeconds - rangeUnknownSeconds).toFloat() / total
         }
 }
 
 internal fun readingPersona(hours: List<HourBucket>): String {
     val peakHour = hours.maxByOrNull { it.readSeconds + it.listenSeconds }
-            ?.takeIf { it.readSeconds + it.listenSeconds > 0 }
-            ?.hour
-        return when (peakHour) {
-            null -> "还没形成作息习惯"
-            in 0..4 -> "深夜修仙流"
-            in 5..9 -> "晨光自律党"
-            in 10..11 -> "上午精读派"
-            in 12..14 -> "午后摸鱼派"
-            in 15..18 -> "下午茶书虫"
-            in 19..21 -> "夜晚沉浸派"
-            else -> "睡前沉浸派"
-        }
+        ?.takeIf { it.readSeconds + it.listenSeconds > 0 }
+        ?.hour
+    return when (peakHour) {
+        null -> "还没形成作息习惯"
+        in 0..4 -> "深夜修仙流"
+        in 5..9 -> "晨光自律党"
+        in 10..11 -> "上午精读派"
+        in 12..14 -> "午后摸鱼派"
+        in 15..18 -> "下午茶书虫"
+        in 19..21 -> "夜晚沉浸派"
+        else -> "睡前沉浸派"
+    }
 }

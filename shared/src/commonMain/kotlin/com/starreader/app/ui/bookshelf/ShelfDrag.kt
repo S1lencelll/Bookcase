@@ -89,11 +89,10 @@ internal class ShelfDrag<B : ShelfBook>(
 }
 
 @Composable
-internal fun <B : ShelfBook> ShelfDrag<B>.gestures(
-    grid: LazyGridState, onHold: (DragItem<B>) -> Unit,
+internal fun <B : ShelfBook> Modifier.shelfGestures(
+    drag: ShelfDrag<B>, grid: LazyGridState, onHold: (DragItem<B>) -> Unit,
     onDrop: (DragItem<B>, DragItem<B>?, DropAction) -> Unit
-): Modifier {
-    val drag = this
+): Modifier = with(drag) {
     val haptics = LocalHapticFeedback.current
     val edge = with(LocalDensity.current) { 58.dp.toPx() }
     val hold by rememberUpdatedState(onHold)
@@ -116,7 +115,7 @@ internal fun <B : ShelfBook> ShelfDrag<B>.gestures(
         if (moving && drop != DropAction.NONE && drop != DropAction.PIN_MISMATCH)
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
-    return Modifier.pointerInput(drag) {
+    this@shelfGestures.pointerInput(drag) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             val start = node(down.position) ?: return@awaitEachGesture
@@ -167,7 +166,7 @@ internal fun Modifier.dragHighlight(drag: ShelfDrag<*>?, key: Any, color: Color)
             val end = if (vertical) Offset(start.x, size.height) else Offset(size.width, start.y)
             drawLine(color, start, end, 3.dp.toPx())
         }
-        else -> card.border(2.dp, if (action == DropAction.PIN_MISMATCH) Color.Gray else color, RoundedCornerShape(12.dp))
+        else -> card.border(2.dp, if (action == DropAction.PIN_MISMATCH) MaterialTheme.colorScheme.outline else color, RoundedCornerShape(12.dp))
     }
 }
 
@@ -188,7 +187,7 @@ internal fun ShelfDrag<*>.Overlay() {
         Surface(Modifier.align(Alignment.TopCenter).padding(top = 6.dp), shape = RoundedCornerShape(18.dp),
             color = if (drop == DropAction.OUT) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.inverseSurface,
             shadowElevation = 4.dp) {
-            Text(hint, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), maxLines = 1,
+            Text(hint, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), maxLines = 2,
                 overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
         }
         Surface(Modifier.offset { IntOffset(point.x.toInt() - 32.dp.roundToPx(),

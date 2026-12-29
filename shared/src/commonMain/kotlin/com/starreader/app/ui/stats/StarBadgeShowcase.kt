@@ -1,5 +1,8 @@
 package com.starreader.app.ui.stats
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -8,6 +11,15 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.draw.drawBehind
+import com.starreader.app.ui.profile.OwnerCrown
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -75,6 +87,9 @@ import com.starreader.app.data.repo.BadgeProgress
 import com.starreader.app.ui.theme.StarGold
 import com.starreader.app.ui.theme.StarTokens
 import com.starreader.app.ui.theme.drawFourPointStar
+import com.starreader.app.ui.theme.holoTilt
+import com.starreader.app.ui.theme.starPressScale
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -123,7 +138,7 @@ private fun tierVisualOf(tier: Int): TierVisual = when (tier) {
         borderColor = Color(0xFFD8CEFA)
     )
     5 -> TierVisual(
-        label = "👑 星皇",
+        label = "星皇",
         colors = listOf(Color(0xFFFFD86B), Color(0xFFFF7CB8), Color(0xFF7B61FF)),
         accent = Color(0xFFFFB74D),
         badgeBg = Color(0xFFFFF4DC),
@@ -154,32 +169,24 @@ private fun badgeIconFor(id: String): ImageVector = when (id) {
     else -> Icons.Rounded.AutoAwesome
 }
 
-/**
- * 收藏级「星光勋章馆」：
- * - 顶部暗夜星空总览 Banner（总点亮数 + 总星级 Y/50 ★）
- * - 全部 / 已点亮 / 满级星皇 快捷筛选
- * - 2 列精致金属六边形勋章卡 + 5 星指示器 + 渐变进度条
- * - 点击弹出 5 阶星光晋升路线图 BottomSheet
- */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StarBadgeWallCard(badges: List<BadgeProgress>) {
-    var selectedBadge by remember { mutableStateOf<BadgeProgress?>(null) }
-    var filterTab by remember { mutableIntStateOf(0) } // 0=全部 1=已点亮 2=满级星皇
-
-    val unlockedCount = badges.count { it.tier > 0 }
-    val maxTierCount = badges.count { it.isMaxTier }
-    val earnedStars = badges.sumOf { it.tier }
-    val totalStars = badges.sumOf { it.maxTier }.coerceAtLeast(1)
-
-    val displayed = remember(badges, filterTab) {
-        when (filterTab) {
-            1 -> badges.filter { it.tier > 0 }
-            2 -> badges.filter { it.isMaxTier }
-            else -> badges
-        }
+    var selected by remember { mutableStateOf<BadgeProgress?>(null) }
+    var filter by remember { mutableIntStateOf(0) }
+    val unlocked = badges.count { it.tier > 0 }
+    val masters = badges.count { it.isMaxTier }
+    val earned = badges.sumOf { it.tier }
+    val total = badges.sumOf { it.maxTier }.coerceAtLeast(1)
+    val colors = MaterialTheme.colorScheme
+    val card = StarTokens.CardBg
+    val inset = lerp(card, colors.primary, .075f)
+    val goldInk = if (com.starreader.app.ui.theme.LocalStarDarkTheme.current) StarGold else Color(0xFF835119)
+    val displayed = when (filter) {
+        1 -> badges.filter { it.tier > 0 }
+        2 -> badges.filter { it.isMaxTier }
+        else -> badges
     }
-
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = StarTokens.CardBg,
@@ -198,13 +205,13 @@ fun StarBadgeWallCard(badges: List<BadgeProgress>) {
             ) {
                 Canvas(modifier = Modifier.matchParentSize()) {
                     drawFourPointStar(
-                        center = Offset(size.width * 0.88f, size.height * 0.28f),
-                        radius = 8.dp.toPx(),
+                        center = Offset(size.width - 11.dp.toPx(), 11.dp.toPx()),
+                        radius = 5.dp.toPx(),
                         color = StarGold.copy(alpha = 0.65f)
                     )
                     drawFourPointStar(
-                        center = Offset(size.width * 0.76f, size.height * 0.76f),
-                        radius = 5.dp.toPx(),
+                        center = Offset(size.width - 23.dp.toPx(), 7.dp.toPx()),
+                        radius = 2.5.dp.toPx(),
                         color = Color.White.copy(alpha = 0.35f)
                     )
                     drawCircle(
@@ -220,14 +227,14 @@ fun StarBadgeWallCard(badges: List<BadgeProgress>) {
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "✦ 星光勋章馆",
+                                text = "星光勋章馆",
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "五阶长线典藏 · 伴读一年铸就满级星皇",
+                                text = "五阶典藏 · 伴读一年铸就星皇",
                                 fontSize = 11.sp,
                                 color = Color.White.copy(alpha = 0.74f)
                             )
@@ -249,7 +256,7 @@ fun StarBadgeWallCard(badges: List<BadgeProgress>) {
                                 )
                                 Spacer(Modifier.width(4.dp))
                                 Text(
-                                    text = "$earnedStars / $totalStars",
+                                    text = "$earned / $total",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White
@@ -263,7 +270,7 @@ fun StarBadgeWallCard(badges: List<BadgeProgress>) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         LinearProgressIndicator(
-                            progress = { (earnedStars.toFloat() / totalStars.toFloat()).coerceIn(0f, 1f) },
+                            progress = { (earned.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
                             modifier = Modifier
                                 .weight(1f)
                                 .height(5.dp)
@@ -273,7 +280,7 @@ fun StarBadgeWallCard(badges: List<BadgeProgress>) {
                         )
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = "已点亮 $unlockedCount/${badges.size}",
+                            text = "已点亮 $unlocked/${badges.size}",
                             fontSize = 11.sp,
                             color = Color.White.copy(alpha = 0.85f)
                         )
@@ -283,270 +290,99 @@ fun StarBadgeWallCard(badges: List<BadgeProgress>) {
 
             Spacer(Modifier.height(12.dp))
 
-            // 2. 筛选小胶囊
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val tabs = listOf(
-                    "全部 ${badges.size}",
-                    "已点亮 $unlockedCount",
-                    "满级星皇 $maxTierCount"
-                )
-                tabs.forEachIndexed { idx, label ->
-                    val active = filterTab == idx
-                    Surface(
-                        onClick = { filterTab = idx },
-                        shape = RoundedCornerShape(50),
-                        color = if (active) StarTokens.PrimaryPurple else StarTokens.PageBg,
-                        border = if (active) null else BorderStroke(0.8.dp, StarTokens.CardBorder)
-                    ) {
-                        Text(
-                            text = label,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                            fontSize = 11.5.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (active) Color.White else StarTokens.TextSecondary
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            // 3. 2 列收藏级勋章网格
-            if (displayed.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 26.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (filterTab == 2) "满级星皇需坚持陪伴一年，继续加油哦 ✨" else "还没有点亮的勋章，快去读一章吧 ✨",
-                        fontSize = 12.5.sp,
-                        color = StarTokens.TextMuted
-                    )
-                }
-            } else {
-                val rows = remember(displayed) { displayed.chunked(2) }
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    rows.forEach { pair ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            pair.forEach { badge ->
-                                StarBadgeTile(
-                                    badge = badge,
-                                    onClick = { selectedBadge = badge },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            if (pair.size == 1) {
-                                Spacer(Modifier.weight(1f))
-                            }
+            FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("全部 ${badges.size}", "已点亮 $unlocked", "星皇 $masters").forEachIndexed { i, text ->
+                    val active = filter == i
+                    Row(Modifier.heightIn(min = 40.dp).selectable(active, role = androidx.compose.ui.semantics.Role.Tab) { filter = i },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.background(if (active) colors.primaryContainer else inset, RoundedCornerShape(50))
+                            .padding(horizontal = 11.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (i == 2) OwnerCrown(Modifier.padding(end = 3.dp).size(14.dp), false, goldInk)
+                            Text(text, fontSize = 12.sp, color = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant)
                         }
                     }
                 }
             }
-        }
-    }
-
-    selectedBadge?.let { badge ->
-        StarBadgeDetailSheet(
-            badge = badge,
-            onDismiss = { selectedBadge = null }
-        )
-    }
-}
-
-@Composable
-private fun StarBadgeTile(
-    badge: BadgeProgress,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val visual = tierVisualOf(badge.tier)
-    val unlocked = badge.tier > 0
-    val ratio = if (badge.isMaxTier) 1f
-    else if (badge.nextTarget > 0L) (badge.value.toFloat() / badge.nextTarget.toFloat()).coerceIn(0f, 1f)
-    else 0f
-
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(18.dp),
-        color = if (badge.isMaxTier) StarTokens.BadgeGold else StarTokens.PageBg.copy(alpha = 0.65f),
-        border = BorderStroke(
-            width = if (badge.isMaxTier) 1.2.dp else 1.dp,
-            color = visual.borderColor
-        )
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            // 立体六边形金属勋章
-            StarMedalEmblem(
-                badgeId = badge.def.id,
-                tier = badge.tier,
-                size = 58.dp
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = badge.def.name,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = if (unlocked) StarTokens.TextPrimary else StarTokens.TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(4.dp))
-            // 品级小铭牌
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = visual.badgeBg
-            ) {
-                Text(
-                    text = visual.label,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = visual.badgeFg
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            // 5 颗星级指示点
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                repeat(badge.maxTier) { idx ->
-                    val lit = idx < badge.tier
-                    Icon(
-                        imageVector = if (lit) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                        contentDescription = null,
-                        tint = if (lit) {
-                            if (badge.isMaxTier) StarGold else visual.accent
-                        } else StarTokens.ChevronColor.copy(alpha = 0.6f),
-                        modifier = Modifier.size(12.dp)
-                    )
+            if (displayed.isEmpty()) Text(if (filter == 2) "还没有满级勋章" else "还没有点亮的勋章",
+                fontSize = 13.sp, color = colors.onSurfaceVariant)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                for (pair in displayed.chunked(2)) {
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                        pair.forEach { badge ->
+                            val active = badge.tier > 0
+                            val master = badge.isMaxTier
+                            val progress = (badge.value.toFloat() / badge.nextTarget.coerceAtLeast(1L)).coerceIn(0f, 1f)
+                            val shape = RoundedCornerShape(16.dp)
+                            val detail = if (active) "${badge.tier} 星" else "未点亮，${badge.value} / ${badge.nextTarget}"
+                            Surface(modifier = Modifier.weight(1f).fillMaxHeight().semantics { stateDescription = detail },
+                                shape = shape, color = inset, onClick = { selected = badge },
+                                border = if (master) BorderStroke(1.5.dp, StarGold) else null) {
+                                Column(Modifier.drawBehind {
+                                    if (master) drawRect(Brush.linearGradient(0f to Color.Transparent, .33f to Color.Transparent,
+                                        .45f to Color(0x4CF984B9), .51f to Color(0x58FFDC85), .58f to Color(0x4273F3FF),
+                                        .73f to Color.Transparent, start = Offset.Zero, end = Offset(size.width, size.height*1.24f)))
+                                }.padding(horizontal = 5.dp, vertical = 13.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    StarMedalEmblem(badge.def.id, badge.tier, 68.dp)
+                                    Box(Modifier.height(25.dp), contentAlignment = Alignment.Center) {
+                                        if (active) Row {
+                                            repeat(badge.maxTier) { i ->
+                                                Icon(Icons.Rounded.Star, null, Modifier.size(14.dp),
+                                                    tint = if (i < badge.tier) Color(0xFFE5AD53) else colors.onSurface.copy(.16f))
+                                            }
+                                        } else {
+                                            Box(Modifier.width(64.dp).height(4.dp).background(colors.onSurface.copy(.12f), RoundedCornerShape(50))) {
+                                                Box(Modifier.fillMaxWidth(progress).height(4.dp).background(colors.onSurface.copy(.42f), RoundedCornerShape(50)))
+                                            }
+                                        }
+                                    }
+                                    Text(badge.def.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                                        color = if (active) colors.onSurface else colors.onSurfaceVariant, maxLines = 2)
+                                }
+                            }
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            LinearProgressIndicator(
-                progress = { ratio },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp)),
-                color = if (unlocked) visual.accent else StarTokens.PrimaryPurple.copy(alpha = 0.45f),
-                trackColor = StarTokens.CardBorder
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = if (badge.isMaxTier) {
-                    "已满级 · ${badgeCount(badge.value)}${badge.def.unit}"
-                } else {
-                    "${badgeCount(badge.value)} / ${badgeCount(badge.nextTarget)} ${badge.def.unit}"
-                },
-                fontSize = 10.sp,
-                color = StarTokens.TextMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
+    selected?.let { StarBadgeDetailSheet(it) { selected = null } }
 }
 
-/**
- * Canvas 定制立体六边形金属勋章：
- * - 外圈光晕 / 虚线星环
- * - 双层倒角六边形金属底板 + 高光描边
- * - 满级星皇附带呼吸星光与四角星芒
- * - 中心为每枚勋章专属语义矢量图标
- */
 @Composable
-fun StarMedalEmblem(
-    badgeId: String,
-    tier: Int,
-    size: Dp,
-    modifier: Modifier = Modifier
-) {
+fun StarMedalEmblem(badgeId: String, tier: Int, size: Dp, modifier: Modifier = Modifier) {
     val visual = tierVisualOf(tier)
-    val unlocked = tier > 0
-    val isMax = tier >= 5
-
-    val pulse by if (isMax) {
-        rememberInfiniteTransition(label = "medalPulse").animateFloat(
-            initialValue = 0.55f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Reverse),
-            label = "glow"
-        )
-    } else {
-        remember { mutableStateOf(0.8f) }
+    val gold = tier >= 5 || (tier == 3)
+    val base = when {
+        tier <= 0 -> Color(0xFF525263)
+        gold -> Color(0xFFE7B763)
+        tier == 4 -> Color(0xFFABA5D2)
+        else -> visual.colors.first()
     }
-
-    Box(
-        modifier = modifier.size(size),
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val cx = this.size.width / 2f
-            val cy = this.size.height / 2f
-            val r = this.size.minDimension / 2f
-
-            // 1. 满级星皇外层呼吸光晕 / 已解锁柔光外环
-            if (isMax) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(StarGold.copy(alpha = 0.42f * pulse), Color.Transparent),
-                        center = Offset(cx, cy),
-                        radius = r
-                    ),
-                    radius = r,
-                    center = Offset(cx, cy)
-                )
-            } else if (unlocked) {
-                drawCircle(
-                    color = visual.accent.copy(alpha = 0.18f),
-                    radius = r * 0.96f,
-                    center = Offset(cx, cy),
-                    style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
-                )
-            }
-
-            // 2. 六边形金属主徽章底板
-            val outerHex = hexagonPath(cx, cy, r * 0.86f)
-            drawPath(
-                path = outerHex,
-                brush = Brush.linearGradient(
-                    colors = visual.colors,
-                    start = Offset(cx - r, cy - r),
-                    end = Offset(cx + r, cy + r)
-                )
-            )
-
-            // 3. 内圈高光描边（营造金属倒角质感）
-            val innerHex = hexagonPath(cx, cy, r * 0.74f)
-            drawPath(
-                path = innerHex,
-                color = if (unlocked) Color.White.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.30f),
-                style = Stroke(width = 1.1.dp.toPx())
-            )
-
-            // 4. 满级星皇顶部点缀四角星芒
-            if (isMax) {
-                drawFourPointStar(
-                    center = Offset(cx + r * 0.56f, cy - r * 0.58f),
-                    radius = r * 0.22f * (0.85f + 0.15f * pulse),
-                    color = StarGold
-                )
-            }
+    val shine = lerp(base, Color.White, if (tier > 0) .72f else .23f)
+    val shadow = lerp(base, Color.Black, .56f)
+    val face = lerp(base, Color.Black, if (tier > 0) .17f else .42f)
+    val symbol = if (tier == 0) Icons.Rounded.Lock else badgeIconFor(badgeId)
+    Box(modifier.size(size), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val radius = this.size.minDimension * .46f
+            val outer = hexagonPath(center.x, center.y, radius)
+            val inner = hexagonPath(center.x, center.y, radius*.84f)
+            val stroke = Stroke(radius * .13f, pathEffect = PathEffect.cornerPathEffect(radius * .16f))
+            val goldTint = if (tier > 0) shine else base
+            drawCircle(Brush.radialGradient(listOf(base.copy(.54f), Color.Transparent)), radius * 1.15f)
+            drawPath(outer, Brush.linearGradient(listOf(shine, base, shadow)))
+            drawPath(outer, Brush.linearGradient(listOf(shine, goldTint, face, goldTint, shadow)), style = stroke)
+            drawPath(inner, Brush.linearGradient(listOf(base, face, shadow, face)))
+            drawPath(inner, Brush.linearGradient(listOf(shadow, base, goldTint)), style = Stroke(radius * .045f))
+            if (tier >= 5) drawFourPointStar(Offset(center.x + radius * .72f, center.y - radius * .61f),
+                radius * .15f, Color.White)
         }
-
-        Icon(
-            imageVector = if (unlocked) badgeIconFor(badgeId) else Icons.Rounded.Lock,
-            contentDescription = null,
-            tint = if (unlocked) Color.White else StarTokens.TextMuted.copy(alpha = 0.55f),
-            modifier = Modifier.size(size * 0.42f)
-        )
+        for (i in 1 downTo 0) {
+            val m = Modifier.offset(y = size * (.028f*i)).size(size * .45f)
+            val color = if (i == 1) shadow else if (tier > 0) shine else lerp(base, Color.White, .25f)
+            if (tier >= 5 && badgeId == "streak") OwnerCrown(m, false, color) else Icon(symbol, null, m, tint = color)
+        }
     }
 }
 
@@ -594,7 +430,13 @@ private fun StarBadgeDetailSheet(
             StarMedalEmblem(
                 badgeId = badge.def.id,
                 tier = badge.tier,
-                size = 94.dp
+                size = 94.dp,
+                modifier = Modifier.holoTilt(
+                    shape = CircleShape,
+                    intensity = if (badge.isMaxTier) 0.36f else 0.24f,
+                    goldAccent = badge.tier >= 3,
+                    enabled = badge.tier > 0
+                )
             )
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -664,7 +506,7 @@ private fun StarBadgeDetailSheet(
                     val remain = (badge.nextTarget - badge.value).coerceAtLeast(0L)
                     Text(
                         text = if (badge.isMaxTier) {
-                            "当前累计 ${badge.value} ${badge.def.unit}，感谢你一路星光相伴 ✨"
+                            "当前累计 ${badge.value} ${badge.def.unit}，感谢你一路星光相伴"
                         } else {
                             "当前 ${badge.value} ${badge.def.unit} · 还差 $remain ${badge.def.unit} 晋级"
                         },
@@ -729,7 +571,7 @@ private fun StarBadgeDetailSheet(
                                 } else {
                                     Text(
                                         text = "$stepTier",
-                                        fontSize = 10.sp,
+                                        fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = StarTokens.TextMuted
                                     )

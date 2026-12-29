@@ -1,0 +1,10 @@
+StarReader for Windows
+Copyright (c) 2026 S1lencelll
+The application license is included in StarReader.txt.
+
+The application uses Kotlin, kotlinx.coroutines, kotlinx.serialization, kotlinx-datetime, Compose Multiplatform, AndroidX, Skiko, Okio, Ksoup and Apache PDFBox. The original dependency archives in the app directory contain applicable license and notice files under META-INF. Apache PDFBox notices are also reproduced in this folder.
+
+The runtime is derived from Eclipse Temurin OpenJDK 21.0.13.1+2, under GPLv2 with the Classpath Exception. Its license, exceptions and additional notices are in runtime/legal.
+Source distribution https://github.com/adoptium/temurin21-binaries/releases/tag/jdk-21.0.13.1%2B2
+
+The reading samples are classical Chinese texts by Su Shi, Tao Yuanming and Fan Zhongyan. The window icon, character sheets, bookshelf backdrop, game sounds and music are resources from the StarReader project. Windows speech voices and media decoders are supplied by Windows.

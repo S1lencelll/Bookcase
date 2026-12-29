@@ -2,6 +2,8 @@
 
 package com.starreader.app.ui.anime
 
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
@@ -39,7 +41,7 @@ internal fun AnimeDetailSheet(
         val detailsGrid=rememberLazyGridState()
         ModalBottomSheet(onDismissRequest={close()},sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
             containerColor=P.PageBg,dragHandle=null) {
-            LazyVerticalGrid(GridCells.Adaptive(72.dp),Modifier.fillMaxWidth().fillMaxHeight(.89f),
+            LazyVerticalGrid(GridCells.Adaptive(84.dp),Modifier.fillMaxWidth().fillMaxHeight(.89f),
                 state=detailsGrid,horizontalArrangement=Arrangement.spacedBy(8.dp),
                 verticalArrangement=Arrangement.spacedBy(9.dp),contentPadding=PaddingValues(start=16.dp,end=16.dp,bottom=36.dp)) {
                 item(span={GridItemSpan(maxLineSpan)}) {
@@ -47,7 +49,8 @@ internal fun AnimeDetailSheet(
                         Box(Modifier.fillMaxWidth().height(28.dp),contentAlignment=Alignment.Center) {
                             Box(Modifier.size(38.dp,4.dp).background(P.Chevron.copy(.55f),RoundedCornerShape(4.dp)))
                         }
-                        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(StarTokens.HeroGradient)) {
+                        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(StarTokens.CardRadius)).background(StarTokens.HeroGradient)
+                            .border(.8.dp, Color.White.copy(.2f), RoundedCornerShape(StarTokens.CardRadius))) {
                             NightSky(Modifier.matchParentSize())
                             if(item.cover.isNotBlank() || item.sources > 0) {
                                 image(Modifier.matchParentSize(),true)
@@ -62,7 +65,7 @@ internal fun AnimeDetailSheet(
                                     image(Modifier.matchParentSize(),false)
                                 }
                                 Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(9.dp)) {
-                                    Text(label,fontSize=11.sp,color=Color(0xffffdfac),fontWeight=FontWeight.Medium)
+                                    Text(label,fontSize=12.sp,color=Color(0xffffdfac),fontWeight=FontWeight.Medium)
                                     Text(item.name,color=Color.White,fontSize=19.sp,lineHeight=26.sp,fontWeight=FontWeight.Bold)
                                     if(lastEpisode!=null) Text("上次看到 "+item.episodes[lastEpisode].name+"  "+animeClock(seconds,true),
                                         fontSize=12.sp,color=Color(0xffe3dafe))
@@ -81,12 +84,12 @@ internal fun AnimeDetailSheet(
                                 if(item.episodes.isNotEmpty()) play(null) else {
                                     search()
                                 }
-                            },modifier=Modifier.weight(1f).heightIn(min=46.dp),colors=ButtonDefaults.buttonColors(containerColor=P.Primary)) {
+                            },modifier=Modifier.weight(1f).heightIn(min = 48.dp), colors = ButtonDefaults.buttonColors(containerColor = P.Primary, contentColor = Color.White)) {
                                 Icon(if(item.episodes.isEmpty()) Icons.Rounded.Search else Icons.Rounded.PlayArrow,null,Modifier.size(22.dp))
                                 Text(when {item.episodes.isEmpty() -> " 搜片库";webLogin -> " 站内播放";lastEpisode!=null -> " 继续观看";else -> " 开始播放"},
                                     fontWeight=FontWeight.Bold,fontSize=15.sp)
                             }
-                            FilledTonalButton(modifier=Modifier.heightIn(min=46.dp),
+                            FilledTonalButton(modifier = Modifier.heightIn(min = 48.dp),
                                 colors=ButtonDefaults.filledTonalButtonColors(containerColor=P.Card,contentColor=P.PrimaryDeep),onClick={
                                 toggle()
                             }) {
@@ -97,7 +100,8 @@ internal fun AnimeDetailSheet(
                         if(webLogin) Text("在次元城登录后播放，可尝试切换到星阅播放器。",Modifier.padding(top=10.dp),fontSize=12.sp,color=P.Subtitle)
                         if(item.info.isNotBlank()) {
                             Spacer(Modifier.height(16.dp))
-                            Column(Modifier.fillMaxWidth().background(P.Card,RoundedCornerShape(17.dp)).padding(14.dp),
+                            Column(Modifier.fillMaxWidth().background(P.Card, RoundedCornerShape(17.dp))
+                                .border(.8.dp, P.CardBorder, RoundedCornerShape(17.dp)).padding(16.dp),
                                 verticalArrangement=Arrangement.spacedBy(7.dp)) {
                                 Text("剧情简介",fontWeight=FontWeight.Bold,fontSize=16.sp,color=P.Title)
                                 Synopsis(item.info)
@@ -107,8 +111,8 @@ internal fun AnimeDetailSheet(
                         if(item.id.startsWith("bgm:")) {
                             TextButton(onClick={
                                 openProfile()
-                            }) { Text("在 Bangumi 查看资料 ↗") }
-                        } else if(item.episodes.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(top=8.dp),
+                            }) { Text("在 Bangumi 查看资料") }
+                        } else if(item.episodes.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(top = 8.dp).horizontalScroll(rememberScrollState()),
                             verticalAlignment=Alignment.CenterVertically) {
                             Text("选集",fontWeight=FontWeight.Bold,color=P.Title,fontSize=18.sp)
                             Text("  "+item.episodes.size+" 集",color=P.Subtitle,fontSize=12.sp)
@@ -126,7 +130,8 @@ internal fun AnimeDetailSheet(
                 items(item.episodes.size) { pos ->
                     val i=if(reversed) item.episodes.lastIndex-pos else pos
                     val active=i==lastEpisode
-                    Row(Modifier.fillMaxWidth().heightIn(min=44.dp).clip(RoundedCornerShape(12.dp))
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+                        .semantics { selected = active }.border(.8.dp, P.CardBorder, RoundedCornerShape(12.dp))
                         .background(if(active) P.Primary else P.Card).clickable { play(if(active) null else i) }.padding(5.dp),
                         horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
                         if(active) Icon(Icons.Rounded.PlayArrow,null,Modifier.size(14.dp),tint=Color.White)

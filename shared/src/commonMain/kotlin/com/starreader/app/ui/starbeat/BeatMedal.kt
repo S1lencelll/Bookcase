@@ -2,6 +2,7 @@
 
 package com.starreader.app.ui.starbeat
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -42,7 +43,8 @@ import kotlin.math.sin
 @Composable
 internal fun BeatMedal(grade: String?) {
     if (grade == null) {
-        Box(Modifier.size(40.dp).background(Ice.copy(.16f), RoundedCornerShape(12.dp)),
+        Box(Modifier.size(44.dp).background(Ice.copy(.16f), RoundedCornerShape(14.dp))
+            .border(.8.dp, Ice.copy(.38f), RoundedCornerShape(14.dp)),
             contentAlignment = Alignment.Center) { Icon(Icons.Rounded.MusicNote, null, tint=Ice) }
         return
     }
@@ -58,7 +60,7 @@ internal fun BeatMedal(grade: String?) {
             close()
         }
     }
-    Box(Modifier.size(44.dp),contentAlignment=Alignment.Center) {
+    Box(Modifier.size(44.dp).clearAndSetSemantics { contentDescription = "最高评级 $grade" }, contentAlignment = Alignment.Center) {
         Canvas(Modifier.matchParentSize()) {
             withTransform({ scale(size.minDimension / 200f, size.minDimension / 200f, Offset.Zero) }) {
                 val center = Offset(100f,100f)

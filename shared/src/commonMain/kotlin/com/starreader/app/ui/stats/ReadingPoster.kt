@@ -2,6 +2,10 @@
 
 package com.starreader.app.ui.stats
 
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -54,22 +58,24 @@ internal fun ReadingPoster(
         }
     }
     Dialog(onDismissRequest=close) {
-        Surface(shape=MaterialTheme.shapes.extraLarge) {
+        Surface(shape = MaterialTheme.shapes.extraLarge, border = BorderStroke(.8.dp, MaterialTheme.colorScheme.outlineVariant)) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp),horizontalAlignment=Alignment.CenterHorizontally) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text("阅历名片",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
                     TextButton(onClick=close){Text("关闭")}
                 }
-                Box(Modifier.fillMaxWidth().aspectRatio(1080f/1680f),contentAlignment=Alignment.Center) {
+                Box(Modifier.fillMaxWidth().aspectRatio(1080f/1680f).clip(MaterialTheme.shapes.medium),contentAlignment=Alignment.Center) {
                     Image(bitmap,"阅历名片预览",Modifier.fillMaxSize())
                 }
-                Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                Column(Modifier.padding(top = 8.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                         Sky.entries.forEachIndexed {i,p -> FilterChip(theme==i,{theme=i},{Text(p.title)})}
                     }
-                    if(state.topBooks.isNotEmpty()) Row(verticalAlignment=Alignment.CenterVertically) {
+                    if (state.topBooks.isNotEmpty()) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .toggleable(showTitle, role = Role.Switch) { showTitle = it }, verticalAlignment = Alignment.CenterVertically) {
                         Text("展示最爱书名",Modifier.weight(1f))
-                        Switch(showTitle,{showTitle=it})
+                        Switch(showTitle, null)
                     }
                     Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                         OutlinedButton({export(false)},Modifier.weight(1f),enabled=!busy){Text("保存相册")}
@@ -116,10 +122,10 @@ private fun DrawScope.paintPoster(
     fun star(x: Float, y: Float, r: Float) {
         drawPath(Path().apply {
             moveTo(x,y-r)
-            quadraticBezierTo(x+1,y-1,x+r*.72f,y)
-            quadraticBezierTo(x+1,y+1,x,y+r)
-            quadraticBezierTo(x-1,y+1,x-r*.72f,y)
-            quadraticBezierTo(x-1,y-1,x,y-r)
+            quadraticTo(x+1,y-1,x+r*.72f,y)
+            quadraticTo(x+1,y+1,x,y+r)
+            quadraticTo(x-1,y+1,x-r*.72f,y)
+            quadraticTo(x-1,y-1,x,y-r)
         }, gold)
     }
     drawRect(Brush.verticalGradient(listOf(sky.top.ink(), sky.middle.ink(), sky.horizon.ink()), endY = 856f))
@@ -160,14 +166,14 @@ private fun DrawScope.paintPoster(
                     moveTo(0f,y)
                     cubicTo(64f,-48f+y,144f,-4f+y,248f,-52f+y)
                     lineTo(174f+i*6,-166f+y)
-                    quadraticBezierTo(45f,-160f+y,0f,-104f+y)
+                    quadraticTo(45f,-160f+y,0f,-104f+y)
                     close()
                 }, if (i==0) paper else gold, style = if (i==0) Fill else Stroke(3f))
             }
             repeat(4) { j ->
                 drawPath(Path().apply {
                     moveTo(22f,-88f+j*19)
-                    quadraticBezierTo(75f,-121f+j*19,160f+j*9,-130f+j*18)
+                    quadraticTo(75f,-121f+j*19,160f+j*9,-130f+j*18)
                 }, alpha(accent,80), style = Stroke(2f))
             }
         }

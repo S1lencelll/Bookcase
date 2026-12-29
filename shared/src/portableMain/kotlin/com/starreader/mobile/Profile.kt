@@ -104,17 +104,24 @@ internal fun Profile(a:LibraryState) {
         Panel.RULES->Rules(a)
         Panel.SETTINGS,Panel.SPEECH->PreferencesScreen(a)
         Panel.AI->AssistantSettings(a)
-        else-> LazyColumn(contentPadding=PaddingValues(horizontal=16.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+        else-> LazyColumn(state=com.starreader.app.ui.main.rememberTabListState(),contentPadding=PaddingValues(horizontal=16.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
             if(page==Panel.BACKUP){
+                item{ StarCaption("本地备份") }
                 item{ StarSectionCard{
                     ItemRow(Icons.Rounded.UploadFile,"导出书架记录","分组、进度、书签与每日阅读时长"){a.export(false)}
                     StarIndentedDivider()
                     ItemRow(Icons.Rounded.FileOpen,"从文件恢复","兼容星阅 v1 书架备份",StarTokens.TintBlue){a.native("import",json("type" to "backup"))}
                 }}
-                item{ Text("备份不含书籍文件、账号和密钥。请先在新设备导入相同书籍，再恢复记录。备份包含阅读内容摘录，请妥善保管。",style=type.bodyMedium,color=colors.onSurfaceVariant) }
+                item{ PocketMessage(Icons.Rounded.Info,"换设备时，先导入相同书籍，再恢复记录。备份含阅读摘录，不含原书、账号或密钥，请妥善保管。") }
+                item{ StarSectionCard {
+                    ItemRow(Icons.Rounded.Cloud,"星光云同步","通过书圈账号跨设备同步",StarTokens.TintMint){a.panel(Panel.CLOUD)}
+                }}
             }else if(page==Panel.ABOUT){
                 item{ TourPreview(a) }
-                item{ Text("星阅 · iOS ${a.bridge.version}",style=type.titleLarge) }
+                item{ Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                    Text("星阅",style=type.titleLarge,fontWeight=FontWeight.SemiBold)
+                    InfoPill("iOS ${a.bridge.version}")
+                }}
                 if(a.bridge.repository.matches(repositoryName)) item{
                     val url="https://github.com/${a.bridge.repository}"
                     StarSectionCard {
@@ -134,7 +141,7 @@ internal fun Profile(a:LibraryState) {
                         }
                     }
                 }
-                item{Text("个人签名版由你自行安装和续签。更新前建议导出书架记录，并使用同一 Apple ID 覆盖安装。",style=type.bodyMedium,color=colors.onSurfaceVariant)}
+                item{PocketMessage(Icons.Rounded.Info,"个人签名版由你自行安装和续签。更新前建议导出书架记录，并使用同一 Apple ID 覆盖安装。")}
             }
         }
     }
@@ -150,9 +157,11 @@ internal fun Profile(a:LibraryState) {
     LazyColumn(contentPadding=PaddingValues(horizontal=16.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
         if(!voiceOnly)item{ com.starreader.app.ui.profile.LookPicker(p.appearance){n->a.settings{it.copy(appearance=n)}} }
         if(!voiceOnly)item{ StarSectionCard{
-            Setting(Icons.Rounded.Schedule,"阅读时显示时间和电量",p.showStatus){b->a.settings{it.copy(showStatus=b)}}
-            Setting(Icons.Rounded.SwipeVertical,"小说滚动阅读",p.scroll){b->a.settings{it.copy(scroll=b)}}
-            Setting(Icons.Rounded.ViewDay,"漫画条漫模式",p.comicStrip){b->a.settings{it.copy(comicStrip=b)}}
+            if (!a.bridge.desktop) {
+                Setting(Icons.Rounded.Schedule,"阅读时显示时间和电量",p.showStatus){b->a.settings{it.copy(showStatus=b)}}
+                Setting(Icons.Rounded.SwipeVertical,"小说滚动阅读",p.scroll){b->a.settings{it.copy(scroll=b)}}
+                Setting(Icons.Rounded.ViewDay,"漫画条漫模式",p.comicStrip){b->a.settings{it.copy(comicStrip=b)}}
+            }
             Setting(Icons.Rounded.SkipNext,"连续播放",p.autoNext,"听书和影音结束后自动播放下一节"){b->a.settings{it.copy(autoNext=b)}}
         }}
         item{ StarCaption("系统朗读") }
@@ -162,10 +171,30 @@ internal fun Profile(a:LibraryState) {
                 StarIndentedDivider()
                 Setting(Icons.Rounded.People,"对话使用另一种音色",p.dialogue){b->a.settings{it.copy(dialogue=b)}}
                 if(p.dialogue)ItemRow(Icons.Rounded.VoiceChat,"对话音色",title(p.dialogVoice)){choose=2}
+                if(p.dialogue) {
+                    Setting(Icons.Rounded.People,"多角色配音",p.speechMultiRole,
+                        "按说话提示分配音色，具名角色会从已选声线中固定选用一种。"){b->a.settings{it.copy(speechMultiRole=b)}}
+                    if(p.speechMultiRole) characterRoles.forEachIndexed { index, role ->
+                        val voice = p.speechActors[role.name]
+                        ItemRow(Icons.Rounded.VoiceChat,role.label,if(voice.isNullOrBlank())"跟随对话音色" else title(voice)){
+                            choose = index + 3
+                        }
+                    }
+                }
                 Setting(Icons.Rounded.GraphicEq,"标点韵律与停顿",p.expressive){b->a.settings{it.copy(expressive=b)}}
+                if(p.expressive) {
+                    Column(Modifier.padding(horizontal=16.dp)) {
+                        Text("情绪强度",style=type.labelLarge)
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            emotionStrengths.forEachIndexed { i, label ->
+                                FilterChip(p.speechStyle==i, {a.settings{it.copy(speechStyle=i)}}, {Text(label)})
+                            }
+                        }
+                    }
+                }
                 Column(Modifier.padding(16.dp)){
-                    Text("语速 ${(p.speechRate*100).toInt()}%",style=type.labelLarge)
-                    Slider(p.speechRate,{n->a.settings{it.copy(speechRate=n)}},valueRange=.6f..1.6f,steps=19)
+                    StarAdjustment("语速", "${(p.speechRate*100).toInt()}%", p.speechRate,
+                        {n->a.settings{it.copy(speechRate=n)}},valueRange=.6f..1.6f,steps=19,reference=1f)
                 }
             }
         }
@@ -174,17 +203,33 @@ internal fun Profile(a:LibraryState) {
                 Column(Modifier.padding(16.dp)){
                     Text("默认播放速度",style=type.titleMedium)
                     val rates=listOf(.75f,1f,1.25f,1.5f,2f)
-                    Picker(rates.map{"$it×"},rates.indexOf(p.playRate)){n->a.settings{it.copy(playRate=rates[n])}}
+                    Row(Modifier.fillMaxWidth().padding(top=8.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                        rates.forEach { rate ->
+                            val active = p.playRate == rate
+                            Surface(onClick={a.settings{it.copy(playRate=rate)}},modifier=Modifier.weight(1f)
+                                .semantics { selected=active },shape=RoundedCornerShape(12.dp),
+                                color=if(active)colors.primary else colors.surface,
+                                contentColor=if(active)colors.onPrimary else colors.onSurface,
+                                border=BorderStroke(StarTokens.BorderWidth,if(active)colors.primary else colors.outlineVariant)){
+                                Box(Modifier.heightIn(min=44.dp),contentAlignment=Alignment.Center){
+                                    Text(rate.toString().removeSuffix(".0")+"×",style=type.labelMedium,maxLines=1)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
     }
-    if(choose!=0)Sheet(if(choose==1)"旁白音色" else "对话音色",{choose=0}){
-        val current=if(choose==1)p.narrator else p.dialogVoice
-        (listOf(json("name" to "系统默认"))+voices).forEach { row->
+    val role=characterRoles.getOrNull(choose-3)
+    if(choose!=0)Sheet(role?.label ?: if(choose==1)"旁白音色" else "对话音色",{choose=0}){
+        val current=if(role!=null)p.speechActors[role.name].orEmpty() else if(choose==1)p.narrator else p.dialogVoice
+        (listOf(json("name" to if(role==null)"系统默认" else "跟随对话音色"))+voices).forEach { row->
             val id=row.str("id")
             ItemRow(if(id==current)Icons.Rounded.CheckCircle else Icons.Rounded.Headphones,row.str("name"),row.str("language").ifEmpty{null}){
-                if(choose==1)a.settings{it.copy(narrator=id)}else a.settings{it.copy(dialogVoice=id)}
+                if(role!=null)a.settings { old ->
+                    old.copy(speechActors=if(id.isBlank())old.speechActors-role.name else old.speechActors+(role.name to id))
+                }else if(choose==1)a.settings{it.copy(narrator=id)}else a.settings{it.copy(dialogVoice=id)}
                 choose=0
             }
         }
@@ -194,7 +239,7 @@ internal fun Profile(a:LibraryState) {
 @Composable internal fun PrivateField(value:String,label:String,change:(String)->Unit) {
     var visible by remember {mutableStateOf(false)}
     OutlinedTextField(value,change,Modifier.fillMaxWidth(),singleLine=true,shape=RoundedCornerShape(15.dp),
-        label={Text(label)},trailingIcon={IconButton({visible=!visible}) { Icon(if(visible)Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+        label={Text(label)},colors=pocketFieldColors(),trailingIcon={IconButton({visible=!visible}) { Icon(if(visible)Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
             if(visible)"隐藏" else "显示") }},keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=KeyboardType.Password),
         visualTransformation=if(visible)VisualTransformation.None else PasswordVisualTransformation())
 }

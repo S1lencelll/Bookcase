@@ -21,11 +21,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.starreader.app.ui.theme.StarViolet
+import com.starreader.app.ui.theme.StarTokens
 
 internal object StarTour {
     const val title = "星阅介绍"
-    const val url = "https://github.com/S1lencelll/Bookcase/releases/download/v2.5.2/StarReader-Tour.mp4"
+    const val url = "https://github.com/S1lencelll/Bookcase/releases/download/v2.5.9/StarReader-Tour.mp4"
     const val duration = "02:08"
     // Only this fixed, public video can use these alternative delivery paths.
     val routes = listOf(url, "https://gh-proxy.com/$url", "https://ghproxy.net/$url")
@@ -35,19 +35,19 @@ internal object StarTour {
 @Composable
 internal fun TourCard(poster: ImageBitmap, onPlay: () -> Unit) {
     Box(
-        Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(18.dp))
+        Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(StarTokens.CardRadius))
             .clickable(role = Role.Button, onClickLabel = "在线播放星阅介绍", onClick = onPlay)
     ) {
-        Image(poster, "从这一页，到下一集。星阅介绍，时长 2 分 08 秒",
+        Image(poster, "星阅介绍，星光小屋、星光音律、星光音乐与每日一图。视频时长 2 分 08 秒",
             Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         Row(
             Modifier.align(Alignment.BottomEnd).padding(10.dp)
                 .clip(CircleShape).background(Color(0xED211C38)).padding(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Rounded.PlayArrow, null, Modifier.size(26.dp).background(StarViolet, CircleShape)
+            Icon(Icons.Rounded.PlayArrow, null, Modifier.size(26.dp).background(StarTokens.PrimaryPurple, CircleShape)
                 .padding(3.dp), tint = Color.White)
-            Text("观看介绍   ${StarTour.duration}", Modifier.padding(start = 7.dp, end = 9.dp),
+            Text("在线播放   ${StarTour.duration}", Modifier.padding(start = 7.dp, end = 9.dp),
                 color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
         }
     }

@@ -170,6 +170,7 @@ internal fun AnimeLibrary(a: LibraryState, d: Browsing, setup: Boolean, close: (
         if (tab==1) true else if (query.isNotBlank()) it.name.contains(query.trim(),true) else tab!=0 || it.day==day
     }
     val grid=key(listingKey,day) { rememberLazyGridState() }
+    com.starreader.app.ui.main.TabTop(grid) { if (!loading && a.online) reload++ }
     AnimeGallery(grid, visible, last ?: AnimeSources.sample, last!=null, recent?.chapter ?: 0,
         (recent?.offset ?: 0)/1000L, tab,query,submitted,search,ruleMode,"",source,domestic,page,day,custom,webLogin,
         status,loading,message,following.isEmpty(),endpoint.isBlank(),if (webLogin) results.size>=20 else results.isNotEmpty(),
@@ -195,6 +196,9 @@ internal fun AnimeLibrary(a: LibraryState, d: Browsing, setup: Boolean, close: (
             ItemRow(Icons.Rounded.Link,"粘贴播放链接","MP4、HLS 或 M3U 播放列表"){exit();url()}
             ItemRow(Icons.Rounded.VideoLibrary,"本地播放","从文件导入视频"){exit();a.native("import")}
             Field(endpointInput,"自定义片库 · HTTPS 接口",{endpointInput=it})
+            if(endpointInput.isNotBlank() && !https(endpointInput.trim())){
+                Text("请输入完整的 HTTPS 片库地址",style=type.bodySmall,color=colors.error)
+            }
             Button({
                 a.settings { it.copy(animeApi=endpointInput.trim(),animeSource=if (endpointInput.isNotBlank()) 3 else 0) }
                 page=1;aggregate=false;exit()
@@ -207,7 +211,7 @@ internal fun AnimeLibrary(a: LibraryState, d: Browsing, setup: Boolean, close: (
         }
     }
     if (history) Sheet("观看历史",{history=false}) {
-        if (watched.isEmpty()) Text("播放后，可以在这里继续观看。",color=colors.onSurfaceVariant)
+        if (watched.isEmpty()) StarEmptyState(Icons.Rounded.PlayCircle,"还没有观看记录","播放后，可以在这里继续观看。")
         watched.forEach { v ->
             ItemRow(Icons.Rounded.PlayCircle,v.title,"第 ${v.chapter+1} 集 · ${animeClock(v.offset/1000L,true)}"){
                 history=false

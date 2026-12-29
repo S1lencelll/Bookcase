@@ -1,0 +1,65 @@
+name: StarReader Windows installer
+on:
+  push:
+    branches: [windows-preview]
+    paths:
+      - 'windows/**'
+      - 'shared/**'
+      - 'app/src/main/res/raw/**'
+      - 'mobile-version.xcconfig'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: '8.9'
+          cache-disabled: true
+      - name: Verify build-time audio converter
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg.zip'
+          $out = Join-Path $env:RUNNER_TEMP 'ffmpeg-verified'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip' -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd') { throw 'FFmpeg digest mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $out
+          $tool = @(Get-ChildItem -Path $out -Recurse -File -Filter ffmpeg.exe)
+          if ($tool.Count -ne 1) { throw 'Unexpected FFmpeg package' }
+          $tool[0].DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Build from this commit, run desktop tests and validate MSI
+        run: |
+          ./windows/Build.ps1 -Gradle gradle.bat -OfflineValidation
+          ./windows/tests/InstalledReader.ps1 -NoLaunch
+          pwsh -NoProfile -STA -File ./windows/tests/NativeSlider.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Native control test failed' }
+          $files = @(Get-ChildItem -Path releases/windows -File -Filter '*.msi')
+          if ($files.Count -ne 1) { throw 'Expected exactly one Windows installer' }
+          if ((Get-AuthenticodeSignature -LiteralPath $files[0].FullName).Status -ne 'NotSigned') {
+            throw 'The CI input must be unsigned'
+          }
+          Get-FileHash -LiteralPath $files[0].FullName -Algorithm SHA256 | Format-List
+      # No signing secret, release token or authority to publish is granted to this job.
+      - name: Preserve the installer for independent review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: StarReader-Windows-x64
+          path: releases/windows/*.msi
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

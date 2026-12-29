@@ -141,6 +141,11 @@ internal fun Library.snapshot(date: LocalDate, range: StatsRange): StatsUiState 
 internal fun Statistics(a: LibraryState) {
     val data = a.data
     val date = moment().date
+    var annual by rememberSaveable { mutableStateOf(false) }
+    if (annual) {
+        PortableAnnualReport(data, date) { annual = false }
+        return
+    }
     val state = remember(data, date, a.statsPeriod) { data.snapshot(date, StatsRange.entries[a.statsPeriod]) }
     var card by rememberSaveable { mutableStateOf(false) }
     StatsContent(state,
@@ -151,6 +156,7 @@ internal fun Statistics(a: LibraryState) {
         onOpenShelfWall = { a.panel(Panel.FINISHED) },
         onOpenFootprints = { a.panel(Panel.FOOTPRINTS) },
         onOpenAiReports = { a.panel(Panel.REPORT) },
+        annualEntry = { PortableAnnualEntry { annual = true } },
         onOpenBook = { a.open(it) },
         showcase = { PocketBadgeShowcase(a, state) },
         coverImage = { row, modifier ->

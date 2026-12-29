@@ -23,8 +23,8 @@ class MobileRenderTest {
             val session=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
             val fixture = File("build/mobile-fixtures").also { it.mkdirs() }
             val poster = File("media/res/drawable-nodpi/star_tour.jpg").copyTo(File(fixture, "star_tour.jpg"),true)
-            val sprites = listOf("starlight_dragon","starlight_home","starlight_model","loft_furniture")
-            for(name in sprites) File("../app/src/main/res/drawable-nodpi/$name.png").copyTo(File(fixture,"$name.png"),true)
+            val sprites = listOf("starlight_dragon", "starlight_home", "starlight_cat", "star_empty")
+            for(name in sprites) File("media/sprites/$name.png").copyTo(File(fixture,"$name.png"),true)
             val authors=listOf("南风","星野","九月","青岚","森屿","湖光","清歌","河川","星空","晴天").mapIndexed { i, name ->
                 json("id" to "reader$i","display_name" to name, "is_owner" to (i==0),
                     "bio" to "读到喜欢的句子，就停一会儿", "stars_received" to (17-i),
@@ -62,7 +62,12 @@ class MobileRenderTest {
             val app=LibraryState(Bridge(service,"2.5.2",""),store,poster.absoluteFile.toOkioPath(),session)
             for(name in sprites) assertTrue(app.image(null,"@$name",false).width > 0)
             val zoom = if(System.getenv("STAR_READER_HIRES")=="1") 2 else 1
-            val output=File(if(zoom==2) "build/reports/retina" else "build/reports/screens").also { it.mkdirs() }
+            val review = MobileUiReview()
+            val output=File(when {
+                review.enabled -> "build/reports/ui-review"
+                zoom==2 -> "build/reports/retina"
+                else -> "build/reports/screens"
+            }).also { it.mkdirs() }
             app.loading=false
             app.reduced=true
             app.statsPeriod=1
@@ -88,12 +93,12 @@ class MobileRenderTest {
                         }
                         val image=scene.render(i*100_000_000L)
                         if(i==7){
-                            val data=image.encodeToData()!!
-                            assertEquals(width*zoom,image.width)
-                            assertEquals(height*zoom,image.height)
-                            assertTrue(data.size>1400,"$label appears empty")
-                            File(output,"$label.png").writeBytes(data.bytes)
-                            data.close()
+                            image.encodeToData()!!.use { data ->
+                                assertEquals(width*zoom,image.width)
+                                assertEquals(height*zoom,image.height)
+                                assertTrue(data.size>1400,"$label appears empty")
+                                File(output,"$label.png").apply { parentFile.mkdirs() }.writeBytes(data.bytes)
+                            }
                         }
                         image.close()
                         delay(20)
@@ -101,6 +106,10 @@ class MobileRenderTest {
                 } finally { scene.close() }
             }
             try {
+                if (review.enabled) {
+                    review.capture(app, output, ::capture)
+                    return@runBlocking
+                }
                 app.page=Panel.CIRCLE
                 capture("login",360,736)
                 app.vault.connect("https://readers.example.org","fixture","offline")
@@ -114,6 +123,15 @@ class MobileRenderTest {
                         capture("discover",360,736)
                     }
                 }
+                val priorStudio = app.data.studio
+                app.studio { it.copy(starCat = true, mood = 3) }
+                app.page = Panel.FRIEND
+                capture("friend-cat", 360, 736)
+                app.page = Panel.HOME
+                capture("home-cat", 390, 844)
+                app.page = Panel.SHELF
+                capture("shelf-cat", 390, 844)
+                app.studio { priorStudio }
                 app.settings { it.copy(appearance=2,skin=2) }
                 app.page=Panel.SHELF
                 capture("compact-night",320,640,1.22f)

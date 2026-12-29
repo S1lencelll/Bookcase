@@ -21,54 +21,59 @@ private val LightColors = lightColorScheme(
     primary = StarViolet,
     onPrimary = Color.White,
     primaryContainer = StarVioletSoft,
-    onPrimaryContainer = Color(0xFF4A32AB),
-    secondary = Color(0xFFAA356D),
+    onPrimaryContainer = StarDusk,
+    secondary = LavenderInk,
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFFFE3F1),
-    onSecondaryContainer = Color(0xFF5A1B3E),
-    tertiary = Color(0xFF885727),
+    secondaryContainer = Color(0xFFEEE7F8),
+    onSecondaryContainer = Color(0xFF413253),
+    tertiary = StarGoldInk,
     onTertiary = Color.White,
+    tertiaryContainer = StarGoldSoft,
+    onTertiaryContainer = Color(0xFF573402),
     surfaceTint = StarViolet,
-    surfaceContainerHighest = Color(0xFFE5E4F1),
+    surfaceContainerHighest = Color(0xFFE5E3F0),
     surfaceContainerLowest = Color.White,
     background = PageLight,
     onBackground = InkPrimary,
     surface = CardLight,
     onSurface = InkPrimary,
-    surfaceVariant = Color(0xFFEEEEF8),
+    surfaceVariant = Color(0xFFECEBF5),
     onSurfaceVariant = InkSecondary,
     surfaceContainerLow = Color(0xFFFBFBFF),
     surfaceContainer = Color(0xFFF1F1F9),
     surfaceContainerHigh = Color(0xFFEBEAF5),
-    outline = Color(0xFFA5A2BB),
-    outlineVariant = Color(0xFFE6E5F0),
+    outline = Color(0xFF858198),
+    outlineVariant = Color(0xFFE5E2EF),
     error = Color(0xFFB62D53)
 )
 
 private val DarkColors = darkColorScheme(
     primary = StarVioletLight,
-    onPrimary = Color(0xFF211257),
-    primaryContainer = Color(0xFF40346F),
+    onPrimary = StarIndigo,
+    primaryContainer = Color(0xFF49416D),
     onPrimaryContainer = Color(0xFFE4DFFF),
-    secondary = StarPink,
-    onSecondary = Color(0xFF4A1233),
-    secondaryContainer = Color(0xFF5A2348),
-    onSecondaryContainer = Color(0xFFFFD8EA),
+    secondary = LavenderLight,
+    onSecondary = Color(0xFF30253E),
+    secondaryContainer = Color(0xFF493956),
+    onSecondaryContainer = Color(0xFFF4E1FF),
     tertiary = StarGold,
+    onTertiary = Color(0xFF412900),
+    tertiaryContainer = StarGoldNight,
+    onTertiaryContainer = StarGoldSoft,
     surfaceTint = StarVioletLight,
-    surfaceContainerHighest = Color(0xFF313149),
-    surfaceContainerLowest = Color(0xFF0C0C16),
+    surfaceContainerHighest = Color(0xFF3A3459),
+    surfaceContainerLowest = StarNight,
     background = PageDark,
     onBackground = InkNight,
     surface = CardDark,
     onSurface = InkNight,
-    surfaceVariant = Color(0xFF2B2A41),
+    surfaceVariant = Color(0xFF302D50),
     onSurfaceVariant = InkNightSecondary,
-    surfaceContainerLow = Color(0xFF181826),
-    surfaceContainer = Color(0xFF212135),
-    surfaceContainerHigh = Color(0xFF2B2B42),
-    outline = Color(0xFF716F8A),
-    outlineVariant = Color(0xFF36364C),
+    surfaceContainerLow = Color(0xFF1D1B37),
+    surfaceContainer = Color(0xFF272543),
+    surfaceContainerHigh = Color(0xFF312F50),
+    outline = Color(0xFF918CA8),
+    outlineVariant = Color(0xFF443F61),
     error = Color(0xFFFF8FAB)
 )
 
@@ -141,6 +146,24 @@ internal fun heroStops(s:BrandSkin):List<Color> {
         return v
     }
     return listOf(ink(lerp(Color.Black,rgb(s.main),.32f)),ink(rgb(s.main)),ink(rgb(s.accent)))
+}
+
+@Composable
+internal fun StarRoomTheme(content: @Composable () -> Unit) {
+    // The room gets a warmer light than the shelf. Workshop themes keep their exact colors.
+    val base = MaterialTheme.colorScheme
+    val colors = if (LocalBrand.current != null) base else if (LocalStarDarkTheme.current) base.copy(
+        primary = Color(0xFFE8C6FA), onPrimary = Color(0xFF391C49),
+        primaryContainer = WarmPlum, onPrimaryContainer = Color(0xFFFFEDFF),
+        background = Color(0xFF21162B), surface = Color(0xFF302138),
+        surfaceVariant = Color(0xFF42304A), outlineVariant = Color(0xFF584060)
+    ) else base.copy(
+        primary = Color(0xFF79458A), primaryContainer = Color(0xFFF5E3FC),
+        onPrimaryContainer = WarmPlum,
+        background = Color(0xFFFFF8F7), surface = Color(0xFFFFFCFA),
+        surfaceVariant = Color(0xFFF4E9F3), outlineVariant = Color(0xFFE9D9E7)
+    )
+    MaterialTheme(colorScheme = colors, content = content)
 }
 
 @Composable

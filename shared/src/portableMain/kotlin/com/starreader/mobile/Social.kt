@@ -30,10 +30,11 @@ import kotlinx.serialization.json.*
 import com.starreader.app.ui.circle.*
 import com.starreader.app.data.circle.*
 import com.starreader.app.ui.discover.DiscoveryHeader
+import com.starreader.app.ui.stats.NoteCircleDraft
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 
 @Composable internal fun Avatar(a:LibraryState,user:JsonObject,side:Int=42) {
-    CircleAvatar(user.str("avatar_key"),side.dp,userId=user.str("id"),photo=a.vault.avatar(user).ifBlank { null })
+    CircleAvatar(user.str("avatar_key"), size = side.dp,userId=user.str("id"),photo=a.vault.avatar(user).ifBlank { null })
 }
 
 @Composable internal fun Social(a:LibraryState) {
@@ -42,7 +43,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
         if(c.id.isBlank()) {
             DiscoveryHeader(2,0,0,{},{},{},{},{},{})
             SignIn(a)
-        } else key(c.id,c.site) { Timeline(a,c) }
+        } else key(c.cloudSession) { Timeline(a,c) }
     }
 }
 
@@ -66,9 +67,15 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
             finally {busy=false}
         }
     }
-    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(bottom=16.dp)) {
+    val loginScroll = rememberScrollState()
+    com.starreader.app.ui.main.TabTop(loginScroll)
+    Column(Modifier.fillMaxSize().imePadding().verticalScroll(loginScroll).padding(bottom=16.dp)) {
+        if (a.pendingNote != null) {
+            PocketMessage(Icons.Rounded.EditNote, "登录后将打开笔记草稿，确认发布前仅自己可见。")
+            TextButton(a::back) { Text("取消分享，返回笔记") }
+        }
         CircleJoinCard(a.vault.expired,busy,error.ifBlank { null },server={
-            OutlinedTextField(site,{ if(!busy)site=it.trim() },Modifier.fillMaxWidth(),singleLine=true,
+            OutlinedTextField(site,{ if(!busy)site=it.trim() },Modifier.fillMaxWidth(),singleLine=true,colors=pocketFieldColors(),
                 shape=RoundedCornerShape(14.dp),label={Text("书圈服务器 HTTPS 地址")})
             Text("请核对圈主提供的地址，登录信息仅发送给该服务。",style=type.bodySmall,color=colors.onSurfaceVariant)
         },onRegister={ invite,account,nick,confirm,pass,avatar,bio ->
@@ -91,7 +98,7 @@ internal fun CircleClient.profile(obj:JsonObject) = CircleProfile(
     updatedAt=obj.str("updated"), recordId=obj.str("id"),isOwner=obj.flag("is_owner"),
     showcase=ReadingShowcase.decode(obj.str("reading_showcase")),avatarUrl=avatar(obj),
     accountName=obj.str("nickname"), muted=obj.flag("muted"),removed=obj.flag("removed"),
-    onlineUntil=obj.long("online_until"),weekly=obj.str("weekly_stats")
+    onlineUntil=obj.long("online_until"),weekly=obj.str("weekly_stats"),activity=obj.str("circle_activity")
 )
 internal fun JsonObject.words(key:String):List<String> {
     val list = this[key] as? JsonArray ?: runCatching { codec.parseToJsonElement(str(key)) as? JsonArray }.getOrNull()
@@ -133,6 +140,7 @@ private val captions = listOf("推书安利","剧情吐槽","求书问答")
     var tag by rememberSaveable{mutableStateOf("")}
     var topic by remember{mutableStateOf("")}
     var editing by remember{mutableStateOf<CirclePost?>(null)}
+    var note by remember { mutableStateOf<NoteCircleDraft?>(null) }
     var searching by rememberSaveable{mutableStateOf(false)}
     var weekBusy by remember{mutableStateOf(false)}
     var weekError by remember{mutableStateOf<String?>(null)}
@@ -161,8 +169,17 @@ private val captions = listOf("推书安利","剧情吐槽","求书问答")
     val hiddenNote=digest(bulletin["announcement"].orEmpty()+"\u0000"+bulletin["weekly_topic"].orEmpty())
     val sent=choices.dailyStars.filterValues { now()-it in 0L..86_399_999L }.keys
     fun refresh(){page=1;version++}
-    fun dismiss(){overlay="";opened=null;hub=null}
-    fun compose(seed:String="",edit:CirclePost?=null){topic=seed;editing=edit;overlay="write"}
+    com.starreader.app.ui.main.TabTop(list) { if (!loading && a.online) refresh() }
+    fun dismiss(){overlay="";opened=null;hub=null;note=null;topic="";editing=null}
+    fun compose(seed:String="",edit:CirclePost?=null,draft:NoteCircleDraft?=null){
+        topic=seed
+        editing=edit
+        note=draft
+        overlay="write"
+    }
+    LaunchedEffect(a.pendingNote) {
+        a.takeNoteDraft()?.let { compose(draft=it) }
+    }
     fun comments(post:CirclePost){
         val item=byId[post.id] ?: return
         dismiss()
@@ -237,31 +254,53 @@ private val captions = listOf("推书安利","剧情吐槽","求书问答")
     }
     CompositionLocalProvider(LocalCircleMembers provides people, LocalOpenCircleCard provides ::card,
         LocalEditPost provides { compose(edit=it) }, LocalPickTag provides { tag=it;term="";searching=false; scope.launch{list.scrollToItem(0)} }) {
-        DiscoveryHeader(2,0,0,{},{},{},{},{},{},true,profiles.size,
-            members={ MemberCountBadge(profiles,memberError){overlay="members"} },
-            circleActions={
+        // Put the compose action in the toolbar so it never hides a filter or a post action.
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val compact = maxWidth < 334.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.1f
+            Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                if(compact) {
+                    Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                        .clickable(role=Role.Button,onClickLabel="查看圈友"){overlay="members"}) {
+                        StarTitle("书圈",compact=true)
+                        Text(when {
+                            profiles.isNotEmpty() -> "${profiles.count { !it.removed }} 位圈友"
+                            memberError -> "名单未同步"
+                            else -> "同步中…"
+                        },style=type.labelSmall,color=colors.primary,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    }
+                } else {
+                    StarTitle("书圈")
+                    Box(Modifier.weight(1f).padding(start=8.dp)) {
+                        MemberCountBadge(profiles,memberError){overlay="members"}
+                    }
+                }
                 CircleHeaderAction(Icons.Rounded.ChatBubbleOutline,"私信",threads.sumOf{it.unread}) { overlay="threads" }
                 CircleHeaderAction(Icons.Rounded.NotificationsNone,"星光消息盒子",notices.count{!it.read}) { overlay="inbox" }
                 CircleHeaderAction(Icons.Rounded.Settings,"邀请和书圈设置") { overlay="settings" }
-            })
+                FilledIconButton({compose()}) { Icon(Icons.Rounded.Edit,"发动态") }
+            }
+        }
         if(a.discussion.isNotBlank())TextButton({a.discussion=""}){Text("《${a.discussion}》 · 退出同书讨论")}
         PullToRefreshBox(loading && page==1,::refresh,Modifier.fillMaxSize()) {
             LazyColumn(state=list,modifier=Modifier.fillMaxSize(),
-                contentPadding=PaddingValues(top=4.dp,bottom=96.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                contentPadding=PaddingValues(top=4.dp,bottom=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 item("friends_reading_bar") {
                     FriendsReadingStrip(profiles,who,::card,{overlay="account"},{overlay="settings"})
                 }
-                item("community") {
-                    Bulletin(bulletin["announcement"].orEmpty(),bulletin["weekly_topic"].orEmpty(),choices.lastBulletin==hiddenNote,
-                        { hide -> a.changeChoices { it.copy(lastBulletin=if(hide)hiddenNote else "") } },
-                        { overlay="weekly" },{ compose(it) })
+                item("circle_hub") {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CircleShortcuts({overlay="weekly"}) { hub=it }
+                        Bulletin(bulletin["announcement"].orEmpty(),bulletin["weekly_topic"].orEmpty(),
+                            choices.lastBulletin==hiddenNote,
+                            { a.changeChoices { it.copy(lastBulletin=hiddenNote) } }, { compose(it) })
+                    }
                 }
-                item("circle_hub"){ CircleShortcuts { hub=it } }
                 item("feed_filter_bar") {
                     FeedToolbar(CircleFeedFilter.entries[filter],{ filter=it.ordinal },searching,term,tag,
                         {searching=!searching;term="";tag=""},{term=it},{tag=""})
                 }
-                if(error.isNotBlank())item{StarEmptyState(Icons.Rounded.CloudOff,"动态加载失败",error,actionLabel="重试",onAction={version++})}
+                if(error.isNotBlank())item{StarEmptyState(Icons.Rounded.CloudOff,"动态加载失败",error,
+                    actionLabel="重试",onAction={version++},art=StarEmptyArt.OFFLINE,compact=true)}
                 if(loading && posts.isEmpty())items(2){ CircleFeedSkeleton() }
                 items(visible,key={it.id}){ post ->
                     val record=byId.getValue(post.id)
@@ -270,10 +309,9 @@ private val captions = listOf("推书安利","剧情吐槽","求书问答")
                 if(loading && posts.isNotEmpty())item{LinearProgressIndicator(Modifier.fillMaxWidth())}
                 else if(more && error.isBlank())item{OutlinedButton({page++},Modifier.fillMaxWidth()){Text("加载更多")}}
                 else if(!loading && visible.isEmpty() && error.isBlank()) item{
-                    CircleQuiet(Icons.Rounded.Forum,if(posts.isEmpty())"书圈里还静悄悄的" else "没有符合条件的动态","点右下角小笔，分享一本最近喜欢的书吧。")
+                    CircleQuiet(Icons.Rounded.Forum,if(posts.isEmpty())"书圈里还静悄悄的" else "没有符合条件的动态","点右上角的小笔，分享一本最近喜欢的书吧。")
                 } else if(!loading && visible.isNotEmpty())item{EndMark()}
             }
-            ComposeCircleButton(list){ compose() }
         }
         hub?.let { tab ->
             PocketHub(a,tab,mapped,profiles,choices,::dismiss,::comments,{if(more && !loading)page++},more,loading)
@@ -303,7 +341,19 @@ private val captions = listOf("推书安利","剧情吐槽","求书问答")
             "account"->Account(a,c){dismiss();refresh()}
             "settings"->CircleSettings(a, members, ::dismiss, {overlay=it})
             "wishes"->PocketWishShelf(a,::dismiss)
-            "write"->ComposePost(a,c,topic,editing){dismiss();refresh()}
+            "write"->key(topic,editing?.id,note) {
+                ComposePost(a,c,topic,editing,note,cancel={
+                    if (note != null) a.back()
+                    dismiss()
+                }) {
+                    if (note != null) {
+                        filter=0;term="";tag="";searching=false
+                        scope.launch { list.scrollToItem(0) }
+                    }
+                    dismiss()
+                    refresh()
+                }
+            }
             "threads"->Threads(c.id,threads,profiles,threadsError, ::dismiss, ::refresh, ::chat)
             "inbox"->Inbox(notices,profiles,notices.count{!it.read},readingAll,inboxError.ifEmpty { null },::dismiss,::refresh, {
                 if(!readingAll) {
@@ -352,7 +402,7 @@ internal fun Set<String>.toggle(value:String) = if(value in this) this-value els
     var previous by remember{mutableStateOf("")}
     var next by remember{mutableStateOf("")}
     var confirm by remember{mutableStateOf("")}
-    Sheet(c.me.str("nickname"),close) {
+    Sheet(if(reset)"修改密码" else c.me.str("nickname").ifBlank { "编辑名片与账号" },close) {
         if(reset){
             PrivateField(previous,"原密码"){previous=it}
             PrivateField(next,"新密码（至少 8 位）"){next=it}
@@ -375,15 +425,63 @@ internal fun Set<String>.toggle(value:String) = if(value in this) this-value els
     }
 }
 
-@Composable private fun ComposePost(a:LibraryState,c:CircleClient,topic:String,edit:CirclePost?,close:()->Unit){
-    var kind by remember{mutableIntStateOf(edit?.postType?.ordinal ?: 0)}
-    var book by remember{mutableStateOf(edit?.bookTitle.orEmpty())}
-    var words by remember{mutableStateOf(edit?.content ?: if(topic.isNotEmpty())"#$topic " else "")}
-    Sheet(if(edit==null)"发动态" else "编辑动态",close){
+@Composable private fun ComposePost(
+    a:LibraryState,c:CircleClient,topic:String,edit:CirclePost?,note:NoteCircleDraft?,
+    cancel:()->Unit,published:()->Unit
+){
+    val session = remember { c.cloudSession }
+    var kind by remember { mutableIntStateOf(edit?.postType?.ordinal ?: if (note != null) CirclePostType.CHAT.ordinal else 0) }
+    var book by remember { mutableStateOf(note?.title ?: edit?.bookTitle.orEmpty()) }
+    var words by remember { mutableStateOf(note?.content ?: edit?.content ?: if(topic.isNotEmpty())"#$topic " else "") }
+    var quote by remember { mutableStateOf(note?.quote.orEmpty()) }
+    var chapter by remember { mutableStateOf(note?.chapter.orEmpty()) }
+    var sending by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    val title = when {
+        note != null -> "分享笔记到书圈"
+        edit != null -> "编辑动态"
+        else -> "发动态"
+    }
+    fun submit() {
+        if (sending || words.isBlank()) return
+        sending = true
+        error = ""
+        val content = words
+        val category = kinds[kind]
+        val name = book
+        val excerpt = quote
+        val heading = chapter
+        a.launch("正在发布") {
+            try {
+                c.requireSession(session)
+                if (edit == null) c.publish(content, category, name, quote=excerpt, chapter=heading)
+                else c.editPost(edit, content, category, name)
+                published()
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { error = e.notice() }
+            finally { sending = false }
+        }
+    }
+    Sheet(title,{ if (!sending) cancel() }){
         Picker(captions,kind){kind=it}
-        Field(book,"书名（选填）",{book=it})
+        Field(book,"书名（选填）",{if (note == null || it.length <= 160) book=it})
+        if (note != null && note.quote.isNotBlank()) {
+            Field(quote,"摘录（最多 200 字）",{
+                if (it.length <= 200) {
+                    quote=it
+                    if (it.isBlank()) chapter=""
+                }
+            },true)
+            if (quote.isNotBlank()) Field(chapter,"章节（选填）",{if (it.length <= 160) chapter=it})
+        }
         Field(words,"写下想和圈友分享的话",{words=it.take(2000)},true)
-        Button({a.launch("正在发布"){if(edit==null)c.publish(words,kinds[kind],book) else c.editPost(edit,words,kinds[kind],book);close()}},Modifier.fillMaxWidth(),enabled=a.busy.isBlank() && words.isNotBlank()){Text("发布到书圈")}
+        if (error.isNotBlank()) PocketMessage(Icons.Rounded.CloudOff,error,error=true)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+            if (note != null) OutlinedButton(cancel,enabled=!sending) { Text("取消分享") }
+            Button(::submit,Modifier.weight(1f),enabled=!sending && a.busy.isBlank() && words.isNotBlank()) {
+                Text(if (sending) "正在发布…" else "发布到书圈")
+            }
+        }
     }
 }
 
@@ -394,19 +492,30 @@ internal fun Set<String>.toggle(value:String) = if(value in this) this-value els
     var version by remember{mutableIntStateOf(0)}
     val id=item.str("id")
     val list=rememberLazyListState()
-    LaunchedEffect(version){
+    var loading by remember(id,version){mutableStateOf(true)}
+    LaunchedEffect(id,version){
         try {
             error=""
             messages=if(direct)c.messages(id)else c.comments(id)
             if(messages.isNotEmpty())list.scrollToItem(messages.lastIndex)
             if(direct)c.seen(messages)
         }catch(e:CancellationException){throw e}catch(e:Exception){error=e.notice()}
+        finally { loading=false }
     }
     ModalBottomSheet(onDismissRequest=close,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),containerColor=colors.surface){
-        Column(Modifier.fillMaxHeight(.78f).imePadding().navigationBarsPadding().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-            StarCaption(if(direct)item.display else "评论"){StarAction(Icons.Rounded.Refresh,"刷新消息"){version++}}
-            if(error.isNotBlank())Text(error,color=colors.error)
-            LazyColumn(Modifier.weight(1f),state=list,verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().fillMaxHeight(.84f)
+            .padding(start=16.dp,end=16.dp,bottom=14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            SheetHeading(if(direct)item.display else "评论",close){
+                StarAction(Icons.Rounded.Refresh,"刷新消息",enabled=!loading){version++}
+            }
+            if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=list,verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                if(error.isNotBlank())item { PocketMessage(Icons.Rounded.CloudOff,error,error=true) }
+                else if(messages.isEmpty() && !loading)item {
+                    StarEmptyState(Icons.Rounded.ChatBubbleOutline,if(direct)"还没有消息" else "还没有评论",
+                        if(direct)"发一条私信，和圈友聊聊喜欢的书吧。" else "写下你对这条动态的看法。",
+                        art=StarEmptyArt.MESSAGE,compact=true)
+                }
                 items(messages,key={it.str("id")}){row->
                     val sender=row.str(if(direct)"sender" else "user_id")
                     val mine=sender==c.id
@@ -414,7 +523,7 @@ internal fun Set<String>.toggle(value:String) = if(value in this) this-value els
                     val text=if(row.flag("recalled"))"消息已撤回" else row.str(if(direct)"body" else "content").ifBlank{"附件"}
                     Column(Modifier.fillMaxWidth(),horizontalAlignment=if(direct && mine)Alignment.End else Alignment.Start){
                         Text(title,style=type.labelMedium,color=colors.onSurfaceVariant)
-                        Text(text,Modifier.padding(top=4.dp).clip(RoundedCornerShape(14.dp)).background(if(mine)colors.primaryContainer else colors.surfaceContainer)
+                        Text(text,Modifier.widthIn(max=460.dp).padding(top=4.dp).clip(RoundedCornerShape(14.dp)).background(if(mine)colors.primaryContainer else colors.surfaceContainer)
                             .padding(12.dp),style=type.bodyMedium,color=if(mine)colors.onPrimaryContainer else colors.onSurface)
                     }
                 }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -42,6 +43,8 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.Rule
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.pulltorefresh.*
 import androidx.compose.material.icons.filled.CheckCircle
@@ -133,7 +136,7 @@ internal fun <B : ShelfBook> ShelfContent(
     dailyGoalMinutes: Int,
     onOpenBook: (Long) -> Unit,
     readingTitle: suspend (B) -> String?,
-    artwork: @Composable (Modifier) -> Unit,
+    onArtwork: () -> Unit,
     companion: @Composable (Int) -> Unit,
     backHandler: @Composable (Boolean, () -> Unit) -> Unit,
     wallpaper: @Composable () -> Unit,
@@ -177,7 +180,7 @@ internal fun <B : ShelfBook> ShelfContent(
         }) { Text("确认删除", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = { confirmBatchDelete = false }) { Text("取消") } })
     var showMore by remember { mutableStateOf(false) }
-    backHandler((inside || state.batchMode || state.isSearching) && canNavigateBack &&
+    backHandler((state.inside || state.batchMode || state.isSearching) && canNavigateBack &&
         state.actionTarget == null && managing == null && !adding && !showMore && !confirmBatchDelete) {
         when {
             state.batchMode -> actions.toggleBatchMode(false)
@@ -186,50 +189,12 @@ internal fun <B : ShelfBook> ShelfContent(
         }
     }
 
-    val isDark = com.starreader.app.ui.theme.LocalStarDarkTheme.current
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    ) {
-        // 顶部星空氛围渐变，与状态栏自然融合
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(310.dp)
-                .background(
-                    if (com.starreader.app.ui.theme.LocalSkin.current!=null) {
-                        Brush.verticalGradient(listOf(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.background))
-                    } else if (isDark) {
-                        Brush.verticalGradient(
-                            0f to StarIndigo.copy(alpha = 0.85f),
-                            0.55f to StarNight.copy(alpha = 0.55f),
-                            1f to MaterialTheme.colorScheme.background
-                        )
-                    } else {
-                        Brush.verticalGradient(
-                            0f to HeaderWarmTop,
-                            0.55f to HeaderWarmMid,
-                            1f to MaterialTheme.colorScheme.background
-                        )
-                    }
-                )
-        ) {
-            if (isDark) {
-                Starfield(
-                    modifier = Modifier.fillMaxSize(),
-                    starCount = 34,
-                    seed = 11,
-                    density = 0.9f
-                )
-            }
-        }
-
+    Box(Modifier.fillMaxSize()) {
         wallpaper()
         if (initialEmpty && catalog.folders.isEmpty() && animeCount == 0 && !state.isSearching &&
             !inside && !state.batchMode && state.medium == ShelfMedium.NOVELS) {
             EmptyShelf(
+                onSearch = actions.toggleSearch, onMore = { showMore = true },
                 onCreateGroup = { managing = "" },
                 onMedium = events.setMedium,
                 onHistory = events.onHistory,
@@ -241,24 +206,34 @@ internal fun <B : ShelfBook> ShelfContent(
                 companionRow = { companion(0) }
             )
         } else {
+            com.starreader.app.ui.main.TabTop(gridState) {
+                if (canRefresh && !state.batchMode && !state.refreshing) events.checkUpdates()
+            }
             val refreshState=rememberPullToRefreshState()
             val drag = remember(gridState, page, state.medium, state.isGridView, inside, state.showFolders,
                 state.batchMode, state.isSearching) {
                 if (animeOnly || state.batchMode || state.isSearching || state.smart != null) null else ShelfDrag(state, gridState, page)
             }
-            val gestures = drag?.gestures(gridState, { node ->
+            val gestures = if (drag == null) Modifier else Modifier.shelfGestures(drag, gridState, { node ->
                 node.book?.let(events.showActions)
                 node.folder?.let { managing = it.name }
-            }, events.drop) ?: Modifier
-            Box(Modifier.fillMaxSize().statusBarsPadding().pullToRefresh(
+            }, events.drop)
+            BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().pullToRefresh(
                 isRefreshing=state.refreshing,state=refreshState,onRefresh=events.checkUpdates,
                 enabled=canRefresh && !state.batchMode && !state.refreshing)) {
+                val customColumns = com.starreader.app.ui.theme.LocalSkin.current?.style?.columns
+                val cells = when {
+                    !state.isGridView -> GridCells.Fixed(1)
+                    customColumns != null -> GridCells.Fixed(customColumns)
+                    maxWidth >= 500.dp -> GridCells.Adaptive((shelfCoverHeight() * .72f).coerceAtLeast(90.dp))
+                    else -> GridCells.Fixed(3)
+                }
                 LazyVerticalGrid(
                 state = gridState,
-                columns = if (state.isGridView) GridCells.Fixed(com.starreader.app.ui.theme.LocalSkin.current?.style?.columns ?: 3) else GridCells.Fixed(1),
+                columns = cells,
                 contentPadding = PaddingValues(bottom = if (state.batchMode) 118.dp else 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(if (state.isGridView) 12.dp else 10.dp),
                 modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp).clipToBounds().then(gestures)
             ) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
@@ -274,14 +249,8 @@ internal fun <B : ShelfBook> ShelfContent(
                                 }
                             } else {
                                 ShelfTitleBar(
-                                    artwork = artwork,
-                                    count = count,
-                                    onHistory = events.onHistory,
-                                    onImport = events.onImport,
-                                    isGridView = state.isGridView,
-                                    isSearching = state.isSearching,
-                                    onSearch = actions.toggleSearch,
-                                    onToggleView = actions.toggleViewMode,
+                                    count, state.isSearching, onHistory = events.onHistory,
+                                    onSearch = actions.toggleSearch, onImport = events.onImport,
                                     onMore = { showMore = true }
                                 )
                             }
@@ -300,20 +269,29 @@ internal fun <B : ShelfBook> ShelfContent(
                                 MediumTabs(state.medium, events.setMedium)
                                 Spacer(Modifier.height(10.dp))
                                 if (!state.isSearching) {
-                                    companion(todayMinutes)
                                     if (animeOnly) {
+                                        companion(todayMinutes)
                                         recentAnime()
                                     } else {
-                                        if (page.continuing.isNotEmpty()) key(state.medium, page.continuing.first().id) {
+                                        if (page.continuing.isEmpty()) {
+                                            companion(todayMinutes)
+                                        } else key(state.medium, page.continuing.first().id) {
                                             ContinueShelf(page.continuing, todayMinutes, streakDays,
-                                                dailyGoalMinutes, readingTitle, onOpenBook)
+                                                dailyGoalMinutes, readingTitle, onOpenBook) { companion(todayMinutes) }
                                         }
-                                        if (catalog.books.isNotEmpty()) SmartShelves({ catalog.smart[it].orEmpty().size }, open=events.openSmart)
                                     }
                                 }
                             }
-                            if (!animeOnly) ShelfFilters(state, actions,
-                                onCreate = { managing = "" }, onAdd = { adding = true })
+                            if (!animeOnly) {
+                                val wallpaperVisible = !com.starreader.app.ui.theme.LocalSkin.current?.wall.isNullOrBlank()
+                                val controls = if (wallpaperVisible) Modifier.padding(top = 6.dp)
+                                    .background(StarTokens.CardBg.copy(alpha = .92f), RoundedCornerShape(StarTokens.CardRadius))
+                                    .padding(horizontal = 6.dp) else Modifier
+                                Column(controls.fillMaxWidth()) {
+                                    ShelfFilters(state, actions, onCreate = { managing = "" }, onAdd = { adding = true },
+                                        catalog = catalog, onOpenSmart = events.openSmart)
+                                }
+                            }
                         }
                     }
                 }
@@ -382,7 +360,7 @@ internal fun <B : ShelfBook> ShelfContent(
                             )
                         }
                         if (!state.batchMode && state.isGridView && book.newChapters > 0) {
-                            Text("● +${book.newChapters}", Modifier.align(Alignment.TopEnd).padding(4.dp)
+                            Text("+${book.newChapters}", Modifier.align(Alignment.TopEnd).padding(4.dp)
                                 .padding(start = if (book.isPinned) 24.dp else 0.dp)
                                 .background(Color(0xFF7455E6), RoundedCornerShape(14.dp))
                                 .padding(horizontal = 7.dp, vertical = 3.dp), color = Color.White, fontSize = 11.sp,
@@ -452,6 +430,10 @@ internal fun <B : ShelfBook> ShelfContent(
     if (showMore) {
         MoreMenu(
             animeOnly = animeOnly,
+            tools = {
+                ActionRow(Icons.Filled.Image, "每日一图", { showMore = false; onArtwork() })
+                HorizontalDivider(color = StarTokens.DividerColor)
+            },
             undoCount = state.undoCount,
             onUndo = { showMore = false; actions.undoLastMove() },
             onFolder = { showMore = false; events.onFolder() },
@@ -495,16 +477,17 @@ internal fun <B : ShelfBook> ShelfContent(
 @Composable
 private fun <B : ShelfBook> ContinueShelf(
     books: List<B>, today: Int, streak: Int, goal: Int,
-    readingTitle: suspend (B) -> String?, open: (Long) -> Unit
+    readingTitle: suspend (B) -> String?, open: (Long) -> Unit, companion: @Composable () -> Unit
 ) {
     val cards=remember(books){books.map { book->
         ShelfResume(book.id,book.title,book.progressPercent,book.remainingLabel(),book.isPinned,
-            book.lastReadChapterIndex,book.lastReadOffset,book.isComic,book.newChapters)
+            book.lastReadChapterIndex,book.lastReadOffset,book.isComic,book.newChapters,
+            coverPath = book.displayCoverPath)
     }}
-    ResumeShelf(cards,today,streak,goal,open,heading={n->
+    ResumeShelf(cards, today, streak, goal, open, companion = companion, heading = { n ->
         val book=books[n]
-        val title by produceState<String?>(null,book.id,book.lastReadChapterIndex,book.chapterCount){
-            value=readingTitle(book)
+        val title by com.starreader.app.ui.rememberLoadedState<String?>(null,book.id,book.lastReadChapterIndex,book.chapterCount){
+            readingTitle(book)
         }
         title
     }){n,modifier->BookCover(books[n],compact=true,modifier=modifier)}

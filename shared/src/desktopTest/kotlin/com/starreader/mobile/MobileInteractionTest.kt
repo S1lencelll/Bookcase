@@ -6,6 +6,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asComposeCanvas
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.platform.PlatformContext
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.scene.CanvasLayersComposeScene
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.IntSize
@@ -80,7 +81,8 @@ internal suspend fun checkScreenNavigation(app: LibraryState) {
         phone.visible("海风邮局")
         phone.tap("书圈")
         phone.visible("星光周榜")
-        phone.visible("九月")
+        val friend = phone.visible("九月，在线，《今天，也去看海吧》")
+        assertNotNull(friend.config.getOrNull(SemanticsActions.OnClick), "Online friend must open their profile")
         phone.tap("阅历")
         phone.visible("阅读日历")
         phone.tap("我的")
@@ -92,9 +94,16 @@ internal suspend fun checkScreenNavigation(app: LibraryState) {
     }
 }
 
-private class PhoneScreen(app: LibraryState) {
+internal class PhoneScreen(app: LibraryState) {
     private val owners = mutableListOf<SemanticsOwner>()
+    private val viewport = IntSize(390, 844)
     private val context = object : PlatformContext by PlatformContext.Empty {
+        // Dialogs and sheets center themselves in the platform window. The empty
+        // context has no dimensions and would clip them to the top-left quadrant.
+        override val windowInfo = object : WindowInfo {
+            override val isWindowFocused = true
+            override val containerSize = viewport
+        }
         override val semanticsOwnerListener = object : PlatformContext.SemanticsOwnerListener {
             override fun onSemanticsOwnerAppended(semanticsOwner: SemanticsOwner) { owners.add(semanticsOwner) }
             override fun onSemanticsOwnerRemoved(semanticsOwner: SemanticsOwner) { owners.remove(semanticsOwner) }
@@ -102,8 +111,8 @@ private class PhoneScreen(app: LibraryState) {
             override fun onLayoutChange(semanticsOwner: SemanticsOwner, semanticsNodeId: Int) {}
         }
     }
-    private val surface = Surface.makeRasterN32Premul(390, 844)
-    private val scene = CanvasLayersComposeScene(size = IntSize(390, 844),
+    private val surface = Surface.makeRasterN32Premul(viewport.width, viewport.height)
+    private val scene = CanvasLayersComposeScene(size = viewport,
         coroutineContext = Dispatchers.Main.immediate, platformContext = context)
     private var nanos = 0L
 
@@ -131,7 +140,11 @@ private class PhoneScreen(app: LibraryState) {
     suspend fun visible(word: String): SemanticsNode {
         repeat(35) {
             frames(2)
-            nodes().firstOrNull { word in it.label() }?.let { return it }
+            // A tab such as "本地音乐" may also occur inside a different toolbar action.
+            val available = nodes()
+            val target = available.firstOrNull { word == it.label() }
+                ?: available.firstOrNull { word in it.label() }
+            if (target != null) return target
         }
         fail("Missing $word. Visible: " + nodes().map { it.label() }.filter { it.isNotBlank() })
     }
@@ -157,6 +170,14 @@ private class PhoneScreen(app: LibraryState) {
         scene.sendPointerEvent(PointerEventType.Press, at)
         scene.sendPointerEvent(PointerEventType.Release, at)
         frames()
+    }
+
+    /** Keep the current scene alive so sheets, prompts and remembered subpages are included. */
+    suspend fun snapshot(): ByteArray {
+        frames(6)
+        return surface.makeImageSnapshot().use { image ->
+            image.encodeToData()!!.use { it.bytes }
+        }
     }
 
     fun close() {

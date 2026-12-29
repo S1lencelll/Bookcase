@@ -67,7 +67,9 @@ internal fun DiscoveryHeader(
     members: @Composable () -> Unit = {}, circleActions: @Composable RowScope.() -> Unit = {}
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val compactHeader = maxWidth < 368.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.1f
+        val scale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+        val compactHeader = maxWidth < 368.dp || scale > 1.1f || enabledCount > 999
+        val scrollTools = maxWidth < (224f + 60f * scale).dp
         Column(Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
@@ -75,7 +77,11 @@ internal fun DiscoveryHeader(
                     .padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(when(discoverTab){2 -> "书圈";1 -> "OPDS";else -> "发现"}, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = if(discoverTab==2) CircleUiTokens.TextPrimary else StarPalette.Title)
+                com.starreader.app.ui.components.StarTitle(when (discoverTab) {
+                    2 -> "书圈"
+                    1 -> "OPDS"
+                    else -> "发现"
+                }, compact = compactHeader)
                 Spacer(Modifier.width(8.dp))
                 val joinedCircle = discoverTab == 2 && joined
                 if (joinedCircle) {
@@ -90,78 +96,83 @@ internal fun DiscoveryHeader(
                         1 -> "${catalogCount} 库"
                         else -> if (joined && memberCount > 0) {
                             "${memberCount} 友"
-                        } else "书圈"
+                        } else "未登录"
                     }
                 )
                 if (!joinedCircle) Spacer(Modifier.weight(1f))
-                if (discoverTab in listOf(0,3,4)) {
-                    com.starreader.app.ui.starbeat.StarBeatShortcut(onStarBeat)
-                    DailyArtButton(onOpenDailyArt, Modifier.size(38.dp))
-                    IconButton(onClick = openNews, modifier = Modifier.size(42.dp)) {
-                        Icon(Icons.Rounded.Newspaper, "资讯", tint = StarPalette.PrimaryDeep)
-                    }
-                }
-                when (discoverTab) {
-                    4 -> IconButton(onClick = { manage() }, modifier = Modifier.background(
-                        StarPalette.SoftPurple, RoundedCornerShape(14.dp)).size(42.dp)) {
-                        Icon(Icons.Rounded.Tune, "片源管理", tint = StarPalette.PrimaryDeep)
-                    }
-                    0, 3 -> {
-                        if (discoverTab == 0) {
-                            if (compactHeader) IconButton(onClick = { select(1) }, modifier = Modifier.size(42.dp)) {
-                                Icon(Icons.Rounded.LocalLibrary, "OPDS 书库", tint = StarPalette.PrimaryDeep)
-                            } else TextButton(onClick={ select(1) }) { Text("OPDS", color = StarPalette.PrimaryDeep) }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(StarPalette.SoftPurple)
-                                .clickable { manage() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Filled.Source,
-                                contentDescription = "书源管理",
-                                tint = StarPalette.PrimaryDeep,
-                                modifier = Modifier.size(20.dp)
-                            )
+                Row(if (scrollTools && !joinedCircle) Modifier.horizontalScroll(rememberScrollState()) else Modifier,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    if (discoverTab in listOf(0,3,4)) {
+                        com.starreader.app.ui.starbeat.StarBeatShortcut(onStarBeat)
+                        DailyArtButton(onOpenDailyArt, Modifier.size(42.dp))
+                        IconButton(onClick = openNews, modifier = Modifier.size(42.dp)) {
+                            Icon(Icons.Rounded.Newspaper, "资讯", tint = StarPalette.PrimaryDeep)
                         }
                     }
-                    1 -> {
-                        Row(
-                            modifier = Modifier
-                                .height(36.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(StarPalette.Primary)
-                                .clickable { addCatalog() }
-                                .padding(start = 10.dp, end = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Filled.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("添加书库", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    when (discoverTab) {
+                        4 -> IconButton(onClick = { manage() }, modifier = Modifier.background(
+                            StarPalette.SoftPurple, RoundedCornerShape(14.dp)).size(42.dp)) {
+                            Icon(Icons.Rounded.Tune, "片源管理", tint = StarPalette.PrimaryDeep)
                         }
-                    }
-                    else -> {
-                        if (joined) {
-                            circleActions()
-                        } else {
-                            Spacer(Modifier.size(40.dp))
+                        0, 3 -> {
+                            if (discoverTab == 0) {
+                                if (compactHeader) IconButton(onClick = { select(1) }, modifier = Modifier.size(42.dp)) {
+                                    Icon(Icons.Rounded.LocalLibrary, "OPDS 书库", tint = StarPalette.PrimaryDeep)
+                                } else TextButton(onClick={ select(1) }) { Text("OPDS", color = StarPalette.PrimaryDeep) }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(StarPalette.SoftPurple)
+                                    .clickable { manage() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Filled.Source,
+                                    contentDescription = "书源管理",
+                                    tint = StarPalette.PrimaryDeep,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        1 -> {
+                            Row(
+                                modifier = Modifier
+                                    .heightIn(min = 42.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(StarPalette.Primary)
+                                    .clickable { addCatalog() }
+                                    .padding(start = 10.dp, end = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("添加书库", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        else -> {
+                            if (joined) {
+                                circleActions()
+                            } else {
+                                Spacer(Modifier.size(40.dp))
+                            }
                         }
                     }
                 }
             }
 
             if (discoverTab == 1) androidx.compose.material3.TextButton(onClick={ select(0) }) { Text("‹  返回小说") }
-            if (discoverTab in listOf(0,3,4))
-            StarSegmentedPill(
-                options = listOf("小说", "漫画", "动漫"),
-                selectedIndex = listOf(0,3,4).indexOf(discoverTab),
-                onSelect = { select(listOf(0,3,4)[it]) },
-                modifier = Modifier.padding(top = 4.dp).height(40.dp),
-                dark = CircleUiTokens.dark
-            )
+            val sections = remember { listOf(0, 3, 4) }
+            if (discoverTab in sections) {
+                StarSegmentedPill(
+                    options = listOf("小说", "漫画", "动漫"),
+                    selectedIndex = sections.indexOf(discoverTab),
+                    onSelect = { select(sections[it]) },
+                    modifier = Modifier.padding(top = 4.dp).fillMaxWidth(),
+                    dark = CircleUiTokens.dark
+                )
+            }
             Spacer(Modifier.height(12.dp))
         }
     }

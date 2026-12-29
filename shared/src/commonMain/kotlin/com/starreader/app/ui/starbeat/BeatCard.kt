@@ -1,5 +1,12 @@
 package com.starreader.app.ui.starbeat
 
+import com.starreader.app.ui.theme.StarTokens
+import com.starreader.app.ui.theme.StarVioletLight
+import com.starreader.app.ui.theme.StarGold
+import com.starreader.app.ui.theme.StarIndigo
+import com.starreader.app.ui.theme.StarDusk
+import com.starreader.app.ui.theme.WarmPlum
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,26 +23,28 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 
 internal val Ice = Color(0xff99ecff)
-internal val Lilac = Color(0xffcbbaff)
-internal val Gold = Color(0xffffda8a)
-internal val Sky = Brush.linearGradient(listOf(Color(0xff273f7d), Color(0xff524394), Color(0xff763f79)))
+internal val Lilac = StarVioletLight
+internal val Gold = StarGold
+internal val Sky = Brush.linearGradient(listOf(StarIndigo, StarDusk, WarmPlum))
 
 @Composable
 internal fun BeatCard(songs:Int,fc:Int,ap:Int,rating:Int,open:()->Unit,emblem:@Composable ()->Unit){
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Sky)
-        .border(1.dp, Brush.linearGradient(listOf(Ice, Color.Transparent, Lilac, Gold)), RoundedCornerShape(22.dp))
-        .clickable(onClick = open).padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+    val shape = RoundedCornerShape(StarTokens.CardRadius)
+    Row(Modifier.fillMaxWidth().clip(shape).background(StarTokens.HeroGradient)
+        .border(1.dp, Brush.linearGradient(listOf(Ice.copy(.52f), Color.Transparent, Lilac.copy(.55f), Gold.copy(.5f))), shape)
+        .clickable(role = Role.Button, onClick = open).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
         emblem()
         Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text("星光音律 · StarBeat", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color.White,
+        Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(if (androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.1f) "星光音律" else "星光音律 · StarBeat",
+                fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color.White,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("$songs 首  ·  FC $fc  ·  AP $ap",
                 fontSize = 12.sp, color = Color.White)
         }
         Column(horizontalAlignment = Alignment.End) {
             Text("$rating", color = Gold, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-            Text("RATING", color = Lilac, fontSize = 10.sp)
+            Text("RATING", color = Color.White.copy(.86f), fontSize = 11.sp)
         }
     }
 }
@@ -51,7 +60,8 @@ internal fun metal(grade: String) = when (grade) {
 
 @Composable
 internal fun StarBeatShortcut(open: () -> Unit) {
-    Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(Sky).clickable(onClick = open),
+    Box(Modifier.size(42.dp).clip(RoundedCornerShape(14.dp)).clickable(role = Role.Button, onClick = open)
+        .padding(3.dp).background(StarTokens.HeroGradient, RoundedCornerShape(12.dp)),
         contentAlignment = Alignment.Center) {
         Icon(Icons.Rounded.MusicNote, "星光音律", tint = Color.White)
     }

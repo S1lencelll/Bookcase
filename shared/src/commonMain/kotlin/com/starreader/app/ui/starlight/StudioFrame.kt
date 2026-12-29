@@ -2,6 +2,8 @@
 
 package com.starreader.app.ui.starlight
 
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
@@ -28,12 +30,13 @@ internal fun StudioFrame(page: Place, close: () -> Unit, actions: @Composable Ro
                         body: @Composable ColumnScope.() -> Unit) {
     Surface(Modifier.fillMaxSize(), color=MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-            Row(Modifier.fillMaxWidth().padding(end=10.dp),verticalAlignment=Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(horizontal = 6.dp),verticalAlignment=Alignment.CenterVertically) {
                 IconButton(onClick=close) { Icon(Icons.AutoMirrored.Rounded.ArrowBack,"返回") }
-                Text(page.title,Modifier.weight(1f),fontWeight=FontWeight.Bold,fontSize=21.sp,
+                Text(page.title, Modifier.weight(1f).semantics { heading() }, fontWeight = FontWeight.Bold, fontSize = 21.sp,
                     maxLines=1,overflow=TextOverflow.Ellipsis)
                 actions()
             }
+            HorizontalDivider(color = StarTokens.DividerColor)
             body()
         }
     }
@@ -42,11 +45,15 @@ internal fun StudioFrame(page: Place, close: () -> Unit, actions: @Composable Ro
 @Composable
 internal fun Tile(modifier: Modifier=Modifier, content: @Composable ColumnScope.() -> Unit) {
     val style=com.starreader.app.ui.theme.LocalSkin.current?.style
-    val shape=MaterialTheme.shapes.large
+    val shape = RoundedCornerShape(StarTokens.CardRadius)
     Column(modifier.fillMaxWidth().then(if(style!=null) Modifier.graphicsLayer {
         shadowElevation=style.depth.dp.toPx();this.shape=shape
     } else Modifier).clip(shape).background(MaterialTheme.colorScheme.surface.copy((style?.glass ?: 100)/100f))
-        .then(if(style!=null && style.edge>0) Modifier.border(style.edge.dp,MaterialTheme.colorScheme.primary.copy(.28f),shape) else Modifier)
+        .then(when {
+            style == null -> Modifier.border(StarTokens.BorderWidth, StarTokens.CardBorder, shape)
+            style.edge > 0 -> Modifier.border(style.edge.dp, MaterialTheme.colorScheme.primary.copy(.28f), shape)
+            else -> Modifier
+        })
         .padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp), content=content)
 }
 
@@ -67,7 +74,7 @@ internal fun Choices(names:List<String>,current:Int,pick:(Int)->Unit) {
                 colors = FilterChipDefaults.filterChipColors(
                     containerColor = c.surfaceVariant.copy(.65f), labelColor = c.onSurfaceVariant,
                     selectedContainerColor = c.primary, selectedLabelColor = c.onPrimary
-                ), border = null)
+                ), border = if (active) null else BorderStroke(StarTokens.BorderWidth, StarTokens.CardBorder))
         }
     }
 }
@@ -83,5 +90,5 @@ internal fun Option(title:String,on:Boolean,change:(Boolean)->Unit) {
 
 @Composable
 internal fun Hint(text:String) {
-    Text(text,color=MaterialTheme.colorScheme.onSurfaceVariant,fontSize=12.sp,lineHeight=18.sp)
+    Text(text,color=MaterialTheme.colorScheme.onSurfaceVariant,fontSize = 13.sp, lineHeight = 20.sp)
 }

@@ -24,12 +24,13 @@ internal fun NightSky(modifier:Modifier) {
     Canvas(modifier) {
         val w=size.width
         val h=size.height
-        val moon=Offset(w*.68f,h*.35f)
+        val moon = Offset(w * .76f, h * .32f)
         drawCircle(Brush.radialGradient(listOf(Color(0x77ffc9af),Color.Transparent),moon,h*.53f),h*.53f,moon)
-        drawCircle(Color(0xffffe1bb),h*.15f,moon)
+        drawCircle(Color(0xffffe1bb), h * .14f, moon)
+        drawCircle(Color.White.copy(.25f), h * .22f, moon, style = androidx.compose.ui.graphics.drawscope.Stroke(.8.dp.toPx()))
         repeat(46) { i ->
             val x=(i*137%101)/101f
-            drawCircle(Color.White.copy(if(x<.52f) .14f else .72f),(.45f+i%4*.22f).dp.toPx(),Offset(w*x,h*(i*53%83)/100))
+            drawCircle(Color.White.copy(if (x < .58f) .09f else .67f),(.45f+i%4*.22f).dp.toPx(),Offset(w*x,h*(i*53%83)/100))
         }
         repeat(3) { i ->
             val path=Path().apply {

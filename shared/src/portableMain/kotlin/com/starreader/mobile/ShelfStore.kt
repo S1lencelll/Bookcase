@@ -4,7 +4,12 @@ import com.starreader.app.data.repo.BookTitleNormalizer
 import com.starreader.app.data.repo.ChapterRules
 import com.starreader.app.data.repo.ComicOrder
 import kotlinx.serialization.encodeToString
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okio.*
+import okio.ByteString.Companion.encodeUtf8
 import okio.Path.Companion.toPath
 
 /** OS document URLs are never retained. Only app-owned relative identifiers enter the library. */
@@ -19,12 +24,46 @@ internal class ShelfStore(val fs: FileSystem, val root: Path) {
     fun cache(id: Long, chapter: Int) = book(id) / "offline" / "$chapter.json"
     fun toc(id: Long) = book(id) / "toc.json"
     fun catalog(id: Long): List<Chapter> = codec.decodeFromString(read(toc(id)))
+    private val fingerprints = mutableMapOf<Long, String>()
+    private val fingerprintLock = Mutex()
+
+    /** Local imports are immutable. Compute once per file, in bounded reads off the UI thread. */
+    suspend fun forTransfer(value: Library): Library = fingerprintLock.withLock {
+        val context = currentCoroutineContext()
+        fingerprints.keys.retainAll(value.books.mapTo(mutableSetOf()) { it.id })
+        value.copy(books=value.books.map { book ->
+            if (book.sourceType !in setOf(TXT, EPUB, COMIC)) return@map book
+            context.ensureActive()
+            val digest = try {
+                fingerprints.getOrPut(book.id) {
+                    fs.source(media(book.id)).buffer().use { input ->
+                        // Swift normalizes TXT line endings. Match Android's BOM-free UTF-8 copy.
+                        if (book.sourceType == TXT && input.rangeEquals(0, "\uFEFF".encodeUtf8())) {
+                            input.skip(3)
+                        }
+                        val source = HashingSource.sha256(input)
+                        val buffer = Buffer()
+                        while (source.read(buffer, 65536L) != -1L) {
+                            context.ensureActive()
+                            buffer.clear()
+                        }
+                        source.hash.hex()
+                    }
+                }
+            } catch (_: IOException) { "" }
+            book.copy(contentSha256=digest)
+        })
+    }
     fun read(path: Path, limit: Long = 32L shl 20): String = fs.limited(path, limit).decodeToString()
     var recovered = false
         private set
 
     fun loadLibrary(): Library {
         listOf(inbox, work, exports).forEach { fs.createDirectories(it) }
+        // Interrupted thumbnail jobs own only numeric scratch files in this directory.
+        fs.listOrNull(root / "image-inbox")?.filter { it.name.toLongOrNull() != null }?.forEach {
+            runCatching { fs.delete(it) }
+        }
         if (!fs.exists(index) && !fs.exists(previous)) return Library()
         for (candidate in listOf(index, previous)) {
             if (!fs.exists(candidate)) continue
@@ -37,7 +76,8 @@ internal class ShelfStore(val fs: FileSystem, val root: Path) {
         problem("书架索引无法读取，已保留原文件，请检查存储空间或恢复备份")
     }
 
-    fun saveLibrary(value: Library) {
+    fun saveLibrary(value: Library, retired: Set<Long> = emptySet()) {
+        require(retired.all { it > 0 } && value.books.none { it.id in retired })
         val encoded = codec.encodeToString(value)
         check(encoded.encodeToByteArray().size < 64 * 1024 * 1024)
         if (!recovered && fs.exists(index)) {
@@ -47,6 +87,20 @@ internal class ShelfStore(val fs: FileSystem, val root: Path) {
         }
         write(index, encoded)
         recovered = false
+        if (retired.isEmpty()) return
+        // Commit both indexes before unlinking any files. If either write fails the old
+        // copies remain readable and LibraryState retries cleanup on its next successful save.
+        if (fs.exists(previous)) {
+            val old = codec.decodeFromString<Library>(read(previous, 64L shl 20))
+            val origins = old.books.filter { it.id in retired }.mapTo(mutableSetOf()) { it.origin }
+            val clean = old.copy(
+                books = old.books.filterNot { it.id in retired },
+                marks = old.marks.filterNot { it.book in retired },
+                follows = old.follows.filterNot { it.id in origins }
+            )
+            write(previous, codec.encodeToString(clean))
+        }
+        retired.forEach(::deleteBook)
     }
 
     fun write(path: Path, text: String) {
@@ -183,6 +237,37 @@ internal class ShelfStore(val fs: FileSystem, val root: Path) {
     fun picture(id: Long, path: String): ByteArray {
         val zip = fs.openZip(media(id))
         return zip.limited(path.toPath(), 18L shl 20)
+    }
+
+    /** ImageIO needs an independently readable file. Stream compressed image bytes to the
+     * sandbox instead of expanding the original into an unbounded RGBA bitmap first. */
+    suspend fun <T> withPicture(id: Long, ref: String, decode: suspend (String) -> T): T {
+        val dir = root / "image-inbox"
+        val name = freshId().toString()
+        val file = dir / name
+        val zip = fs.openZip(media(id))
+        val path = ref.toPath()
+        val limit = 18L shl 20
+        if ((zip.metadata(path).size ?: 0L) > limit) problem("图片内容过大")
+        fs.createDirectories(dir)
+        try {
+            zip.source(path).buffer().use { input ->
+                fs.sink(file, mustCreate = true).buffer().use { output ->
+                    var remaining = limit
+                    val buffer = Buffer()
+                    while (true) {
+                        val n = input.read(buffer, minOf(65536L, remaining + 1))
+                        if (n == -1L) break
+                        if (n > remaining) problem("图片内容过大")
+                        output.write(buffer, n)
+                        remaining -= n
+                    }
+                }
+            }
+            return decode(name)
+        } finally {
+            fs.delete(file, mustExist = false)
+        }
     }
 
     fun offline(v: Volume, chapter: Int): Content? {

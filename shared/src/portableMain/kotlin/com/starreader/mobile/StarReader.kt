@@ -16,6 +16,7 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.*
@@ -44,11 +45,10 @@ internal fun StarReader(bridge: Bridge, store: ShelfStore, poster: Path) {
 }
 
 @Composable
-internal fun StarShell(a: LibraryState) {
+internal fun StarShell(a: LibraryState, desktop: (@Composable () -> Unit)? = null) {
     val p = a.prefs
     val dark = when (p.appearance) { 1 -> false; 2 -> true; else -> isSystemInDarkTheme() }
     val holder = rememberSaveableStateHolder()
-    LaunchedEffect(p.appearance,a.loading) { if (!a.loading) a.native("theme",json("mode" to p.appearance)) }
     LaunchedEffect(a.loading,p.endpoint) {
         if (!a.loading && p.endpoint.isNotBlank() && a.vault.site != p.endpoint)
             a.launch { a.vault.connect(p.endpoint) }
@@ -62,7 +62,7 @@ internal fun StarShell(a: LibraryState) {
         } while (isActive && a.vault.id.isNotBlank())
     }
     LaunchedEffect(a.loading,a.prefs.checkUpdate) {
-        if (!a.loading && a.prefs.checkUpdate && a.bridge.repository.isNotBlank()) {
+        if (desktop == null && !a.loading && a.prefs.checkUpdate && a.bridge.repository.isNotBlank()) {
             delay(6000)
             try { a.checkVersion(silent=true) } catch (e: CancellationException) { throw e } catch (_: Exception) { }
         }
@@ -84,37 +84,67 @@ internal fun StarShell(a: LibraryState) {
             try {a.vault.reading(currentTitle)}catch(e:CancellationException){throw e}catch(_:Exception){}
         }
     }
+    val lounge = a.reader == null && !a.loading && a.fatal.isBlank() &&
+        (a.page == Panel.HOME || a.page == Panel.FRIEND)
     StarBaseTheme(skin,dark,typography) {
-        CompositionLocalProvider(com.starreader.app.ui.circle.LocalCommunity provides a, LocalSkin provides skin, LocalAnimateStars provides (p.stars && !a.reduced && a.online)) {
+        val palette = colors
+        val viewerMode = if (lounge) 2 else p.appearance
+        val viewerColors = remember(viewerMode,skin!=null,palette.primary,palette.onSurface,palette.surface,palette.background) {
+            json("mode" to viewerMode,
+                "accent" to skin?.let { palette.primary.toArgb() }, "ink" to skin?.let { palette.onSurface.toArgb() },
+                "surface" to skin?.let { palette.surface.toArgb() }, "background" to skin?.let { palette.background.toArgb() })
+        }
+        LaunchedEffect(viewerColors,a.loading) { if (!a.loading) a.native("theme",viewerColors) }
+        val reselect = remember(a.page) { com.starreader.app.ui.main.TabReselect() }
+        CompositionLocalProvider(com.starreader.app.ui.main.LocalTabReselect provides reselect,
+            com.starreader.app.ui.circle.LocalCommunity provides a, LocalSkin provides skin, LocalAnimateStars provides (p.stars && !a.reduced && a.online)) {
             PocketShelfMedia(a) {
             Surface(Modifier.fillMaxSize(),color=colors.background) {
                 val r = a.reader
                 val root = a.page.ordinal < 5
-                Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+                val frame = Modifier.fillMaxSize()
+                if (desktop != null) desktop()
+                else Box(if (lounge) frame else frame.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+                    // Shelf wallpaper is layered above this backdrop. The reader owns its paper.
+                    if (r == null && !lounge) StarBackdrop(Modifier.matchParentSize())
                     when {
-                        a.loading -> Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) { CircularProgressIndicator() }
-                        a.fatal.isNotBlank() -> StarEmptyState(Icons.Rounded.Warning,"书架未打开",a.fatal,Modifier.align(Alignment.Center))
+                        a.loading -> Column(Modifier.align(Alignment.Center).semantics(mergeDescendants=true) {},
+                            horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(14.dp)) {
+                            CircularProgressIndicator(Modifier.size(32.dp),strokeWidth=3.dp)
+                            Text("正在打开书架",style=type.bodyMedium,color=colors.onSurfaceVariant)
+                        }
+                        a.fatal.isNotBlank() -> StarEmptyState(Icons.Rounded.Warning,"书架未打开",a.fatal,
+                            Modifier.align(Alignment.Center).safeDrawingPadding().widthIn(max=480.dp).verticalScroll(rememberScrollState()))
                         r != null -> key(r.nonce) { ReadingRoom(a,r) }
+                        lounge -> StarRoomTheme { Studio(a) }
                         else -> Scaffold(
-                            containerColor=colors.background,
-                            // ShelfContent draws its gradient under the status bar and insets the grid itself.
+                            containerColor=Color.Transparent,
+                            // ShelfContent draws its wallpaper under the status bar and insets the grid itself.
                             contentWindowInsets=WindowInsets.safeDrawing.only(
                                 if (a.page == Panel.SHELF) WindowInsetsSides.Bottom else WindowInsetsSides.Vertical
                             ),
+                            topBar = { if (a.busy.isNotEmpty()) BusyNotice(a) },
+                            snackbarHost = { if (a.page != Panel.SHELF) SnackbarHost(a.snack,Modifier.imePadding()) },
                             bottomBar = {
                                 if (root) Column {
                                     MainMusic(a)
                                     StarNavigationBar(a.page.ordinal,{ a.page=Panel.entries[it] }, style=skin?.style?.nav, activeText=StarTokens.PrimaryDeep) { n,icon,label ->
                                         val image=skin?.style?.iconUri?.takeIf{ n==4 && it.isNotBlank() }?.let { artwork(a,null,"@shelf/"+it) }
                                         if(image!=null) Image(image,label,Modifier.size(26.dp).clip(CircleShape),contentScale=ContentScale.Crop)
-                                        else Icon(icon,label)
+                                        else Icon(icon, label, tint = Color.Unspecified)
                                     }
                                 }
                             }
                         ) { space ->
                             Box(Modifier.padding(space).consumeWindowInsets(space).fillMaxSize(),contentAlignment=Alignment.TopCenter) {
                                 holder.SaveableStateProvider(a.page.name) {
-                                    Column(Modifier.widthIn(max=920.dp).fillMaxSize().imePadding()) {
+                                    val width = when(a.page) {
+                                        Panel.AI, Panel.CLOUD, Panel.RULES, Panel.BACKUP, Panel.ABOUT,
+                                        Panel.SPEECH, Panel.SETTINGS, Panel.BEAT -> 640.dp
+                                        Panel.NOTES, Panel.CIRCLE, Panel.HISTORY, Panel.DOWNLOADS, Panel.MUSIC -> 740.dp
+                                        else -> 920.dp
+                                    }
+                                    Column(Modifier.widthIn(max=width).fillMaxSize().imePadding()) {
                                         when (a.page) {
                                             Panel.SHELF -> Shelf(a)
                                             Panel.DISCOVER -> Discover(a)
@@ -130,21 +160,12 @@ internal fun StarShell(a: LibraryState) {
                             }
                         }
                     }
-                    if (a.busy.isNotEmpty()) {
-                        Surface(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(16.dp),
-                            shape=CircleShape,shadowElevation=6.dp,color=colors.surface) {
-                            Row(Modifier.padding(start=18.dp,end=10.dp).heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
-                                CircularProgressIndicator(Modifier.size(16.dp),strokeWidth=2.dp)
-                                Text(a.busy,Modifier.padding(horizontal=10.dp),style=type.labelLarge)
-                                if (a.documentJob?.isActive == true) TextButton({a.documentJob?.cancel()}) { Text("取消") }
-                            }
-                        }
-                    }
-                    if (a.page != Panel.SHELF || a.reader != null) SnackbarHost(a.snack,Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding()
-                        .padding(bottom=if (r==null && root) 82.dp else 12.dp))
+                    if ((r != null || lounge) && a.busy.isNotEmpty()) BusyNotice(a)
+                    if (r != null || lounge) SnackbarHost(a.snack,Modifier.align(Alignment.BottomCenter)
+                        .navigationBarsPadding().imePadding().padding(bottom=12.dp))
                 }
                 if (a.importing != null) Confirm("恢复阅读记录","将匹配已有书籍，保留本机较新的进度。备份不包含原书文件。",
-                    "合并", { a.importing=null }, a::restore)
+                    "合并", { a.importing=null }, action=a::restore)
                 if (a.vault.expired) Confirm("书圈登录已过期","请使用原账号重新登录，书架和阅读记录仍在本机。",
                     "去登录",{a.vault.expired=false}) { a.vault.expired=false; a.close(); a.page=Panel.CIRCLE }
                 a.update?.let { release ->
@@ -158,13 +179,42 @@ internal fun StarShell(a: LibraryState) {
 }
 
 @Composable
+private fun BusyNotice(a: LibraryState) {
+    Box(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal=16.dp,vertical=6.dp),contentAlignment=Alignment.Center) {
+        Surface(Modifier.widthIn(max=520.dp),shape=RoundedCornerShape(20.dp),color=colors.surface,
+            border=BorderStroke(StarTokens.BorderWidth, colors.outlineVariant)) {
+            Row(Modifier.padding(start=18.dp,end=10.dp).heightIn(min=44.dp),verticalAlignment=Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(16.dp),strokeWidth=2.dp)
+                Text(a.busy,Modifier.weight(1f,fill=false).padding(horizontal=10.dp)
+                    .semantics { liveRegion=LiveRegionMode.Polite },style=type.labelLarge,
+                    maxLines=2,overflow=TextOverflow.Ellipsis)
+                if (a.documentJob?.isActive == true) TextButton({a.documentJob?.cancel()}) { Text("取消") }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun Bar(title: String, back: (() -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) {
-    Row(Modifier.fillMaxWidth().heightIn(min=62.dp).padding(start=if (back == null) 18.dp else 6.dp,end=9.dp),
+    Row(Modifier.fillMaxWidth().heightIn(min=60.dp).padding(start=if (back == null) 18.dp else 6.dp,end=9.dp),
         verticalAlignment=Alignment.CenterVertically) {
-        if (back != null) IconButton(back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack,"返回") }
+        if (back != null) IconButton(back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack,"返回",tint=colors.primary) }
         if (back == null) StarTitle(title,Modifier.weight(1f))
-        else Text(title,Modifier.weight(1f),style=type.titleLarge,maxLines=1,overflow=TextOverflow.Ellipsis)
+        else BoxWithConstraints(Modifier.weight(1f)) {
+            Text(title,Modifier.semantics { heading() },style=if(maxWidth<150.dp)type.titleMedium else type.titleLarge,
+                color=colors.onBackground,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
+        }
         actions()
+    }
+}
+
+@Composable
+internal fun SheetHeading(title:String, close:()->Unit, actions:@Composable RowScope.()->Unit={}) {
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+        Text(title,Modifier.weight(1f).semantics { heading() },style=type.titleLarge,fontWeight=FontWeight.SemiBold,
+            maxLines=2,overflow=TextOverflow.Ellipsis)
+        actions()
+        IconButton(close) { Icon(Icons.Rounded.Close,"关闭",tint=colors.onSurfaceVariant) }
     }
 }
 
@@ -172,37 +222,65 @@ internal fun Bar(title: String, back: (() -> Unit)? = null, actions: @Composable
 internal fun Sheet(title: String, dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     ModalBottomSheet(onDismissRequest=dismiss, sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
         containerColor=colors.surface,tonalElevation=0.dp) {
-        Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().verticalScroll(rememberScrollState())
-            .padding(start=20.dp,end=20.dp,bottom=22.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-            Text(title,style=type.titleLarge)
-            content()
+        Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(horizontal=18.dp)) {
+            SheetHeading(title,dismiss)
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(top=8.dp,bottom=22.dp),
+                verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                content()
+            }
         }
     }
 }
 
 @Composable
-internal fun Confirm(title: String, body: String, ok: String, close: () -> Unit, action: ()->Unit) {
-    AlertDialog(onDismissRequest=close,title={ Text(title,style=type.titleLarge) },text={Text(body)},
-        confirmButton={TextButton(action){Text(ok)}},dismissButton={TextButton(close){Text("取消")}})
+internal fun Confirm(title: String, body: String, ok: String, close: () -> Unit, destructive: Boolean=false, action: ()->Unit) {
+    AlertDialog(onDismissRequest=close,containerColor=colors.surface,tonalElevation=0.dp,
+        title={ Text(title,style=type.titleLarge,maxLines=3,overflow=TextOverflow.Ellipsis) },
+        text={Text(body,Modifier.verticalScroll(rememberScrollState()),style=type.bodyMedium,color=colors.onSurfaceVariant)},
+        confirmButton={Button(action,colors=ButtonDefaults.buttonColors(
+            containerColor=if(destructive)colors.error else colors.primary,
+            contentColor=if(destructive)colors.onError else colors.onPrimary)){Text(ok)}},
+        dismissButton={TextButton(close){Text("取消")}})
 }
 
 @Composable
 internal fun Editor(label: String, initial: String, close: () -> Unit, onSave: (String)->Unit) {
-    var value by remember { mutableStateOf(initial) }
-    AlertDialog(onDismissRequest=close,title={Text(label,style=type.titleLarge)},text={
-        OutlinedTextField(value,{value=it},Modifier.fillMaxWidth(),minLines=1,maxLines=4)
-    },confirmButton={ TextButton({onSave(value.trim())},enabled=value.isNotBlank()){Text("保存")} },
+    var value by remember(label,initial) { mutableStateOf(initial) }
+    AlertDialog(onDismissRequest=close,containerColor=colors.surface,tonalElevation=0.dp,
+        title={Text(label,style=type.titleLarge)},text={
+        OutlinedTextField(value,{value=it},Modifier.fillMaxWidth().semantics { contentDescription=label },
+            shape=RoundedCornerShape(15.dp),colors=pocketFieldColors(),minLines=1,maxLines=4)
+    },confirmButton={ Button({onSave(value.trim())},enabled=value.isNotBlank()){Text("保存")} },
         dismissButton={TextButton(close){Text("取消")}})
 }
 
 @Composable
 internal fun Picker(labels: List<String>, selected: Int, onSelect: (Int)->Unit) {
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+    FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
         labels.forEachIndexed { i,label ->
-            FilterChip(i==selected,{ onSelect(i) },{Text(label)},shape=CircleShape,
+            FilterChip(i==selected,{ onSelect(i) },{Text(label)},shape=RoundedCornerShape(14.dp),
+                border=BorderStroke(StarTokens.BorderWidth,if(i==selected) colors.primary else colors.outlineVariant),
                 colors=FilterChipDefaults.filterChipColors(containerColor=colors.surface,selectedContainerColor=colors.primary,
-                    selectedLabelColor=colors.onPrimary))
+                    labelColor=colors.onSurface,selectedLabelColor=colors.onPrimary))
         }
+    }
+}
+
+@Composable
+internal fun pocketFieldColors() = OutlinedTextFieldDefaults.colors(
+    unfocusedContainerColor=colors.surface, focusedContainerColor=colors.surface,
+    unfocusedBorderColor=colors.outlineVariant, unfocusedLabelColor=colors.onSurfaceVariant,
+    focusedBorderColor=colors.primary, focusedLabelColor=colors.primary
+)
+
+@Composable
+internal fun PocketMessage(icon:ImageVector, message:String, modifier:Modifier=Modifier, error:Boolean=false) {
+    val tint=if(error) colors.error else colors.primary
+    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(tint.copy(alpha=.08f))
+        .padding(horizontal=14.dp,vertical=12.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+        Icon(icon,null,Modifier.size(19.dp),tint=tint)
+        Text(message,Modifier.weight(1f).semantics { liveRegion=LiveRegionMode.Polite },
+            style=type.bodyMedium,color=if(error)colors.error else colors.onSurface)
     }
 }
 
@@ -210,7 +288,8 @@ internal fun Picker(labels: List<String>, selected: Int, onSelect: (Int)->Unit) 
 internal fun Field(value: String, label: String, change: (String)->Unit, multi: Boolean=false,
                    trailing: (@Composable ()->Unit)?=null) {
     OutlinedTextField(value,change,Modifier.fillMaxWidth(),shape=RoundedCornerShape(15.dp),
-        label={Text(label)},singleLine=!multi,minLines=if (multi) 3 else 1,maxLines=if (multi) 8 else 1,
+        label={Text(label,maxLines=1,overflow=TextOverflow.Ellipsis)},colors=pocketFieldColors(),
+        singleLine=!multi,minLines=if (multi) 3 else 1,maxLines=if (multi) 8 else 1,
         trailingIcon=trailing)
 }
 
@@ -237,25 +316,28 @@ internal fun artwork(a: LibraryState, v: Volume?, path: String, large: Boolean=f
 @Composable
 internal fun Cover(a: LibraryState, name: String, ref: String, modifier: Modifier, v: Volume?=null, pinned:Boolean=false) {
     val style = remember(name) { bookCoverPalette(name.hashCode()) }
-    Box(modifier.clip(RoundedCornerShape(10.dp)).background(androidx.compose.ui.graphics.Brush.linearGradient(
+    val shape=RoundedCornerShape(7.dp)
+    Box(modifier.clip(shape).border(.6.dp,colors.onSurface.copy(.10f),shape).background(androidx.compose.ui.graphics.Brush.linearGradient(
         listOf(style.top,style.mid,style.bottom)))) {
         val image = artwork(a,v,ref)
         if (image == null) {
             BoxWithConstraints(Modifier.fillMaxSize()){
                 val tiny=maxWidth<48.dp || maxHeight<65.dp
                 val small=maxWidth<81.dp
-                val byline=maxHeight>=86.dp && !tiny
+                val byline=maxHeight>=112.dp && !tiny
                 val edge=if(tiny)5.dp else if(small)7.dp else 10.dp
                 Canvas(Modifier.matchParentSize()){
                     val w=size.width
                     val h=size.height
-                    drawCircle(style.accent.copy(.10f),w*.89f,androidx.compose.ui.geometry.Offset(w*.35f,h+w*.57f))
-                    drawCircle(style.accent.copy(.12f),w*.67f,androidx.compose.ui.geometry.Offset(w,h+w*.35f))
+                    val moon=androidx.compose.ui.geometry.Offset(w*.71f,h*.64f)
+                    drawCircle(style.accent.copy(.14f),w*.205f,moon)
+                    drawCircle(style.accent.copy(.92f),w*.103f,moon)
+                    drawCircle(style.bottom.copy(.79f),w*1.4f,androidx.compose.ui.geometry.Offset(w*1.08f,h*.59f+w*1.4f))
+                    drawCircle(style.top.copy(.92f),w*1.32f,androidx.compose.ui.geometry.Offset(-w*.34f,h*.58f+w*1.32f))
                     drawRect(Color.White.copy(.09f),size=androidx.compose.ui.geometry.Size(w*.055f,h))
                 }
                 Column(Modifier.fillMaxSize().padding(start=edge+1.dp,end=edge,top=edge,bottom=edge)){
-                    Box(Modifier.fillMaxWidth(.28f).height(2.dp).background(style.accent,CircleShape))
-                    Spacer(Modifier.height(if(pinned)21.dp else if(tiny)3.dp else 6.dp))
+                    if(pinned) Spacer(Modifier.height(21.dp))
                     Text(name, color=style.titleColor, fontWeight=FontWeight.SemiBold,
                         fontSize=if(tiny)8.sp else if(small)11.sp else 14.sp,
                         lineHeight=if(tiny)10.sp else if(small)14.sp else 20.sp,

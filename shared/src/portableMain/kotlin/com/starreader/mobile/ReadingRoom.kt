@@ -2,6 +2,7 @@
 
 package com.starreader.mobile
 
+import kotlin.math.roundToInt
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -121,8 +122,9 @@ internal fun ReadingRoom(a: LibraryState,r: Reading) {
                 detectTapGestures(onTap={point->userTap.value(point.x/size.width.coerceAtLeast(1))})
             }.semantics{onClick("显示阅读菜单"){reveal();true}},contentAlignment=Alignment.Center) {
                 when {
-                    r.issue.isNotBlank() -> Surface(Modifier.padding(20.dp),shape=MaterialTheme.shapes.large) {
-                        Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                    r.issue.isNotBlank() -> Surface(Modifier.padding(20.dp).widthIn(max=500.dp),shape=MaterialTheme.shapes.large,
+                        border=BorderStroke(StarTokens.BorderWidth,colors.outlineVariant)) {
+                        Column(Modifier.verticalScroll(rememberScrollState()),horizontalAlignment=Alignment.CenterHorizontally) {
                             StarEmptyState(Icons.Rounded.CloudOff,"章节暂时无法打开",r.issue,
                                 actionLabel="重试",onAction={a.open(v.id,r.index,r.anchor)})
                             if (https(chapter.ref)) TextButton({a.native("open",json("url" to chapter.ref))}) { Text("在原站查看") }
@@ -130,7 +132,10 @@ internal fun ReadingRoom(a: LibraryState,r: Reading) {
                     }
                     content==null -> {
                         if(v.isComic) LoadingSky(Modifier.fillMaxSize())
-                        CircularProgressIndicator(color=accent)
+                        Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)){
+                            CircularProgressIndicator(Modifier.size(30.dp),color=if(v.isComic)StarVioletLight else accent,strokeWidth=3.dp)
+                            Text("正在加载章节",style=type.bodyMedium,color=if(v.isComic)Color.White else ink)
+                        }
                     }
                     v.isComic && !p.comicStrip -> {
                         val pages=content.pictures
@@ -276,7 +281,7 @@ internal fun ReadingRoom(a: LibraryState,r: Reading) {
             val rows=remember(v.id,r.entries){r.entries.mapIndexed{i,c->MobileChapter(v.id,i,c.title,c.ref)}}
             DualColorTocSheet(rows,v.visited,r.index,if(paged)pageNumber else 0,if(paged)pageCount else 1,night,
                 onDismiss={panel=""},onSelect={n->panel="";if(n!=r.index)a.open(v.id,n,0)else hud=false},
-                onOpenRules=if(v.sourceType==TXT){{a.close();a.panel(Panel.RULES)}}else null,
+                onOpenRules=if(v.sourceType==TXT){{a.close();a.openRules()}}else null,
                 isWebNovel=v.sourceType==WEB,onManageCache={panel="cache"},
                 onCacheRange={start,count->panel="";a.startCache(v,(start until (start+count)).toList())},
                 onExportTxt=if(v.sourceType in setOf(TXT,EPUB)){{panel="";a.exportText(v,r.entries)}}else null,
@@ -286,27 +291,23 @@ internal fun ReadingRoom(a: LibraryState,r: Reading) {
             if (v.isComic) Setting(Icons.Rounded.ViewDay,"条漫滚动",p.comicStrip){ b->a.settings { it.copy(comicStrip=b) } }
             else {
                 Picker(listOf("自动","纸色","薄荷","夜读","星光"),p.paper){ x -> a.settings { it.copy(paper=x) } }
-                Text("字号 ${p.fontSize} sp",style=type.titleSmall)
-                Slider(p.fontSize.toFloat(),{x->a.settings { it.copy(fontSize=x.toInt()) }},valueRange=14f..34f,steps=19)
-                Text("行距",style=type.titleSmall)
-                Slider(p.lineSpace,{x->a.settings{it.copy(lineSpace=x)}},valueRange=1.25f..2.3f)
-                Text("页边距 ${p.margin}",style=type.titleSmall)
-                Slider(p.margin.toFloat(),{x->a.settings{it.copy(margin=x.toInt())}},valueRange=10f..42f)
+                StarAdjustment("字号", "${p.fontSize} sp", p.fontSize.toFloat(),{x->a.settings { it.copy(fontSize=x.toInt()) }},valueRange=14f..34f,steps=19)
+                StarAdjustment("行距", "${(p.lineSpace * 100).roundToInt() / 100.0}", p.lineSpace,{x->a.settings{it.copy(lineSpace=x)}},valueRange=1.25f..2.3f)
+                StarAdjustment("页边距", "${p.margin} dp", p.margin.toFloat(),{x->a.settings{it.copy(margin=x.toInt())}},valueRange=10f..42f)
                 Setting(Icons.Rounded.SwipeVertical,"滚动阅读",p.scroll,if (content?.pictures?.isNotEmpty()==true)"图文混排章节使用滚动模式" else null){
                     b->a.settings{it.copy(scroll=b)}
                 }
-                Text("朗读速度",style=type.titleSmall)
-                Slider(p.speechRate,{x->a.settings{it.copy(speechRate=x)}},valueRange=.6f..1.6f)
+                StarAdjustment("朗读速度", "${(p.speechRate * 100).roundToInt()}%", p.speechRate,{x->a.settings{it.copy(speechRate=x)}},valueRange=.6f..1.6f, reference=1f)
             }
             Setting(Icons.Rounded.BatteryFull,"显示时间和电量",p.showStatus){b->a.settings{it.copy(showStatus=b)}}
         }
         "note" -> Editor("记下此处的想法","",{panel=""}) { value-> mark(value);panel="" }
-        "assistant" -> AssistantQuestion(a,content?.text?.drop(offset).orEmpty()){panel=""}
+        "assistant" -> key(r.nonce) { CompanionTrail(a, v, r, offset) { panel = "" } }
         "extras" -> Sheet("阅读工具",{panel=""}) {
             Text(v.title,style=type.titleMedium)
             if(v.intro.isNotBlank())Text(v.intro,style=type.bodyMedium,color=colors.onSurfaceVariant)
             if(!v.isComic && content!=null)
-                ItemRow(Icons.Rounded.AutoAwesome,"AI 伴读","预览当前段落后发送"){if(a.prefs.aiEndpoint.isBlank()){a.close();a.panel(Panel.AI)}else panel="assistant"}
+                ItemRow(Icons.Rounded.AutoAwesome, "伴读与回顾", "防剧透问答、剧情时间线和人物线索") { panel = "assistant" }
             ItemRow(Icons.Rounded.EditNote,"写笔记"){panel="note"}
             ItemRow(Icons.Rounded.Bookmarks,"本书书签与笔记"){panel="marks"}
             if (!v.isComic && content!=null) ItemRow(Icons.Rounded.IosShare,"分享当前段落"){
@@ -318,7 +319,7 @@ internal fun ReadingRoom(a: LibraryState,r: Reading) {
         }
         "marks" -> Sheet("书签与笔记",{panel=""}) {
             val marks = a.data.marks.filter { it.book==v.id }.sortedWith(compareBy({it.chapter},{it.offset}))
-            if(marks.isEmpty()) Text("在阅读页点书签，或从更多菜单写笔记。")
+            if(marks.isEmpty()) StarEmptyState(Icons.Rounded.Bookmarks,"本书还没有记录","点阅读页上方的书签，或在阅读工具中写笔记。")
             marks.forEach { m -> ItemRow(Icons.Rounded.Bookmark,m.heading,m.note.ifBlank{m.excerpt}) {panel="";a.open(v.id,m.chapter,m.offset)} }
         }
         "cache" -> CacheSheet(a,v){panel=""}

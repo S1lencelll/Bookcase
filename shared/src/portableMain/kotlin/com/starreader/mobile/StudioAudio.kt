@@ -3,6 +3,8 @@ package com.starreader.mobile
 import androidx.compose.runtime.*
 import com.starreader.app.ui.starlight.Visit
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 
 internal data class StudioTrack(val key:String,val title:String,val artist:String)
@@ -14,17 +16,13 @@ internal fun PocketStudio.claim(action:Visit,day:String,minutes:Long):PocketStud
     if(claimed[action.name]==day || minutes<action.minutes)return this
     return copy(claimed=claimed+(action.name to day),stars=stars+action.reward,affinity=affinity+action.reward/5)
 }
-internal fun PocketStudio.equip(slot:String,index:Int):PocketStudio {
-    val item=com.starreader.app.ui.starlight.designs[slot]?.getOrNull(index)?:return this
-    val cost=if(item.name in owned)0 else item.cost
-    if(stars<cost)return this
-    return copy(owned=owned+item.name,stars=stars-cost,selections=selections+(slot to index))
-}
 
 @Stable internal class StudioAudio(private val bridge:Bridge,private val scope:CoroutineScope) {
     var active by mutableStateOf<StudioTrack?>(null)
     var paused by mutableStateOf(false)
     var ambient by mutableStateOf("")
+    private val ambientLock = Mutex()
+    private var ambientRevision = 0L
     var beatPaused by mutableStateOf(false)
     var beatEnded by mutableStateOf(false)
     private var queue=listOf<StudioTrack>()
@@ -59,11 +57,36 @@ internal fun PocketStudio.equip(slot:String,index:Int):PocketStudio {
     }
     suspend fun setVolume(value:Float) { volume=value;send("volume") }
     suspend fun repeat(value:Boolean){ loop=value;send("loop") }
-    suspend fun ambience(key:String){
-        if(ambient==key) {
-            send("stop","ambient"); ambient=""
-        }else{
-            send("play","ambient",key,.38f,true);ambient=key
+    private suspend fun setAmbient(key: String) {
+        if (key.isEmpty()) send("stop", "ambient")
+        else send("play", "ambient", key, .38f, true)
+        ambient = key
+        ambientRevision++
+    }
+    suspend fun ambience(key: String) = ambientLock.withLock {
+        setAmbient(if (ambient == key) "" else key)
+    }
+
+    /** The portable player has one ambience channel. A timer only restores a sound it replaced. */
+    suspend fun duringFocus(key: String, countdown: suspend () -> Unit) {
+        var previous = ""
+        var revision = -1L
+        try {
+            if (key.isNotEmpty()) ambientLock.withLock {
+                if (ambient != key) withContext(NonCancellable) {
+                    previous = ambient
+                    setAmbient(key)
+                    revision = ambientRevision
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            countdown()
+        } finally {
+            if (revision >= 0) withContext(NonCancellable) {
+                ambientLock.withLock {
+                    if (revision == ambientRevision && ambient == key) setAmbient(previous)
+                }
+            }
         }
     }
     fun ended(key:String,ok:Boolean){

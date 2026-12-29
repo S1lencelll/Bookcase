@@ -1,5 +1,8 @@
 package com.starreader.app.ui.starlight
 
+import com.starreader.app.ui.theme.StarTokens
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
@@ -25,16 +28,18 @@ internal enum class Place(val title: String,val icon: ImageVector) {
 @Composable
 internal fun StudioLinks(open:(Place)->Unit) {
     val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surface).padding(6.dp)) {
-        Place.entries.forEach { page ->
-            Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable { open(page) }
-                .padding(vertical=10.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-                val tint = listOf(Color(0xffbe557a),colors.primary,Color(0xff348579),Color(0xffa56b35))[page.ordinal]
-                Box(Modifier.size(42.dp).background(tint.copy(.13f),RoundedCornerShape(15.dp)),contentAlignment=Alignment.Center) {
-                    Icon(page.icon,null,tint=tint)
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(page.title,fontSize=12.sp,fontWeight=FontWeight.Medium,maxLines=1,color=colors.onSurface)
+    val shape = RoundedCornerShape(StarTokens.CardRadius)
+    Box(Modifier.fillMaxWidth().clip(shape).background(colors.surface)
+        .border(StarTokens.BorderWidth, StarTokens.CardBorder, shape)) {
+        com.starreader.app.ui.components.StarQuickActions(Place.entries, Place::title, open) { page ->
+            val tint = when (page) {
+                Place.MUSIC -> StarTokens.TintPink.foreground
+                Place.FRIEND -> colors.primary
+                Place.HOME -> StarTokens.TintMint.foreground
+                Place.THEME -> StarTokens.TintAmber.foreground
+            }
+            Box(Modifier.size(42.dp).background(tint.copy(.13f),RoundedCornerShape(15.dp)),contentAlignment=Alignment.Center) {
+                Icon(page.icon,null,tint=tint)
             }
         }
     }

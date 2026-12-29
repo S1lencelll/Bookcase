@@ -2,6 +2,9 @@
 
 package com.starreader.app.ui.stats
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.heightIn
+import com.starreader.app.ui.theme.StarTokens
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -61,11 +64,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.starreader.app.ui.theme.StarGold
-import com.starreader.app.ui.theme.StarViolet
 import com.starreader.app.ui.theme.bookCoverPalette
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import androidx.compose.runtime.produceState
+import com.starreader.app.ui.rememberLoadedState
 import androidx.compose.ui.graphics.ImageBitmap
 import kotlin.math.roundToInt
 
@@ -105,7 +107,7 @@ internal fun FinishedWall(
             }
             Text("完结书墙", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.width(6.dp))
-            Text(if (selectedYear == 0) yearTitle else "$selectedYear", fontSize = 12.sp, color = StarViolet, fontWeight = FontWeight.Medium)
+            Text(if (selectedYear == 0) yearTitle else "$selectedYear", fontSize = 12.sp, color = StarTokens.PrimaryDeep, fontWeight = FontWeight.Medium)
             Spacer(Modifier.weight(1f))
             TextButton(onClick = { showYearDialog = true }) { Text("切换年份", fontSize = 12.sp) }
         }
@@ -163,7 +165,7 @@ internal fun FinishedWall(
 
             Button(
                 onClick = { export(selectedYear, thisYear) },
-                colors = ButtonDefaults.buttonColors(containerColor = StarViolet),
+                colors = ButtonDefaults.buttonColors(containerColor = StarTokens.PrimaryDeep),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -189,7 +191,7 @@ internal fun FinishedWall(
                                 showYearDialog = false
                             },
                             shape = RoundedCornerShape(10.dp),
-                            color = if (y == selectedYear) StarViolet.copy(alpha = 0.14f)
+                            color = if (y == selectedYear) StarTokens.PrimaryDeep.copy(alpha = 0.14f)
                             else MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -197,7 +199,7 @@ internal fun FinishedWall(
                                 text = if (y == 0) "年份未知" else "${y}年",
                                 fontSize = 14.sp,
                                 fontWeight = if (y == selectedYear) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (y == selectedYear) StarViolet else MaterialTheme.colorScheme.onSurface,
+                                color = if (y == selectedYear) StarTokens.PrimaryDeep else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                             )
                         }
@@ -218,8 +220,8 @@ private fun FinishedBookCell(
     modifier: Modifier = Modifier
 ) {
     val isMasterpiece = review.rating >= 5
-    val bitmap = produceState<ImageBitmap?>(null, review.bookId, review.coverPath) {
-        value = loadCover(review)
+    val bitmap = rememberLoadedState<ImageBitmap?>(null, review.bookId, review.coverPath) {
+        loadCover(review)
     }
     val palette = remember(review.bookTitle) { bookCoverPalette(review.bookTitle.hashCode()) }
 
@@ -289,7 +291,7 @@ private fun FinishedBookCell(
                 ) {
                     Text(
                         text = "封神",
-                        fontSize = 9.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFF3A2506),
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -301,18 +303,18 @@ private fun FinishedBookCell(
         Spacer(Modifier.height(6.dp))
         Text(
             text = review.bookTitle,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            lineHeight = 15.sp
+            lineHeight = 18.sp
         )
         Spacer(Modifier.height(2.dp))
-        val stars = "★".repeat(review.rating.coerceIn(0, 5)) + "☆".repeat((5 - review.rating).coerceIn(0, 5))
+        val stars = "评分 ${review.rating.coerceIn(0, 5)} / 5"
         Text(
             text = stars,
-            fontSize = 10.sp,
-            color = if (isMasterpiece) StarGold else StarViolet
+            fontSize = 11.sp,
+            color = if (isMasterpiece) StarTokens.TintAmber.foreground else StarTokens.PrimaryDeep
         )
     }
 }
@@ -377,7 +379,7 @@ internal fun FootprintTimeline(
                                 modifier = Modifier
                                     .size(10.dp)
                                     .clip(CircleShape)
-                                    .background(StarViolet)
+                                    .background(StarTokens.PrimaryDeep)
                             )
                             Box(
                                 modifier = Modifier
@@ -408,14 +410,15 @@ internal fun FootprintTimeline(
                                 Text(
                                     text = StatsValues.formatDuration(totalSec),
                                     fontSize = 11.sp,
-                                    color = StarViolet,
+                                    color = StarTokens.PrimaryDeep,
                                     fontWeight = FontWeight.Medium
                                 )
                             }
                             Spacer(Modifier.height(6.dp))
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(StarTokens.BorderWidth, StarTokens.CardBorder),
+                                color = StarTokens.CardBg,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(
@@ -429,8 +432,8 @@ internal fun FootprintTimeline(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(8.dp))
-                                                .clickable { onOpenBook(item.bookId) }
-                                                .padding(vertical = 3.dp),
+                                                .clickable(enabled = item.bookId > 0) { onOpenBook(item.bookId) }
+                                                .heightIn(min = 48.dp).padding(vertical = 6.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
@@ -445,7 +448,7 @@ internal fun FootprintTimeline(
                                             Text(
                                                 text = StatsValues.formatDuration(item.totalSeconds) +
                                                     if (item.words > 0L) " · ${StatsValues.formatWords(item.words)}" else "",
-                                                fontSize = 10.sp,
+                                                fontSize = 11.sp,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }

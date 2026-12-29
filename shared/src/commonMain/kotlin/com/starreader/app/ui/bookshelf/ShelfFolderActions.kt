@@ -2,6 +2,9 @@
 
 package com.starreader.app.ui.bookshelf
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -65,24 +68,48 @@ internal fun FolderTitleBar(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ShelfFilters(
-    state: ShelfViewState<*>, vm: ShelfActions, onCreate: () -> Unit, onAdd: () -> Unit
+    state: ShelfViewState<*>, vm: ShelfActions, onCreate: () -> Unit, onAdd: () -> Unit,
+    catalog: ShelfIndex<*>, onOpenSmart: (SmartShelf) -> Unit
 ) {
     val inside = state.inside
+    val home = !inside && !state.isSearching
     var views by remember { mutableStateOf(false) }
     var sorting by remember { mutableStateOf(false) }
     var filters by remember { mutableStateOf(false) }
     val accent = StarTokens.PrimaryDeep
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    val small = PaddingValues(horizontal = 4.dp)
-    Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween) {
+    val compact = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.1f
+    val small = PaddingValues(horizontal = if (compact) 2.dp else 4.dp)
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Box {
+            TextButton(onClick = { filters = true }, contentPadding = small) {
+                Text(if (home && state.filter == ShelfFilter.ALL) "全部分类" else state.filter.label,
+                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    color = if (state.filter == ShelfFilter.ALL) StarTokens.TextPrimary else accent)
+                Icon(Icons.Filled.ArrowDropDown, null, Modifier.size(16.dp), tint = muted)
+            }
+            if (filters && home) {
+                ShelfCategorySheet(catalog, state.filter, onDismiss = { filters = false },
+                    select = { filters = false; vm.setFilter(it) },
+                    open = { filters = false; onOpenSmart(it) })
+            } else {
+                DropdownMenu(expanded = filters, onDismissRequest = { filters = false }) {
+                    ShelfFilter.entries.filterNot { inside && it == ShelfFilter.LOOSE }.forEach { filter ->
+                        DropdownMenuItem(text = { Text(filter.label) },
+                            trailingIcon = { if (filter == state.filter) Icon(Icons.Filled.Check, null, tint = accent) },
+                            onClick = { filters = false; vm.setFilter(filter) })
+                    }
+                }
+            }
+        }
         if (!inside && !state.isSearching) {
             Box {
                 TextButton(onClick = { views = true }, contentPadding = small) {
-                    Text(if (state.grouped) "分组视图" else "平铺视图", fontSize = 13.sp, color = accent)
-                    Icon(Icons.Filled.ArrowDropDown, null, Modifier.size(18.dp), tint = accent)
+                    Text(if (state.grouped) "分组视图" else "平铺视图", fontSize = 12.sp, color = muted)
+                    Icon(Icons.Filled.ArrowDropDown, null, Modifier.size(16.dp), tint = muted)
                 }
                 DropdownMenu(expanded = views, onDismissRequest = { views = false }) {
                     listOf(true, false).forEach { grouped ->
@@ -90,26 +117,18 @@ internal fun ShelfFilters(
                             trailingIcon = { if (state.grouped == grouped) Icon(Icons.Filled.Check, null, tint = accent) },
                             onClick = { views = false; vm.setGrouped(grouped) })
                     }
-                }
-            }
-        }
-        Box {
-            TextButton(onClick = { filters = true }, contentPadding = small) {
-                Text(state.filter.label, fontSize = 13.sp, color = if (state.filter == ShelfFilter.ALL) muted else accent)
-                Icon(Icons.Filled.ArrowDropDown, null, Modifier.size(18.dp), tint = muted)
-            }
-            DropdownMenu(expanded = filters, onDismissRequest = { filters = false }) {
-                ShelfFilter.entries.filterNot { inside && it == ShelfFilter.LOOSE }.forEach { filter ->
-                    DropdownMenuItem(text = { Text(filter.label) },
-                        trailingIcon = { if (filter == state.filter) Icon(Icons.Filled.Check, null, tint = accent) },
-                        onClick = { filters = false; vm.setFilter(filter) })
+                    HorizontalDivider()
+                    DropdownMenuItem(text = { Text(if (state.isGridView) "切换列表" else "切换网格") },
+                        onClick = { views = false; vm.toggleViewMode() })
+                    DropdownMenuItem(text = { Text("新建分组") }, onClick = { views = false; onCreate() })
+
                 }
             }
         }
         Box {
             TextButton(onClick = { sorting = true }, contentPadding = small) {
                 Icon(Icons.Filled.SwapVert, "切换排序", Modifier.size(16.dp), tint = muted)
-                Text(if (state.sort == ShelfSort.RECENT) "最近" else state.sort.label, color = muted, fontSize = 13.sp)
+                Text(if (state.sort == ShelfSort.RECENT) "最近" else state.sort.label, color = muted, fontSize = 12.sp)
             }
             DropdownMenu(expanded = sorting, onDismissRequest = { sorting = false }) {
                 ShelfSort.entries.forEach { sort ->
@@ -121,14 +140,62 @@ internal fun ShelfFilters(
         }
         if (inside || state.isSearching) {
             TextButton(onClick = { vm.toggleBatchMode(true) }, contentPadding = small) {
-                Text("批量管理", fontSize = 13.sp, color = accent)
+                Text(if (compact) "批量" else "批量管理", fontSize = 12.sp, color = accent)
             }
         }
-        if (!state.isSearching && state.smart == null) {
-            TextButton(onClick = if (inside) onAdd else onCreate, contentPadding = small) {
+        if (inside && !state.isSearching && state.smart == null) {
+            TextButton(onClick = onAdd, contentPadding = small) {
                 Icon(Icons.Filled.Add, null, Modifier.size(16.dp), tint = accent)
-                Text(if (inside) "添加书籍" else "新建组", color = accent, fontSize = 13.sp)
+                Text(if (compact) "添加" else "添加书籍", color = accent, fontSize = 12.sp)
             }
+        }
+    }
+}
+
+/** Updated, unread and finished are already normal filters. Only offer the distinct smart shelves here. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ShelfCategorySheet(
+    catalog: ShelfIndex<*>, current: ShelfFilter, onDismiss: () -> Unit,
+    select: (ShelfFilter) -> Unit, open: (SmartShelf) -> Unit
+) {
+    val counts = remember(catalog.books) {
+        val facts = catalog.books.map { it.facts() }
+        ShelfFilter.entries.associateWith { item -> facts.count { item.matches(it) } }
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Text("书架分类", style = MaterialTheme.typography.titleLarge)
+            ShelfFilter.entries.chunked(3).forEach { filters ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (filter in filters) {
+                        val active = current == filter
+                        Surface(onClick = { select(filter) }, modifier = Modifier.weight(1f),
+                            color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                            shape = RoundedCornerShape(14.dp)) {
+                            Column(Modifier.padding(horizontal = 10.dp, vertical = 11.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(filter.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                                Text("${counts.getValue(filter)} 本", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(Modifier.padding(top = 6.dp))
+            for (category in listOf(SmartShelf.RECENT, SmartShelf.WAITING, SmartShelf.OFFLINE)) {
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { open(category) }.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(category.label, style = MaterialTheme.typography.titleSmall)
+                        Text(category.rule, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text("${catalog.smart[category].orEmpty().size} 本", color = StarTokens.PrimaryDeep)
+                    Icon(Icons.Filled.ChevronRight, null)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
         }
     }
 }
@@ -257,9 +324,10 @@ internal fun <B : ShelfBook> AddToFolderSheet(
                     if (visible.isEmpty()) item { Text("没有匹配的书籍", Modifier.padding(16.dp)) }
                     items(visible, key = { it.id }) { book ->
                         val checked = book.id in chosen
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                            .clickable { chosen = if (checked) chosen - book.id else chosen + book.id }
-                            .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                            .background(if (checked) StarTokens.PrimaryDeep.copy(alpha = .09f) else StarTokens.CardBg)
+                            .toggleable(checked, role = Role.Checkbox) { chosen = if (checked) chosen - book.id else chosen + book.id }
+                            .padding(vertical = 7.dp, horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             MiniBookCover(book, Modifier.size(36.dp, 48.dp).clip(RoundedCornerShape(5.dp)))
                             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                                 Text(book.title, maxLines = 1, overflow = TextOverflow.Ellipsis)

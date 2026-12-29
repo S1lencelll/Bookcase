@@ -17,18 +17,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.starreader.app.ui.theme.Starfield
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.starreader.app.data.circle.*
 import com.starreader.app.ui.circle.CircleUiTokens as T
-import com.starreader.app.ui.circle.CircleUiTokens as StarTokens
 
 private val winnerGold = Color(0xFFFFDF9C)
 
@@ -53,9 +52,12 @@ internal data class WeekBoardData(
 internal fun WeeklySwitch(state: WeekBoardData, uid: String, sync: (Boolean) -> Unit) {
     val mine = state.profiles.find { it.userId == uid }
     val opted = ReadingWeek.parse(mine?.weekly.orEmpty()) != null
-    Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text("参与星光周榜",style=MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+    Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=7.dp),verticalAlignment=Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(17.dp), tint = if (opted) T.goldText else T.PrimaryDeep)
+                Text("参与星光周榜",style=MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            }
             Text("开启后每周向圈友分享阅读、听书时长和连续天数，可随时关闭。",style=MaterialTheme.typography.bodySmall,
                 color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -124,7 +126,8 @@ internal fun RankingTable(week:String, dates:String,
                     verticalAlignment = Alignment.CenterVertically) {
                     Text("每周一更新 · ${ranked.size} 人上榜", Modifier.weight(1f), color = T.TextSecondary,
                         style = MaterialTheme.typography.bodySmall)
-                    if (position > 0) Text("我在第 $position 名", style = MaterialTheme.typography.labelMedium,
+                    if (position > 0) Text("我在第 $position 名", Modifier.background(T.mist, T.pill).padding(10.dp, 5.dp),
+                        style = MaterialTheme.typography.labelMedium,
                         color = T.PrimaryDeep, fontWeight = FontWeight.SemiBold)
                 }
             }
@@ -132,21 +135,36 @@ internal fun RankingTable(week:String, dates:String,
                 val mine = p.userId == uid
                 val sent = p.userId in state.starCooldownUserIds
                 CircleCard(Modifier.clip(T.card).clickable(onClickLabel = "查看名片") { show(p) }, pinned = mine) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 14.dp),
+                    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Text((index + 2).toString(), Modifier.widthIn(min = 26.dp), textAlign = TextAlign.Center,
-                            color = if (index < 2) T.goldText else T.TextSecondary, fontWeight = FontWeight.Bold)
+                        val rankColor = when (index) {
+                            0 -> T.PrimaryDeep
+                            1 -> T.goldText
+                            else -> T.TextSecondary
+                        }
+                        Text((index + 2).toString(), Modifier.padding(end = 8.dp)
+                            .background(if (index == 1) T.dawn else T.inset, T.pill)
+                            .widthIn(min = 26.dp).padding(4.dp), textAlign = TextAlign.Center,
+                            style = MaterialTheme.typography.labelLarge, color = rankColor, fontWeight = FontWeight.Bold)
                         CircleAvatar(p.avatarKey, size = 40.dp, userId = p.userId, photo = p.avatarUrl.ifBlank { null })
-                        Column(Modifier.weight(1f).padding(horizontal = 9.dp)) {
+                        Column(Modifier.weight(1f).padding(start = 9.dp, end = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(p.nickname, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("${weeklyDuration(stats.total)} · 连续 ${stats.streak} 天",
                                 style = MaterialTheme.typography.bodySmall, color = T.TextSecondary)
+                            val highest = winner?.second?.total ?: 0L
+                            if (highest > 0) Box(Modifier.fillMaxWidth().height(3.dp).background(T.inset, T.pill)) {
+                                Box(Modifier.fillMaxHeight().fillMaxWidth(stats.total.toFloat() / highest)
+                                    .background(Brush.horizontalGradient(listOf(T.PrimaryDeep, T.gleam)), T.pill))
+                            }
                         }
-                        if (mine) Text("我", Modifier.padding(horizontal = 12.dp), color = T.PrimaryDeep)
+                        if (mine) Text("我", Modifier.padding(horizontal = 8.dp).background(T.mist, CircleShape)
+                            .padding(8.dp, 5.dp), style = MaterialTheme.typography.labelMedium, color = T.PrimaryDeep)
                         else IconButton(enabled = !sent, onClick = { send(p) }) {
                             Icon(if (sent) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                                if (sent) "已送星光" else "送给${p.nickname}一颗星光", tint = T.goldText)
+                                if (sent) "已送星光" else "送给${p.nickname}一颗星光",
+                                Modifier.size(36.dp).background(T.dawn, CircleShape).padding(7.dp), tint = T.goldText)
                         }
                     }
                 }
@@ -158,8 +176,7 @@ internal fun RankingTable(week:String, dates:String,
 @Composable
 private fun WeekLeader(member: CircleProfile, stats: ReadingWeek, mine: Boolean, sent: Boolean,
                        view: () -> Unit, send: () -> Unit) {
-    Box(Modifier.fillMaxWidth().clip(T.card).background(com.starreader.app.ui.theme.StarTokens.HeroGradient)) {
-        Starfield(Modifier.matchParentSize(), starCount = 32, seed = 93, twinkle = false)
+    com.starreader.app.ui.components.NightCard(Modifier.fillMaxWidth(), stars = 24, seed = 93) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(Modifier.fillMaxWidth().clip(T.inner).clickable(onClickLabel = "查看名片", onClick = view),
@@ -171,7 +188,9 @@ private fun WeekLeader(member: CircleProfile, stats: ReadingWeek, mine: Boolean,
                         tint = Color(0xFF593A12))
                 }
                 Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                    Text(if (mine) "本周榜首 · 我" else "本周榜首", color = winnerGold, fontWeight = FontWeight.Bold,
+                    Text(if (mine) "本周榜首 · 我" else "本周榜首",
+                        Modifier.background(winnerGold.copy(.12f), T.pill).padding(9.dp, 3.dp),
+                        color = winnerGold, fontWeight = FontWeight.Bold,
                         style = MaterialTheme.typography.labelLarge)
                     Text(member.nickname, color = Color.White, style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -180,7 +199,9 @@ private fun WeekLeader(member: CircleProfile, stats: ReadingWeek, mine: Boolean,
                 }
                 Icon(Icons.Rounded.ChevronRight, null, tint = Color.White.copy(alpha = .82f))
             }
-            Row(Modifier.fillMaxWidth().background(Color.Black.copy(alpha = .20f), T.inner).padding(vertical = 12.dp)) {
+            Row(Modifier.fillMaxWidth().background(Brush.horizontalGradient(
+                listOf(Color.Black.copy(.18f), Color.White.copy(.06f), Color.Black.copy(.18f))), T.inner)
+                .border(.8.dp, Color.White.copy(.15f), T.inner).padding(vertical = 12.dp)) {
                 WeekStat(Icons.Rounded.AutoStories, "阅读", weeklyDuration(stats.read))
                 WeekStat(Icons.Rounded.Headphones, "听书", weeklyDuration(stats.listen))
                 WeekStat(Icons.Rounded.LocalFireDepartment, "连续", "${stats.streak} 天")

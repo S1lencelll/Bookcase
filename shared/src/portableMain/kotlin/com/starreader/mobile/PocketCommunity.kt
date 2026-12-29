@@ -176,13 +176,23 @@ internal fun CirclePost.recommendationSite():String? {
                 Spacer(Modifier.weight(1f))
                 WantToRead(a,record)
             }
-        },body={Text(post.content,color=colors.onSurface,fontSize=15.sp,lineHeight=23.sp)},media={
-            if(post.images.isNotEmpty()) LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                items(post.images){file->
-                    val link="${c.site}/api/files/circle_posts/${quoted(post.id)}/${quoted(file)}"
-                    Box(Modifier.size(102.dp).clip(RoundedCornerShape(12.dp)).background(colors.surfaceVariant).clickable{large=link}) {
-                        artwork(a,null,link)?.let{Image(it,"动态配图",Modifier.fillMaxSize(),contentScale=ContentScale.Crop)}
-                    }
+        },body={FeedBody(androidx.compose.ui.text.AnnotatedString(post.content), 15.sp, 23.sp)},media={
+            val photos = remember(c.site, post.id, post.images) { postPhotos(c.site, post.id, post.images) }
+            CirclePhotoGrid(photos, { large = photos[it].original }) { source, reportSize ->
+                val photo by produceState<Result<ImageBitmap>?>(null, source) {
+                    value = try {
+                        val loaded = try { a.image(null, source.thumbnail, false) }
+                        catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { a.image(null, source.original, false) }
+                        reportSize(loaded.width, loaded.height)
+                        Result.success(loaded)
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { Result.failure(e) }
+                }
+                val image = photo?.getOrNull()
+                if (image != null) Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                else if (photo != null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.BrokenImage, "预览加载失败，点按查看原图", tint=colors.onSurfaceVariant)
                 }
             }
         },reactions={
@@ -203,12 +213,20 @@ internal fun CirclePost.recommendationSite():String? {
         },bookmark={
             SavePostButton(saved){a.changeChoices{it.copy(saved=it.saved.toggle(post.id))}}
         })
-    if(large.isNotBlank())androidx.compose.ui.window.Dialog({large=""},androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)) {
-        Box(Modifier.fillMaxSize().background(Color.Black).clickable{large=""},contentAlignment=Alignment.Center){
-            artwork(a,null,large,true)?.let{Image(it,"动态原图",Modifier.fillMaxSize(),contentScale=ContentScale.Fit)}
-            IconButton({large=""},Modifier.align(Alignment.TopEnd).statusBarsPadding()){
-                Icon(Icons.Rounded.Close,"关闭",tint=Color.White)
-            }
+    if(large.isNotBlank()) PicturePreview({large=""}) {
+        var retry by remember(large){mutableIntStateOf(0)}
+        val photo by produceState<Result<ImageBitmap>?>(null,large,retry){
+            value=null
+            try { value=Result.success(a.image(null,large,true)) }
+            catch(e:CancellationException){throw e}
+            catch(e:Exception){value=Result.failure(e)}
+        }
+        when(val current=photo) {
+            null -> CircularProgressIndicator(color=Color.White)
+            else -> current.fold(
+                onSuccess={ Image(it,"动态原图",Modifier.fillMaxSize(),contentScale=ContentScale.Fit) },
+                onFailure={ FilledTonalButton({retry++}){Text("重新加载图片")} }
+            )
         }
     }
 }

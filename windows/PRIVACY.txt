@@ -1,0 +1,29 @@
+星阅 StarReader · Windows 隐私说明（2026 年 12 月 29 日）
+
+本机阅读
+安装器不上传书架。导入的原书副本、封面和缓存、笔记、进度、阅读统计和设置默认保存在 %LOCALAPPDATA%\StarReader\Data。应用使用 Windows 本地语音，保存的服务凭据通过当前用户的 Windows 数据保护功能加密。星阅没有内置广告追踪或使用统计上报。
+
+联网由你决定
+初次使用默认离线。第一次有功能请求联网时，星阅显示首个请求的站点。选择「仅本地使用」可继续本地阅读、搜索和朗读。选择「允许联网」会同时允许其他联网功能按需访问相应站点，包括载入封面、图片和刷新在线页面。可在「我的与设置 → 联网与隐私」随时更改。关闭后应用会拦截新请求，已发出的请求、外部浏览器和已开始的播放可能继续。联网偏好留在本机。
+
+外部服务会收到什么
+· 在线书源、资讯、图片、媒体和下载服务会收到网络地址、客户端信息、请求的资源路径或搜索词等。每项服务由对应站点运营。使用外部网页时也适用浏览器的隐私设置。
+· 书圈会把登录信息和你提交的内容发送给所选服务器。注册时会生成并提交按服务站点区分的随机设备标识。个人资料、动态、私信和排行涉及你选择提交的内容。头像、通知和私信等可在相关界面刷新。
+· 手动使用云同步时，所选书圈服务器会处理书目、阅读位置、书签、笔记、书源和阅历等同步记录。同步不包括原书文件。请先查看同步页说明，核对服务地址，避免在书源配置中保存私人令牌。
+· 使用 AI 伴读时，配置的模型服务会收到请求凭据、问题及对应功能提示的上下文，可能涉及书中片段、人物资料或对话。请仅向信任的服务发送有权分享的内容。
+· 联网站点可能记录访问日志。自定义服务及书源的数据留存与删除方式由对应运营方决定。如果不能接受，请保持仅本地使用。
+
+常见服务
+项目与下载由 GitHub 提供。内容功能可能涉及 Project Gutenberg、MangaDex、Bangumi、哔哩哔哩、巴哈姆特、插画及媒体站点和你添加的书源。请结合访问域名确认实际运营方。部分站点隐私说明见下方。
+GitHub  https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement
+Project Gutenberg  https://www.gutenberg.org/policy/privacy_policy.html
+哔哩哔哩  https://www.bilibili.com/blackboard/privacy-pc.html
+Mux  https://www.mux.com/privacy
+
+管理数据
+使用应用内的删除、退出登录和备份功能维护记录。卸载保留个人文件。若要彻底清除本机书架，请先备份，退出星阅后清理上述数据目录及自行导出的文件。本机删除不会自动清除已发送到服务端的记录，请通过相应服务处理。
+反馈入口  https://github.com/S1lencelll/Bookcase/issues
+公开反馈请使用虚构样本，勿发布凭据、原书或私人记录。
+
+Windows privacy summary
+StarReader stores books, reading activity and preferences locally. It does not include advertising trackers or usage analytics. New installations start offline. The first network request asks for permission. You may decline and read locally, or change your choice in Settings. Enabling networking permits requests to selected services and content hosts. They may receive your IP address, queries, resource identifiers and the data needed for features you choose. Accounts, posts and messages go to your selected community server. Registration uses a random identifier per server. Optional sync transfers reading records, notes and source settings, excluding book files. AI features send selected context to the provider you configure. Revoking permission blocks new requests. Existing requests, playback and external browsers may continue. Uninstallation preserves your library. For remote deletion contact the relevant operator.

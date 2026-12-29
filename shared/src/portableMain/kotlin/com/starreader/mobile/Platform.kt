@@ -20,7 +20,8 @@ class NativeReply internal constructor(private var send: ((String) -> Unit)?) {
 }
 
 internal data class NativeEvent(val action: String, val data: JsonObject)
-internal class Bridge(val platform: StarPlatform, val version: String, val repository: String) {
+internal class Bridge(val platform: StarPlatform, val version: String, val repository: String,
+                      val desktop: Boolean = false) {
     val events = Channel<NativeEvent>(Channel.UNLIMITED)
     fun post(event: String, data: String) {
         val row = runCatching { codec.parseToJsonElement(data).jsonObject }.getOrNull() ?: return

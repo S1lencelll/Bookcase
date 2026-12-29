@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
 import com.starreader.app.ui.components.*
+import com.starreader.app.ui.starlight.StarMascot
 import com.starreader.app.ui.theme.*
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
@@ -71,32 +72,34 @@ internal suspend fun Bridge.complete(endpoint:String,model:String,prompt:String,
             ItemRow(Icons.Rounded.Forum,chat.title,"${chat.messages.size} 条 · ${chat.endpoint.substringAfter("://").substringBefore('/')}"){choose(chat.id)}
         }
     }
-    if(remove)Confirm("删除当前对话","仅删除本机保存的这段内容。","删除",{remove=false}){
+    if(remove)Confirm("删除当前对话","仅删除本机保存的这段内容。","删除",{remove=false},destructive=true){
         remove=false
         a.edit{lib->lib.copy(chats=lib.chats.filterNot{it.id==id})}
         choose(freshId())
     }
     Column(Modifier.fillMaxSize().padding(horizontal=16.dp)){
-        if(conversation==null) {
-            NightCard(Modifier.fillMaxWidth(),stars=42,seed=77){
-                Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                    Icon(Icons.Rounded.AutoAwesome,null,tint=Color.White)
-                    Text("今天想读点什么？",style=type.titleLarge,color=Color.White)
-                    Text("聊剧情、找新书，或梳理已经读过的故事。",style=type.bodyMedium,color=Color.White.copy(.92f))
+        LazyColumn(state=list,reverseLayout=conversation!=null,modifier=Modifier.weight(1f),
+            contentPadding=PaddingValues(bottom=14.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+            if(conversation==null) item {
+                NightCard(Modifier.fillMaxWidth(),stars=42,seed=77){
+                    Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                        Icon(Icons.Rounded.AutoAwesome,null,tint=Color.White)
+                        Text("今天想读点什么？",style=type.titleLarge,color=Color.White)
+                        Text("这里不会自动附带正文。想按进度回顾剧情，请在阅读页打开「伴读与回顾」。",style=type.bodyMedium,color=Color.White.copy(.92f))
+                    }
                 }
             }
-        }
-        if(endpoint.isEmpty() || model.isBlank()){
-            Spacer(Modifier.height(12.dp))
-            ItemRow(Icons.Rounded.Tune,"配置 AI 模型","使用自己的服务地址与密钥"){a.panel(Panel.AI)}
-        }
-        LazyColumn(state=list,reverseLayout=true,modifier=Modifier.weight(1f),contentPadding=PaddingValues(vertical=14.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+            if(endpoint.isEmpty() || model.isBlank()) item {
+                StarSectionCard { ItemRow(Icons.Rounded.Tune,"配置 AI 模型","使用自己的服务地址与密钥"){a.panel(Panel.AI)} }
+            }
             if(running!=null)item{LinearProgressIndicator(Modifier.fillMaxWidth())}
             items(conversation?.messages.orEmpty().asReversed()){line->
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=if(line.answer)Arrangement.Start else Arrangement.End){
                     Surface(Modifier.widthIn(max=530.dp).fillMaxWidth(.91f),
                         shape=RoundedCornerShape(18.dp,18.dp,if(line.answer)18.dp else 3.dp,if(line.answer)3.dp else 18.dp),
-                        color=if(line.answer)colors.surface else colors.primaryContainer){
+                        color=if(line.answer)colors.surface else colors.primaryContainer,
+                        contentColor=if(line.answer)colors.onSurface else colors.onPrimaryContainer,
+                        border=BorderStroke(StarTokens.BorderWidth,colors.outlineVariant)){
                         SelectionContainer{Text(line.text,Modifier.padding(14.dp),style=type.bodyLarge)}
                     }
                 }
@@ -105,16 +108,17 @@ internal suspend fun Bridge.complete(endpoint:String,model:String,prompt:String,
                 Picker(listOf("推荐同类小说","梳理人物关系","解读一段话"),-1){query=listOf("请推荐与这本小说同类型的三本书，并说明理由。","请根据下面的内容梳理人物关系，不要剧透。","请用通俗的话解读以下这段文字。")[it]}
             }
         }
-        if(error.isNotEmpty()) Text(error,color=colors.error,style=type.bodyMedium)
+        if(error.isNotEmpty()) Text(error,Modifier.heightIn(max=72.dp).verticalScroll(rememberScrollState()),
+            color=colors.error,style=type.bodyMedium)
         val mismatch=conversation!=null && conversation.endpoint!=endpoint
         if(mismatch) TextButton({choose(freshId())}){Text("已切换接口，轻点开始新对话")}
         else if(endpoint.isNotEmpty())Row(verticalAlignment=Alignment.CenterVertically) {
             Text("发送到 ${endpoint.substringAfter("://").substringBefore('/')} · 附最近 12 条对话",
-                Modifier.weight(1f),style=type.labelSmall,color=colors.onSurfaceVariant)
+                Modifier.weight(1f),style=type.labelSmall,color=colors.onSurfaceVariant,maxLines=2,overflow=TextOverflow.Ellipsis)
             if(conversation!=null)StarAction(Icons.Rounded.DeleteOutline,"删除对话",enabled=running==null){remove=true}
         }
         Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(bottom=12.dp)){
-            OutlinedTextField(query,{query=it.take(6000)},Modifier.weight(1f),shape=RoundedCornerShape(20.dp),maxLines=5,
+            OutlinedTextField(query,{query=it.take(6000)},Modifier.weight(1f),shape=RoundedCornerShape(18.dp),maxLines=3,colors=pocketFieldColors(),
                 placeholder={Text("问问星光 AI")})
             if(running!=null)StarAction(Icons.Rounded.Stop,"停止生成"){running?.cancel()}
             else StarAction(Icons.AutoMirrored.Rounded.Send,"发送",enabled=query.isNotBlank() && endpoint.isNotBlank() && !mismatch){
@@ -124,7 +128,9 @@ internal suspend fun Bridge.complete(endpoint:String,model:String,prompt:String,
                 error=""
                 running=scope.launch {
                     try {
-                        val reply=a.bridge.complete(endpoint,model,"你是星阅阅读助手。尊重阅读进度，不剧透，内容不足时如实说明。",turns)
+                        val prompt = StarMascot.entries.firstOrNull { it.name == next.mascot }?.loungePrompt()
+                            ?: "你是星阅阅读助手。尊重阅读进度，不剧透，内容不足时如实说明。"
+                        val reply=a.bridge.complete(endpoint,model,prompt,turns)
                         ensureActive()
                         val updated=next.copy(messages=(turns+ChatLine(true,reply)).takeLast(120))
                         a.edit{lib->lib.copy(chats=(listOf(updated)+lib.chats.filterNot{it.id==updated.id}).take(40))}

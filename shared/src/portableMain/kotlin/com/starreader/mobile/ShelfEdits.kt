@@ -5,6 +5,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.withLock
 
 /** Only display metadata is stored here. Book identities never depend on folder names. */
 @Serializable
@@ -76,6 +77,12 @@ internal fun Library.moveBooks(
         .ordered(medium, ordered(medium).used(name)) to PocketMove(medium, changed, name, create)
 }
 
+internal fun Volume.withAppendedChapters(size: Int): Volume {
+    require(size >= count)
+    if (size == count) return this
+    return copy(count=size, updated=now(), fresh=fresh + size - count, progress=progress * count / size)
+}
+
 /** Never replace cached chapters with a shorter response, or let a late network result overwrite a newer visit. */
 internal suspend fun LibraryState.refreshShelf(volumes: List<Volume>): Int {
     var failed = 0
@@ -86,18 +93,17 @@ internal suspend fun LibraryState.refreshShelf(volumes: List<Volume>): Int {
                     val rule = v.rule.takeIf { it.isNotBlank() }?.let { WebRule(codec.parseToJsonElement(it).jsonObject) }
                     client.book(Entry(v.title, v.origin, v.author, v.cover), rule)
                 }
-                if (data.book(v.id) == null) return@withTimeout 0
-                val before = withContext(Dispatchers.Default) { store.catalog(v.id) }
-                require(rows.size >= before.size && before.indices.all { before[it].ref == rows[it].ref })
-                val delta = rows.size - before.size
-                if (delta > 0 && data.book(v.id) != null) {
-                    withContext(Dispatchers.Default) { store.write(store.toc(v.id),codec.encodeToString(rows)) }
-                    modify(v.id) { current ->
-                        current.copy(count = rows.size, updated = now(), fresh = current.fresh+delta,
-                            cover = current.cover.ifBlank { next.cover })
+                catalogChanges.withLock {
+                    val current = data.book(v.id) ?: return@withLock 0
+                    val before = withContext(Dispatchers.Default) { store.catalog(v.id) }
+                    require(rows.size >= before.size && before.indices.all { before[it].ref == rows[it].ref })
+                    val delta = rows.size - current.count
+                    if (delta > 0 && data.book(v.id) != null) {
+                        withContext(Dispatchers.Default) { store.write(store.toc(v.id),codec.encodeToString(rows)) }
+                        modify(v.id) { it.withAppendedChapters(rows.size).copy(cover = it.cover.ifBlank { next.cover }) }
                     }
+                    delta
                 }
-                delta
             }
             if (count > 0) yield()
         } catch (_: TimeoutCancellationException) { failed++ }

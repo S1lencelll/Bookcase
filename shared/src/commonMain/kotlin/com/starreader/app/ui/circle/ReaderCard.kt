@@ -2,6 +2,8 @@
 
 package com.starreader.app.ui.circle
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 
@@ -18,15 +20,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.rounded.Circle
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -79,112 +83,91 @@ internal fun ReaderCard(
                 .padding(bottom = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            CircleAvatar(avatarKey = profile.avatarKey, size = 68.dp, userId = profile.userId, photo = profile.avatarUrl.takeIf { it.isNotBlank() })
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(profile.nickname + if(profile.online) " · 在线" else "", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = StarTokens.TextPrimary)
-                if (profile.isOwner) {
-                    Spacer(Modifier.width(6.dp))
-                    CircleOwnerBadge()
-                }
-            }
-            if (profile.bio.isNotBlank()) {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    profile.bio,
-                    fontSize = 13.sp,
-                    color = StarTokens.TextSecondary,
-                    textAlign = TextAlign.Center
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            Surface(shape = RoundedCornerShape(50), color = StarTokens.inset) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Rounded.AutoAwesome, null, tint = StarTokens.PrimaryPurple, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        "已收到 ${profile.starsReceived} 颗星光",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = StarTokens.PrimaryDeep
-                    )
-                }
-            }
-
-            if (profile.showcase.visible) {
-                Spacer(Modifier.height(16.dp))
-                ReadingShowcaseCard(profile.showcase)
-            }
-            if (profile.currentBookTitle.isNotBlank()) {
-                Spacer(Modifier.height(16.dp))
-                CircleCard {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.MenuBook, null, tint = StarTokens.PrimaryPurple, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("当前在读", fontSize = 11.sp, color = StarTokens.TextMuted)
-                            Text(
-                                profile.currentBookTitle,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = StarTokens.TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+            val surface = StarTokens.CardBg
+            val tint = StarTokens.PrimaryDeep
+            val backdrop = Brush.linearGradient(listOf(
+                StarTokens.mist,
+                lerp(surface, tint, .035f),
+                StarTokens.dawn
+            ))
+            Box(Modifier.fillMaxWidth().clip(StarTokens.card).background(backdrop)) {
+                com.starreader.app.ui.theme.Starfield(Modifier.matchParentSize(),
+                    starCount = 13, seed = 3, twinkle = false)
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.background(surface, CircleShape).padding(3.dp)) {
+                            CircleAvatar(profile.avatarKey, size = 64.dp, userId = profile.userId,
+                                photo = profile.avatarUrl.ifBlank { null })
+                            if (profile.online && !profile.removed) Icon(Icons.Rounded.Circle, "在线",
+                                Modifier.align(Alignment.BottomEnd).size(17.dp).background(surface, CircleShape).padding(3.dp),
+                                tint = StarTokens.online)
                         }
-                        Spacer(Modifier.width(8.dp))
-                        Surface(
-                            onClick = {
-                                onDismiss()
-                                onSearchBook(profile.currentBookTitle)
-                            },
-                            shape = RoundedCornerShape(50),
-                            color = StarTokens.inset
-                        ) {
-                            Text(
-                                "去搜同款",
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = StarTokens.PrimaryDeep
-                            )
+                        Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(profile.nickname, Modifier.weight(1f, fill = false), maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis, fontSize = 19.sp, lineHeight = 24.sp,
+                                    fontWeight = FontWeight.Bold, color = StarTokens.TextPrimary)
+                                if (profile.isOwner) CircleOwnerBadge(Modifier.padding(start = 6.dp))
+                            }
+                            Spacer(Modifier.height(5.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.AutoAwesome, null, tint = StarTokens.goldText, modifier = Modifier.size(16.dp))
+                                Text("收到 ${profile.starsReceived} 颗星光", Modifier.padding(start = 5.dp),
+                                    fontSize = 13.sp, fontWeight = FontWeight.Medium, color = StarTokens.goldText)
+                            }
                         }
+                    }
+                    if (profile.bio.isNotBlank()) {
+                        Text(profile.bio, Modifier.padding(top = 10.dp), fontSize = 14.sp, lineHeight = 21.sp,
+                            color = StarTokens.TextSecondary)
                     }
                 }
             }
-
-            Spacer(Modifier.height(18.dp))
+            if (profile.showcase.visible) {
+                Spacer(Modifier.height(10.dp))
+                ReadingShowcaseCard(profile.showcase)
+            }
+            if (profile.currentBookTitle.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth().clip(StarTokens.inner).background(surface)
+                    .clickable(role = Role.Button, onClickLabel = "搜索这本书") {
+                        onDismiss()
+                        onSearchBook(profile.currentBookTitle)
+                    }.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.AutoMirrored.Rounded.MenuBook, null, tint = tint, modifier = Modifier.size(21.dp))
+                    Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                        Text("当前在读", fontSize = 12.sp, color = StarTokens.TextMuted)
+                        Text(profile.currentBookTitle, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                            color = StarTokens.TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    Icon(Icons.Rounded.Search, null, tint = tint, modifier = Modifier.size(17.dp))
+                    Text("搜同款", Modifier.padding(start = 3.dp), fontSize = 12.sp, color = tint)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
             if (!ownCard) actions()
             if (ownCard) {
                 Text("这是圈友看到的名片，可在「阅历」中调整徽章与时长",
                     fontSize = 12.sp, color = StarTokens.TextSecondary, textAlign = TextAlign.Center)
             } else Box(
                 modifier = Modifier
+                    .padding(top = 6.dp)
                     .scale(scale)
                     .fillMaxWidth()
-                    .height(46.dp)
+                    .heightIn(min = 50.dp)
                     .clip(RoundedCornerShape(23.dp))
                     .background(
                         if (isCoolingDown) Brush.horizontalGradient(StarTokens.disabled)
                         else StarTokens.AccentGradient
                     )
-                    .clickable(enabled = !isCoolingDown, onClick = onSendStar),
+                    .clickable(enabled = !isCoolingDown, role = Role.Button, onClick = onSendStar),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = if (isCoolingDown) "已送出星光 ✨" else "送一颗星光 ✨",
-                    color = Color.White,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(18.dp), tint = Color(0xFFFFE1A5))
+                    Text(if (isCoolingDown) "已送出星光" else "送一颗星光", Modifier.padding(start = 7.dp),
+                        color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
             history()
         }

@@ -13,7 +13,7 @@ internal data class Entry(
     val summary: String = "", val format: String = "", val origin: String = "",
     val group: String = "", val latest: String = "", val site: String = ""
 )
-internal data class Catalog(val title: String, val rows: List<Entry>, val next: String = "", val search: String = "")
+internal data class Catalog(val title: String, val rows: List<Entry>, val next: String = "", val search: String = "", val url: String = "")
 internal data class WebRule(val data: JsonObject) {
     val name = data.str("bookSourceName")
     val site = data.str("bookSourceUrl").trimEnd('/')
@@ -93,7 +93,7 @@ internal fun parseOpds(base: String, data: String): Catalog {
         }.distinctBy { it.format }
     }
     return Catalog(feed.selectFirst("title")?.text().orEmpty(),entries.distinctBy { it.url },
-        link("next"),link("search").takeIf { "{searchTerms}" in it }.orEmpty())
+        link("next"),link("search").takeIf { "{searchTerms}" in it }.orEmpty(), base)
 }
 
 internal fun parsePlaylist(data: String, source: String): List<Chapter> {

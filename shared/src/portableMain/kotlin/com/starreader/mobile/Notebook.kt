@@ -27,42 +27,65 @@ import com.starreader.app.ui.theme.*
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 
-import androidx.compose.foundation.text.selection.SelectionContainer
+import com.starreader.app.ui.stats.NoteCard
+import com.starreader.app.ui.stats.NoteFilters
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
 
-@Composable internal fun Notes(a:LibraryState){
-    var search by rememberSaveable{mutableStateOf("")}
-    var kind by rememberSaveable{mutableIntStateOf(0)}
-    var edit by remember{mutableStateOf<Mark?>(null)}
-    var remove by remember{mutableStateOf<Mark?>(null)}
-    val marks=remember(search,kind,a.data.marks,a.data.books){
-        a.data.marks.filter { m->
-            (kind==0 || (kind==1)==m.note.isNotBlank()) &&
-            listOf(a.data.book(m.book)?.title.orEmpty(),m.note,m.excerpt,m.heading).any{it.contains(search.trim(),true)}
-        }.sortedByDescending{it.date}
+@OptIn(kotlin.time.ExperimentalTime::class)
+@Composable internal fun Notes(a: LibraryState) {
+    var search by rememberSaveable { mutableStateOf("") }
+    var kind by rememberSaveable { mutableIntStateOf(0) }
+    var edit by remember { mutableStateOf<Mark?>(null) }
+    var remove by remember { mutableStateOf<Mark?>(null) }
+    val titles = remember(a.data.books) { a.data.books.associate { it.id to it.title } }
+    val marks = remember(search, kind, a.data.marks, titles) {
+        val query = search.trim()
+        a.data.marks.filter { m ->
+            (kind == 0 || (kind == 1) == m.note.isNotBlank()) &&
+                (query.isEmpty() || titles[m.book].orEmpty().contains(query, true) ||
+                    m.note.contains(query, true) || m.excerpt.contains(query, true) || m.heading.contains(query, true))
+        }.sortedByDescending { it.date }
     }
-    LazyColumn(contentPadding=PaddingValues(horizontal=16.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-        item{Field(search,"搜索书名或摘录",{search=it});Picker(listOf("全部","笔记","书签"),kind){kind=it}}
-        if(marks.isEmpty()) item{StarEmptyState(Icons.Rounded.Bookmarks,"没有找到记录","打开书籍后，可以在阅读工具里添加书签和笔记。")}
-        items(marks,key={it.id}){ m->
-            StarSectionCard {
-                Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                    Text(a.data.book(m.book)?.title.orEmpty(),style=type.titleMedium,color=colors.primary)
-                    Text(m.heading,style=type.labelMedium,color=colors.onSurfaceVariant)
-                    SelectionContainer { Text(m.excerpt,style=type.bodyLarge) }
-                    if(m.note.isNotBlank())Text(m.note,style=type.bodyMedium,color=colors.secondary)
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                        TextButton({a.open(m.book,m.chapter,m.offset)}){Text("回到原文")}
-                        Spacer(Modifier.weight(1f))
-                        StarAction(Icons.Rounded.Edit,"编辑笔记"){edit=m}
-                        StarAction(Icons.Rounded.IosShare,"分享摘录"){a.native("share",json("text" to "${m.excerpt}\n——《${a.data.book(m.book)?.title.orEmpty()}》"))}
-                        StarAction(Icons.Rounded.DeleteOutline,"删除记录"){remove=m}
-                    }
-                }
+    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item("filters") {
+            NoteFilters(search, { search = it }, marks.size,
+                listOf("全部" to null, "有批注" to null, "书签" to null), kind) { kind = it }
+        }
+        if (marks.isEmpty()) item("empty") {
+            val filtered = kind != 0 || search.isNotBlank()
+            StarEmptyState(StarIcons.quote,
+                if (filtered) "没有符合条件的笔记" else "还没有摘录",
+                if (filtered) "换个关键词，或查看全部笔记。" else "阅读时添加书签和笔记，就能在这里回顾。",
+                actionLabel = if (filtered) "清除筛选" else null, onAction = { kind = 0; search = "" })
+        }
+        items(marks, key = { it.id }) { m ->
+            val title = titles[m.book].orEmpty()
+            val date = remember(m.date) {
+                runCatching { kotlin.time.Instant.fromEpochMilliseconds(m.date)
+                    .toLocalDateTime(TimeZone.currentSystemDefault()).date.toString() }.getOrDefault("")
             }
+            NoteCard(title, m.heading, m.excerpt, m.note, date, colors.primary,
+                onRead = { a.open(m.book, m.chapter, m.offset) }, onEdit = { edit = m },
+                onDelete = { remove = m }, onShare = { a.shareNote(it) },
+                extraIcon = Icons.Rounded.IosShare, extraLabel = "系统分享摘录",
+                onExtra = { a.native("share", json("text" to "${m.excerpt}\n——《$title》")) },
+                selectableText = true)
         }
     }
-    edit?.let{m->Editor("编辑笔记",m.note,{edit=null}){t->a.edit{l->l.copy(marks=l.marks.map { if(it.id==m.id)it.copy(note=t) else it })};edit=null}}
-    remove?.let{m->Confirm("删除这条记录？","删除后无法找回。","删除",{remove=null}){a.edit{it.copy(marks=it.marks-m)};remove=null}}
+    edit?.let { m ->
+        Editor("编辑批注", m.note, { edit = null }) { t ->
+            a.edit { l -> l.copy(marks = l.marks.map { if (it.id == m.id) it.copy(note = t) else it }) }
+            edit = null
+        }
+    }
+    remove?.let { m ->
+        Confirm("删除这条记录？", "删除后无法找回。", "删除", { remove = null }, destructive = true) {
+            a.edit { l -> l.copy(marks = l.marks.filterNot { it.id == m.id }) }
+            remove = null
+        }
+    }
 }
 
 @Composable internal fun History(a:LibraryState){
@@ -90,19 +113,27 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 }
 
 @Composable internal fun EpisodePicker(a:LibraryState,v:Volume,close:()->Unit){
-    var entries by remember(v.id){mutableStateOf<List<Chapter>>(emptyList())}
-    var error by remember{mutableStateOf("")}
-    LaunchedEffect(v.id){
+    var retry by remember(v.id){mutableIntStateOf(0)}
+    var entries by remember(v.id,retry){mutableStateOf<List<Chapter>?>(null)}
+    var error by remember(v.id,retry){mutableStateOf("")}
+    LaunchedEffect(v.id,retry){
         try{entries=withContext(Dispatchers.Default){a.store.catalog(v.id)}}catch(e:CancellationException){throw e}catch(e:Exception){error=e.notice()}
     }
     ModalBottomSheet(onDismissRequest=close,containerColor=colors.surface,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)){
-        Column(Modifier.padding(horizontal=16.dp).fillMaxHeight(.72f)){
-            Text(v.title,style=type.titleLarge)
-            if(error.isNotEmpty())Text(error,color=colors.error)
-            LazyColumn(state=rememberLazyListState(v.chapter.coerceAtLeast(0))){
-                itemsIndexed(entries){i,entry->
-                    ItemRow(if(v.chapter==i)Icons.Rounded.PlayCircle else Icons.Rounded.PlayArrow,entry.title,if(i in v.visited)"播放过" else null){
-                        close();a.open(v.id,i,if(i==v.chapter)v.offset else 0)
+        Column(Modifier.fillMaxWidth().fillMaxHeight(.72f).navigationBarsPadding().padding(horizontal=16.dp)){
+            SheetHeading(v.title,close)
+            val rows = entries
+            when {
+                error.isNotEmpty() -> StarEmptyState(Icons.Rounded.ErrorOutline,"选集列表无法打开",error,
+                    Modifier.verticalScroll(rememberScrollState()),actionLabel="重试",onAction={retry++})
+                rows == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                rows.isEmpty() -> StarEmptyState(Icons.Rounded.VideoLibrary,"暂无剧集","请检查原文件或播放来源。")
+                else -> LazyColumn(state=rememberLazyListState(v.chapter.coerceIn(rows.indices)),
+                    contentPadding=PaddingValues(bottom=16.dp)){
+                    itemsIndexed(rows){i,entry->
+                        ItemRow(if(v.chapter==i)Icons.Rounded.PlayCircle else Icons.Rounded.PlayArrow,entry.title,if(i in v.visited)"播放过" else null){
+                            close();a.open(v.id,i,if(i==v.chapter)v.offset else 0)
+                        }
                     }
                 }
             }
@@ -115,45 +146,29 @@ import androidx.compose.foundation.text.selection.SelectionContainer
     var model by remember {mutableStateOf(a.prefs.model)}
     var secret by remember {mutableStateOf("")}
     val address=endpoint.trim().trimEnd('/')
+    val validAddress=https(address) && address.length<=380 && '?' !in address && '#' !in address
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
-        Text("使用兼容 Chat Completions 的 HTTPS 服务。密钥保存在设备钥匙串中，仅在你点击发送时提交选中的文字和问题。",style=type.bodyMedium,color=colors.onSurfaceVariant)
-        Field(endpoint,"完整接口地址（含 /chat/completions）",{endpoint=it})
-        Field(model,"模型名称",{model=it})
-        PrivateField(secret,if(a.prefs.aiEndpoint==address && address.isNotBlank())"密钥（留空保留）" else "密钥（可选）"){secret=it}
+        StarSectionCard {
+            Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                StarCaption("模型服务")
+                Field(endpoint,"完整接口地址",{endpoint=it})
+                if(address.isNotEmpty() && !validAddress)
+                    Text("请使用不含查询参数、锚点且不超过 380 字符的 HTTPS 地址",style=type.bodySmall,color=colors.error)
+                else Text("使用 HTTPS，地址需包含 /chat/completions",style=type.bodySmall,color=colors.onSurfaceVariant)
+                Field(model,"模型名称",{model=it})
+                PrivateField(secret,if(a.prefs.aiEndpoint==address && address.isNotBlank())"密钥（留空保留）" else "密钥（可选）"){secret=it}
+            }
+        }
+        PocketMessage(Icons.Rounded.Lock,"密钥保存在设备钥匙串中。发送问题时，所选段落和问题会提交给你设置的服务。")
         Button({
             a.launch{
                 if(secret.isNotBlank())a.bridge.setKey("assistant@$address",secret.trim())
                 if(a.prefs.aiEndpoint.isNotBlank() && a.prefs.aiEndpoint!=address)a.bridge.setKey("assistant@${a.prefs.aiEndpoint}","")
                 a.settings{it.copy(aiEndpoint=address,model=model.trim())};secret="";a.tell("已保存，打开阅读工具即可提问");a.back()
             }
-        },Modifier.fillMaxWidth(),enabled=https(address) && address.length<=380 && '?' !in address && '#' !in address && model.isNotBlank()){Text("保存设置")}
+        },Modifier.fillMaxWidth(),enabled=validAddress && model.isNotBlank()){Text("保存设置")}
         if(a.prefs.aiEndpoint.isNotBlank()) TextButton({a.launch {
             a.bridge.setKey("assistant@${a.prefs.aiEndpoint}","");a.settings{it.copy(aiEndpoint="",model="")};endpoint="";model="";secret=""
         }}){Text("移除服务与密钥")}
-    }
-}
-
-@Composable internal fun AssistantQuestion(a:LibraryState,raw:String,close:()->Unit){
-    val text=raw.trimStart().take(900)
-    val endpoint=a.prefs.aiEndpoint
-    var query by remember{mutableStateOf("")}
-    var answer by remember{mutableStateOf("")}
-    var busy by remember{mutableStateOf(false)}
-    val scope=rememberCoroutineScope()
-    Sheet("AI 伴读",close){
-        Text("以下文字和问题将发往 ${endpoint.substringAfter("://").substringBefore('/')}",style=type.labelLarge,color=colors.primary)
-        Text(text,style=type.bodyMedium)
-        Field(query,"关于这段文字的问题",{query=it},true)
-        Button({
-            busy=true
-            scope.launch{
-                try{
-                    answer=a.bridge.complete(endpoint,a.prefs.model,"你是读书助手。只根据引用段落作答，资料不足时说明，不推测后文。",
-                        listOf(ChatLine(false,"引用段落：$text\n我的问题：$query")))
-                }catch(e:CancellationException){throw e}catch(e:Exception){answer=e.notice()}
-                finally{busy=false}
-            }
-        },Modifier.fillMaxWidth(),enabled=query.isNotBlank() && !busy && text.isNotBlank()){Text(if(busy)"正在等待回答" else "发送这段文字和问题")}
-        if(answer.isNotBlank()) SelectionContainer{Text(answer)}
     }
 }

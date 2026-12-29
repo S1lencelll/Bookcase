@@ -8,7 +8,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -154,13 +156,14 @@ fun StarPill(
         modifier = modifier
             .clip(shape)
             .then(
-                if (selected) Modifier.background(StarGradientHorizontal)
+                if (selected) Modifier.background(StarTokens.AccentGradient)
                 else Modifier
                     .background(MaterialTheme.colorScheme.surface)
-                    .border(1.dp, MaterialTheme.colorScheme.outline, shape)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
             )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 7.dp),
+            .selectable(selected, role = Role.RadioButton, onClick = onClick)
+            .heightIn(min = 42.dp)
+            .padding(horizontal = 13.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -178,8 +181,8 @@ fun StarProgressBar(
     progress: Float,
     modifier: Modifier = Modifier,
     height: Dp = 4.dp,
-    trackColor: Color = StarViolet.copy(alpha = 0.14f),
-    progressBrush: Brush = StarGradientHorizontal
+    trackColor: Color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+    progressBrush: Brush = StarTokens.AccentGradient
 ) {
     val p = progress.coerceIn(0f, 1f)
     Box(

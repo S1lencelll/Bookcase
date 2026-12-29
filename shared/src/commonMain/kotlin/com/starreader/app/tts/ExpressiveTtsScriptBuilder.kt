@@ -19,7 +19,9 @@ data class TtsSegment(
     val pauseAfterMs: Long,
     val paragraphIndex: Int,
     val startChar: Int = 0,
-    val endChar: Int = 0
+    val endChar: Int = 0,
+    /** Only a name from a nearby attribution. Anonymous lines leave this blank. */
+    val speakerName: String = ""
 )
 
 /**
@@ -34,13 +36,14 @@ object ExpressiveTtsScriptBuilder {
 
     /** 匹配中文双引号、日轻直角引号、双直角引号、英文双引号 */
     private val QUOTE_REGEX = Regex(
-        """(“[^”\n]+”|「[^」\n]+」|『[^』\n]+』|"[^"\n]+")"""
+        """(“[^“”\n]+”|「[^「」\n]+」|『[^『』\n]+』|"[^"\n]+"|‘[^‘’\n]+’)"""
     )
 
     // 只匹配边界，按原文区间切片。单个省略号、连续标点、数字和未闭合末句都不能吞字。
     private val sentenceEnd = Regex("""[。！？!?…]+|\.{3,}|—{2,}|[；;：]|(?<!\d):(?!\d)|\.(?=\s|$)""")
-    private val attribute = Regex("""^[，,。 ]*[^“”「」『』。！？!?]{0,10}(?:道|说|问|喊|吼|叹|呢喃|低语)""")
     private val clauseEnd = setOf('。', '！', '？', '!', '?', '”', '」', '』', '"')
+    private val commas = charArrayOf('，', '、', ',')
+    private val termEndings = listOf("二字", "两字", "两个字", "三个字", "这个词", "一词", "这个名字", "这两个字", "这三个字", "的字样", "的含义")
 
     /** 至少包含一个中/英/日/数字等有意义朗读字符 */
     private val HAS_SPEAKABLE_CHAR = Regex("""[\p{L}\p{N}]""")
@@ -57,7 +60,8 @@ object ExpressiveTtsScriptBuilder {
         dualRoleEnabled: Boolean = true,
         expressiveProsodyEnabled: Boolean = true,
         multiRoleEnabled: Boolean = true,
-        roleDirector: LocalRoleDirector? = null
+        roleDirector: LocalRoleDirector? = null,
+        previousLead: String = ""
     ): List<TtsSegment> {
         if (paragraphText.isBlank()) return emptyList()
 
@@ -74,8 +78,18 @@ object ExpressiveTtsScriptBuilder {
                 )
             )
         } else {
+            fun addSpeech(text: String, from: Int, before: String, after: String) {
+                val cue = DialogueCues.identify(before, after)
+                val subject = cue?.subject?.ifBlank { null }
+                val slot = if (multiRoleEnabled) director.inferDialogueRole(subject ?: before, if (subject == null) after else "")
+                    else RoleSlot.DEFAULT_DIALOGUE
+                rawChunks.add(RawChunk(text, TtsRoleType.DIALOGUE, slot, cue?.words ?: before.ifBlank { after },
+                    paragraphStartChar + from, if (multiRoleEnabled) cue?.name.orEmpty() else ""))
+            }
             var cursor = 0
             for (match in QUOTE_REGEX.findAll(paragraphText)) {
+                val after = paragraphText.substring(match.range.last + 1, minOf(paragraphText.length, match.range.last + 26)).trimStart()
+                if (termEndings.any { after.startsWith(it) }) continue
                 if (match.range.first > cursor) {
                     val before = paragraphText.substring(cursor, match.range.first)
                     rawChunks.add(
@@ -93,20 +107,18 @@ object ExpressiveTtsScriptBuilder {
                 // 只看紧邻的引语提示，上一段对白和下一位说话人不能影响本句。
                 val beforeCtx = paragraphText.substring(maxOf(cursor, match.range.first - 25), match.range.first)
                     .takeLastWhile { it !in clauseEnd }
-                val after = paragraphText.substring(match.range.last + 1, minOf(paragraphText.length, match.range.last + 26))
-                val afterCtx = attribute.find(after)?.value.orEmpty().takeIf { beforeCtx.isBlank() }.orEmpty()
-                val inferredSlot = if (multiRoleEnabled) director.inferDialogueRole(beforeCtx, afterCtx)
-                    else RoleSlot.DEFAULT_DIALOGUE
-                rawChunks.add(
-                    RawChunk(
-                        text = inner,
-                        roleType = TtsRoleType.DIALOGUE,
-                        roleSlot = inferredSlot,
-                        beforeContext = beforeCtx.ifBlank { afterCtx },
-                        baseStartChar = paragraphStartChar + match.range.first + 1
-                    )
-                )
+                    .ifBlank { if (cursor == 0 && match.range.first <= 25 && paragraphText.take(match.range.first).isBlank()) previousLead else "" }
+                addSpeech(inner, match.range.first + 1, beforeCtx, DialogueCues.after(after))
                 cursor = match.range.last + 1
+            }
+            if (cursor == 0) {
+                val colon = DialogueCues.unquotedColon(paragraphText)
+                if (colon > 0) {
+                    val lead = paragraphText.substring(0, colon + 1)
+                    rawChunks.add(RawChunk(lead, TtsRoleType.NARRATION, RoleSlot.NARRATOR, "", paragraphStartChar))
+                    addSpeech(paragraphText.substring(colon + 1), colon + 1, lead, "")
+                    cursor = paragraphText.length
+                }
             }
             if (cursor < paragraphText.length) {
                 rawChunks.add(
@@ -153,7 +165,8 @@ object ExpressiveTtsScriptBuilder {
                         pauseAfterMs = basePause,
                         paragraphIndex = paragraphIndex,
                         startChar = sStart + subText.indexOf(cleaned),
-                        endChar = sEnd - subText.takeLastWhile { it.isWhitespace() }.length
+                        endChar = sEnd - subText.takeLastWhile { it.isWhitespace() }.length,
+                        speakerName = chunk.speakerName
                     )
                 )
             }
@@ -179,14 +192,17 @@ object ExpressiveTtsScriptBuilder {
         dualRoleEnabled: Boolean = true,
         expressiveProsodyEnabled: Boolean = true,
         multiRoleEnabled: Boolean = true,
-        roleDirector: LocalRoleDirector? = null
+        roleDirector: LocalRoleDirector? = null,
+        checkActive: () -> Unit = {}
     ): List<TtsSegment> {
         if (chapterText.isBlank()) return emptyList()
         val result = ArrayList<TtsSegment>(64)
         var paraIdx = 0
         var offset = 0
+        var previousLead = ""
         val len = chapterText.length
         while (offset < len) {
+            checkActive()
             val nl = chapterText.indexOf('\n', offset)
             val end = if (nl == -1) len else nl
             val para = chapterText.substring(offset, end)
@@ -199,10 +215,14 @@ object ExpressiveTtsScriptBuilder {
                         dualRoleEnabled = dualRoleEnabled,
                         expressiveProsodyEnabled = expressiveProsodyEnabled,
                         multiRoleEnabled = multiRoleEnabled,
-                        roleDirector = roleDirector
+                        roleDirector = roleDirector,
+                        previousLead = previousLead
                     )
                 )
                 paraIdx++
+                if (dualRoleEnabled) previousLead = DialogueCues.continuedLead(para)
+            } else {
+                previousLead = ""
             }
             offset = if (nl == -1) len else nl + 1
         }
@@ -248,17 +268,24 @@ object ExpressiveTtsScriptBuilder {
             while (cur < end) {
                 var cut = minOf(cur + MAX_SEGMENT_CHARS, end)
                 if (cut < end) {
-                    val comma = chunk.lastIndexOfAny(charArrayOf('，', '、', ','), cut - 1)
-                    if (comma > cur + 18) cut = comma + 1
+                    // Never scan previous segments again on a very long line without commas.
+                    for (pos in cut - 1 downTo cur + 19) {
+                        if (chunk[pos] in commas) {
+                            cut = pos + 1
+                            break
+                        }
+                    }
                     if (chunk[cut - 1].isHighSurrogate()) cut--
                 }
                 out.add(Triple(chunk.substring(cur, cut), baseStart + cur, baseStart + cut))
                 cur = cut
             }
         }
+        var checked = 0
         for (boundary in sentenceEnd.findAll(chunk)) {
             val end = boundary.range.last + 1
-            if (HAS_SPEAKABLE_CHAR.containsMatchIn(chunk.substring(cur, end))) emit(end)
+            if (HAS_SPEAKABLE_CHAR.containsMatchIn(chunk.substring(checked, end))) emit(end)
+            checked = end
         }
         emit(chunk.length)
         return out
@@ -269,6 +296,7 @@ object ExpressiveTtsScriptBuilder {
         val roleType: TtsRoleType,
         val roleSlot: RoleSlot,
         val beforeContext: String,
-        val baseStartChar: Int
+        val baseStartChar: Int,
+        val speakerName: String = ""
     )
 }

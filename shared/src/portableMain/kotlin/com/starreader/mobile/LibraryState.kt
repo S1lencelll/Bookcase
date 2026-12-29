@@ -1,14 +1,18 @@
 package com.starreader.mobile
 
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.ui.graphics.ImageBitmap
+import com.starreader.app.data.circle.AvatarWebp
 import com.starreader.app.data.repo.downloadWindow
 import com.starreader.app.ui.main.StarTour
-import com.starreader.app.tts.ExpressiveTtsScriptBuilder
-import com.starreader.app.tts.TtsRoleType
+import com.starreader.app.ui.stats.NoteCircleDraft
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
@@ -33,6 +37,26 @@ internal class LibraryState(val bridge: Bridge, val store: ShelfStore, val resou
     val prefs get() = data.preferences
     var statsPeriod by mutableIntStateOf(0)
     var discussion by mutableStateOf("")
+    // A note is a single-use handoff, never part of a backup or a saved editor.
+    var pendingNote by mutableStateOf<NoteCircleDraft?>(null)
+        private set
+    private var noteSession: CloudSession? = null
+    fun shareNote(draft: NoteCircleDraft) {
+        discussion = ""
+        noteSession = vault.cloudSession.takeIf { it.owner.isNotBlank() }
+        pendingNote = draft
+        panel(Panel.CIRCLE)
+    }
+    fun takeNoteDraft(): NoteCircleDraft? {
+        if (page != Panel.CIRCLE || vault.id.isBlank()) return null
+        val draft = pendingNote.takeIf { noteSession == null || noteSession == vault.cloudSession }
+        clearPendingNote()
+        return draft
+    }
+    private fun clearPendingNote() {
+        pendingNote = null
+        noteSession = null
+    }
     fun discuss(title: String) {
         discussion = title.trim()
         page = Panel.CIRCLE
@@ -42,7 +66,18 @@ internal class LibraryState(val bridge: Bridge, val store: ShelfStore, val resou
     val snack = SnackbarHostState()
     val client = CatalogClient(bridge)
     val browsing = Browsing()
-    var page by mutableStateOf(Panel.SHELF)
+    private var activePage by mutableStateOf(Panel.SHELF)
+    var page: Panel
+        get() = activePage
+        set(value) {
+            if (value != Panel.CIRCLE) clearPendingNote()
+            activePage = value
+        }
+    var ruleTab by mutableIntStateOf(0)
+    fun openRules(cleanup: Boolean = false) {
+        ruleTab = if (cleanup) 1 else 0
+        panel(Panel.RULES)
+    }
     private val history = mutableListOf<Panel>()
     fun panel(target: Panel) {
         if(page.ordinal<5) history.clear()
@@ -71,9 +106,25 @@ internal class LibraryState(val bridge: Bridge, val store: ShelfStore, val resou
     private var job: Job? = null
     private var current: Job? = null
     private val inputLock = Mutex()
+    val catalogChanges = Mutex()
     private val changes = Channel<Library>(Channel.CONFLATED)
-    private val pending = mutableMapOf<Pair<Long,Int>,Deferred<Content>>()
-    private val art = linkedMapOf<String,ImageBitmap>()
+    private var pendingSave: CompletableDeferred<Boolean>? = null
+    private val removals = mutableSetOf<Long>()
+    private class ChapterRequest(val task: Deferred<Result<Content>>, var users: Int = 0)
+    private val pending = mutableMapOf<Pair<Long,Int>, ChapterRequest>()
+    private val offlineLock = Mutex()
+    private val indexes = mutableMapOf<Long, SnapshotStateMap<Int, Unit>>()
+    private class CachedImage(val bitmap: ImageBitmap, val frames: List<AvatarWebp.Frame>? = null) {
+        // Account for the preview and compressed frames. Never cache a decoded timeline.
+        val size = bitmap.width.toLong() * bitmap.height * 4 + (frames?.sumOf { it.bytes.size } ?: 0)
+    }
+    private class AvatarStream {
+        val image = MutableStateFlow<ImageBitmap?>(null)
+        var users = 0
+        lateinit var job: Job
+    }
+    private val avatars = mutableMapOf<String,AvatarStream>()
+    private val art = linkedMapOf<String,CachedImage>()
     var artBytes by mutableLongStateOf(0L)
         private set
     fun clearImages() {
@@ -113,9 +164,22 @@ internal class LibraryState(val bridge: Bridge, val store: ShelfStore, val resou
         if (store.recovered) tell("主索引损坏，已使用上一份书架记录")
         launch {
             for (value in changes) {
-                try { withContext(Dispatchers.Default) { store.saveLibrary(value) } }
+                // Conflation may skip intermediate snapshots. Only retire IDs absent from this write.
+                val retired = removals.filterTo(mutableSetOf()) { value.book(it) == null }
+                val saved = try {
+                    if (retired.isNotEmpty()) {
+                        pending.filterKeys { it.first in retired }.values.toList().forEach { it.task.cancelAndJoin() }
+                    }
+                    if (retired.isEmpty()) withContext(Dispatchers.Default) { store.saveLibrary(value) }
+                    else catalogChanges.withLock {
+                        withContext(Dispatchers.Default) { store.saveLibrary(value, retired) }
+                    }
+                    removals.removeAll(retired)
+                    true
+                }
                 catch (e: CancellationException) { throw e }
-                catch (_: Exception) { tell("书架写入失败，请检查设备空间") }
+                catch (_: Exception) { tell("书架写入失败，请检查设备空间"); false }
+                if (value === data) pendingSave?.complete(saved)
             }
         }
         launch {
@@ -166,6 +230,18 @@ internal class LibraryState(val bridge: Bridge, val store: ShelfStore, val resou
         }
     }
 
+    /** Wait for the last queued snapshot, including removals, before a desktop window closes. */
+    suspend fun flush(): Boolean {
+        if (loading || fatal.isNotEmpty()) return true
+        return inputLock.withLock {
+            val result = CompletableDeferred<Boolean>()
+            pendingSave = result
+            try {
+                changes.trySend(data).isSuccess && result.await()
+            } finally { pendingSave = null }
+        }
+    }
+
     fun edit(change: (Library) -> Library) {
         if (loading || fatal.isNotEmpty()) return
         val next = change(data)
@@ -179,14 +255,12 @@ internal class LibraryState(val bridge: Bridge, val store: ShelfStore, val resou
     }
     fun native(action: String, args: JsonObject = json()) = launch { bridge.call(action,args) }
     fun remove(id: Long) {
+        if (data.book(id) == null || loading || fatal.isNotEmpty()) return
         if (download?.id == id) stopCache()
         if (reader?.id == id) close()
+        indexes.remove(id)
+        removals += id
         edit { it.remove(id) }
-        // Defer deletion until the persisted shelf no longer references the book.
-        launch {
-            pending.filterKeys { it.first == id }.values.toList().forEach { it.cancelAndJoin() }
-            withContext(Dispatchers.Default) { store.deleteBook(id) }
-        }
     }
     fun importFile(item: JsonObject) = launch("正在整理书籍") {
         inputLock.withLock {
@@ -218,10 +292,12 @@ internal class LibraryState(val bridge: Bridge, val store: ShelfStore, val resou
         importing = null
         launch("正在恢复书架") {
             val prior = data
-            val merged = withContext(Dispatchers.Default) { prior.mergeBackup(raw) }
+            val merged = withContext(Dispatchers.Default) {
+                store.forTransfer(prior).mergeBackup(raw, catalog=store::catalog)
+            }
             if (prior != data) problem("书架已变化，请重新导入备份")
             edit { merged.value }
-            tell("已匹配 ${merged.matched} 本，跳过 ${merged.missed} 本")
+            tell(merged.summary())
         }
     }
     fun exportText(volume:Volume, chapters:List<Chapter>) = launch("正在导出 TXT"){
@@ -248,7 +324,8 @@ internal class LibraryState(val bridge: Bridge, val store: ShelfStore, val resou
         val snapshot = data
         val name = "星阅-${today()}" + if (notes) "-笔记.md" else "-书架.json"
         withContext(Dispatchers.Default) {
-            store.write(store.exports / name, if (notes) snapshot.markdown() else snapshot.exportBackup())
+            store.write(store.exports / name, if (notes) snapshot.markdown()
+                else store.forTransfer(snapshot).exportBackup(store::catalog))
         }
         bridge.call("share",json("file" to name))
     }
@@ -334,7 +411,7 @@ internal class LibraryState(val bridge: Bridge, val store: ShelfStore, val resou
                 bridge.call("pdf",json("id" to "$id","chapter" to n))
                 return@launch
             }
-            val list = reader?.takeIf { it.id == id }?.entries ?:
+            val list = reader?.takeIf { it.id == id && it.entries.size == v.count }?.entries ?:
                 withContext(Dispatchers.Default) { store.catalog(id) }
             val entry = list.getOrNull(n) ?: problem("章节已变更")
             if (v.playable) {
@@ -375,8 +452,12 @@ internal class LibraryState(val bridge: Bridge, val store: ShelfStore, val resou
         val v = data.book(r.id) ?: return
         actualOffset = offset.coerceIn(0,length)
         val fraction = (actualOffset + if (v.isComic) 1f else 0f) / length.coerceAtLeast(1)
+        val time = now()
         modify(r.id) {
-            it.copy(chapter=r.index,offset=actualOffset, readAt=now(), visited=it.visited+r.index,
+            it.copy(chapter=r.index,offset=actualOffset, readAt=time,
+                visited=if (r.index in it.visited) it.visited else it.visited+r.index,
+                progressUpdatedAt=if (it.chapter != r.index || it.offset != actualOffset || it.readAt == 0L)
+                    time else it.positionTime,
                 progress=((r.index+fraction)/it.count).coerceIn(0f,1f))
         }
     }
@@ -414,9 +495,18 @@ internal class LibraryState(val bridge: Bridge, val store: ShelfStore, val resou
         val id = row.long("id")
         val v = data.book(id) ?: return
         val ch = row.int("chapter")
-        if (ch !in 0 until v.count || (!row.flag("pdf") && id != playing)) return
+        if (ch !in 0 until v.count) return
+        if (row.flag("pdf")) {
+            if (v.sourceType == PDF) modify(id) {
+                val time = now()
+                it.copy(readAt=time, chapter=ch, offset=0, progress=(ch+1f)/v.count, visited=it.visited+ch,
+                    progressUpdatedAt=if (it.chapter != ch || it.readAt == 0L) time else it.positionTime)
+            }
+            return
+        }
+        if (id != playing || !v.playable) return
         val ended = row.flag("ended")
-        val f = if (row.flag("pdf")) 1f else row.int("offset").toFloat()/row.int("duration",1).coerceAtLeast(1)
+        val f = row.int("offset").toFloat()/row.int("duration",1).coerceAtLeast(1)
         modify(id) { it.copy(readAt=now(),chapter=ch,offset=if (ended) 0 else row.int("offset"),
             progress=((ch+f)/v.count).coerceIn(0f,1f),visited=it.visited+ch, done=ended && ch+1==v.count) }
         if (ended && ch + 1 < v.count && prefs.autoNext) open(id,ch+1,0)
@@ -425,25 +515,51 @@ internal class LibraryState(val bridge: Bridge, val store: ShelfStore, val resou
 
     private suspend fun fetch(v: Volume, index: Int, entry: Chapter): Content {
         val key = v.id to index
-        val active = pending[key] ?: scope.async(start = CoroutineStart.LAZY) {
-            val result = withContext(Dispatchers.Default) {
-                store.offline(v,index) ?: client.chapter(v,entry).also { c ->
-                    if (!c.readable) problem("没有获取到正文")
-                    if (!v.isComic) store.write(store.cache(v.id,index),codec.encodeToString(c))
+        val active = pending[key]?.takeIf { !it.task.isCancelled } ?: ChapterRequest(scope.async(start = CoroutineStart.LAZY) {
+            try {
+                val cached = if (v.isComic) null else offlineIndex(v.id)
+                val result = withContext(Dispatchers.Default) {
+                    store.offline(v,index) ?: client.chapter(v,entry).also { c ->
+                        if (!c.readable) problem("没有获取到正文")
+                        ensureActive()
+                        if (cached != null) store.write(store.cache(v.id,index),codec.encodeToString(c))
+                    }
                 }
+                if (cached != null && cached.put(index, Unit) == null) updateCachedCount(v.id, cached.size)
+                Result.success(result)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { Result.failure(e) }
+        }).also { pending[key] = it }
+        active.users++
+        try {
+            return active.task.await().getOrThrow()
+        } finally {
+            // A reader may still be waiting for the same request after a download is stopped.
+            if (--active.users == 0) {
+                if (!active.task.isCompleted) withContext(NonCancellable) { active.task.cancelAndJoin() }
+                if (pending[key] === active) pending.remove(key)
             }
-            if (!v.isComic) countOffline(v.id)
-            result
-        }.also { deferred ->
-            pending[key] = deferred
-            deferred.invokeOnCompletion { scope.launch { if (pending[key] === deferred) pending.remove(key) } }
         }
-        return active.await()
     }
 
-    suspend fun countOffline(id: Long) {
-        val size = withContext(Dispatchers.Default) { store.cached(id).size }
-        modify(id) { it.copy(cached = size) }
+    private fun updateCachedCount(id: Long, count: Int) {
+        if (data.book(id)?.cached != count) modify(id) { it.copy(cached = count) }
+    }
+
+    internal suspend fun offlineIndex(id: Long, refresh: Boolean = false): SnapshotStateMap<Int, Unit> = offlineLock.withLock {
+        val known = indexes[id]
+        if (!refresh && known != null) return@withLock known
+        val actual = withContext(Dispatchers.Default) { store.cached(id) }
+        val index = known ?: mutableStateMapOf<Int, Unit>()
+        if (data.book(id) != null) {
+            if (index.keys != actual) {
+                index.clear()
+                index.putAll(actual.associateWith { Unit })
+            }
+            indexes[id] = index
+            updateCachedCount(id, index.size)
+        }
+        index
     }
     fun startCache(v: Volume, selection: List<Int>) {
         if (job?.isActive == true) { tell("已有下载任务正在进行"); return }
@@ -469,14 +585,18 @@ internal class LibraryState(val bridge: Bridge, val store: ShelfStore, val resou
                     failure.takeIf { failures >= 3 || it.contains("登录") || it.contains("频繁") || it.contains("权限") }
                 }
                 tell(reason ?: "缓存完成 · 失败 ${download?.failures ?: 0} 章")
-            } finally { download = download?.copy(running=false); downloadPaused = false }
+            } finally {
+                try {
+                    if (data.book(v.id) != null) withContext(NonCancellable) { offlineIndex(v.id, refresh = true) }
+                } finally { download = download?.copy(running=false); downloadPaused = false }
+            }
         }
     }
     fun stopCache() { job?.cancel() }
     fun clearContent(v: Volume, indices: Set<Int>) = launch("正在清理") {
         if (download?.let { it.id == v.id && it.running } == true) problem("请先停止本书的缓存任务")
         withContext(Dispatchers.Default) { indices.forEach { store.fs.delete(store.cache(v.id,it)) } }
-        countOffline(v.id)
+        offlineIndex(v.id, refresh = true)
     }
 
     fun beginSpeech() {
@@ -489,16 +609,15 @@ internal class LibraryState(val bridge: Bridge, val store: ShelfStore, val resou
         val p = prefs
         launch {
             val rows = withContext(Dispatchers.Default) {
-                ExpressiveTtsScriptBuilder.buildForChapter(text,p.dialogue,p.expressive,false)
-                    .filter { it.endChar > from }.map { seg ->
-                        val voice = if (seg.roleType == TtsRoleType.DIALOGUE) p.dialogVoice else p.narrator
-                        json("voice" to voice, "text" to seg.text,"offset" to seg.startChar,
-                            "pause" to seg.pauseAfterMs,"rate" to seg.rateMultiplier*p.speechRate,"pitch" to seg.pitchMultiplier)
-                    }
+                SpeechCasting(p).rows(text,from) { ensureActive() }
             }
             if (speech != id) return@launch
             if (rows.isEmpty()) { speech = ""; problem("本章已到末尾") }
-            bridge.call("speak",json("segments" to JsonArray(rows),"session" to id))
+            try { bridge.call("speak",json("segments" to JsonArray(rows),"session" to id)) }
+            catch (e: Exception) {
+                if (speech == id) { speech = ""; speechOffset = -1; paused = false }
+                throw e
+            }
         }
     }
     fun pauseSpeech() {
@@ -516,30 +635,102 @@ internal class LibraryState(val bridge: Bridge, val store: ShelfStore, val resou
     @OptIn(ExperimentalEncodingApi::class,org.jetbrains.compose.resources.ExperimentalResourceApi::class)
     suspend fun image(v: Volume?, ref: String, large: Boolean): ImageBitmap {
         val key = "${v?.id}-$ref-$large"
-        art[key]?.let { return it }
+        art[key]?.let { return it.bitmap }
         val bitmap = withContext(Dispatchers.Default) {
             val bytes = when {
-                v == null && ref in setOf("@starlight_dragon","@starlight_home","@starlight_model","@loft_furniture") ->
+                v == null && ref in setOf("@starlight_dragon","@starlight_home","@starlight_cat","@star_empty") ->
                     store.fs.limited(requireNotNull(resources.parent)/(ref.drop(1)+".png"),6L shl 20)
                 v == null && ref.startsWith("@shelf/") ->
                     store.fs.limited(store.artworkFile(ref.removePrefix("@shelf/")), 6L shl 20)
                 v == null && ref == "@tour" -> store.fs.limited(resources, 1L shl 20)
-                v != null && !v.web && !v.playable -> store.picture(v.id,ref)
+                v != null && !v.web && !v.playable -> store.withPicture(v.id,ref) { name ->
+                    Base64.decode(bridge.call("bookImage",json("name" to name,"side" to if (large) 2400 else 480)).str("data"))
+                }
                 https(ref) -> Base64.decode(bridge.call("image",json("url" to ref,"side" to if (large) 2400 else 480)).str("data"))
                 else -> problem("无可用图像")
             }
             bytes.decodeToImageBitmap()
         }
-        val size = bitmap.width.toLong() * bitmap.height * 4
-        if (size < 28L shl 20 && key !in art) {
-            while (art.isNotEmpty() && artBytes+size > 28L shl 20) {
-                val old = art.remove(art.keys.first()) ?: break
-                artBytes -= old.width.toLong()*old.height*4
-            }
-            art[key] = bitmap
-            artBytes += size
-        }
+        cacheImage(key, CachedImage(bitmap))
         return bitmap
+    }
+
+    private fun cacheImage(key: String, image: CachedImage) {
+        if (image.size < 28L shl 20 && key !in art) {
+            while (art.isNotEmpty() && artBytes+image.size > 28L shl 20) {
+                val old = art.remove(art.keys.first()) ?: break
+                artBytes -= old.size
+            }
+            art[key] = image
+            artBytes += image.size
+        }
+    }
+
+    @OptIn(ExperimentalEncodingApi::class,org.jetbrains.compose.resources.ExperimentalResourceApi::class)
+    private suspend fun avatarImage(url: String): CachedImage {
+        val key = "avatar-$url"
+        art[key]?.let { return it }
+        val result = withContext(Dispatchers.Default) {
+            val reply = bridge.call("image", json("url" to url, "side" to 480, "avatar" to true))
+            val still = reply.str("data")
+            val encoded = reply.str("avatarWebp").ifBlank { still }
+            // The native bridge normally supplies a thumbnail. Desktop may supply the original directly.
+            if (encoded.length in 1..699052 && encoded.startsWith("UklG")) {
+                val animation = runCatching {
+                    val frames = AvatarWebp.decode(Base64.decode(encoded)) ?: return@runCatching null
+                    CachedImage(frames.first().bytes.decodeToImageBitmap(), frames)
+                }.getOrNull()
+                if (animation != null) return@withContext animation
+            }
+            CachedImage(Base64.decode(still).decodeToImageBitmap())
+        }
+        cacheImage(key, result)
+        return result
+    }
+
+    // Main-thread subscribers share one download and one decoder per visible avatar.
+    suspend fun watchAvatar(url: String, show: (ImageBitmap) -> Unit) {
+        if (!https(url)) return
+        val stream = avatars.getOrPut(url) {
+            AvatarStream().also { active ->
+                active.job = scope.launch { playAvatar(url, active) }
+            }
+        }
+        stream.users++
+        try {
+            stream.image.filterNotNull().collect { show(it) }
+        } finally {
+            if (--stream.users == 0) {
+                avatars.remove(url)
+                stream.job.cancel()
+            }
+        }
+    }
+
+    @OptIn(org.jetbrains.compose.resources.ExperimentalResourceApi::class)
+    private suspend fun playAvatar(url: String, stream: AvatarStream) {
+        val image = try { avatarImage(url) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { return }
+        stream.image.value = image.bitmap
+        val frames = image.frames ?: return
+        try {
+            snapshotFlow { online && !reduced }.collectLatest { playing ->
+                stream.image.value = image.bitmap
+                if (!playing) return@collectLatest
+                var index = 0
+                while (currentCoroutineContext().isActive) {
+                    delay(frames[index].durationMs.coerceAtLeast(40).toLong())
+                    index = (index + 1) % frames.size
+                    stream.image.value = if (index == 0) image.bitmap else withContext(Dispatchers.Default) {
+                        frames[index].bytes.decodeToImageBitmap()
+                    }
+                }
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) {
+            stream.image.value = image.bitmap
+        }
     }
 }
 

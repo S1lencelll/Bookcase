@@ -13,36 +13,62 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.unit.*
-import kotlinx.coroutines.delay
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.vector.ImageVector
 
-internal fun greeting(hour:Int, minutes: Int, track:String?, name:String) = when {
-    track!=null -> "《$track》正放到这里。分我一只耳机吧？"
-    hour < 6 -> "夜深啦，$name。读完这一页就休息吧。"
-    minutes >= 30 -> "今天已经读了 $minutes 分钟。伸个懒腰，歇一下吧。"
-    hour < 11 -> "早呀，$name。今天从哪本书开始？"
-    hour < 17 -> "阳光刚好，给你留了靠窗的座位。"
-    else -> "晚上好，$name。一起把昨天那章读完吧。"
-}
+internal fun greeting(
+    hour: Int, minutes: Int, track: String?, name: String,
+    mascot: StarMascot = StarMascot.DRAGON, seed: Int = 0
+): String = CompanionDialogues.shelfGreeting(mascot, hour, minutes, track, name, seed)
+
+internal val LocalCompanionOnCard = staticCompositionLocalOf { false }
 
 @Composable
 internal fun ShelfCompanionRow(
     hour: Int, minutes: Int, track: String?, name: String,
     avatar: @Composable (Modifier) -> Unit,
-    onFriend: () -> Unit, onMusic: () -> Unit, onHome: () -> Unit
+    onFriend: () -> Unit, onMusic: () -> Unit, onHome: () -> Unit,
+    mascot: StarMascot = StarMascot.DRAGON
 ) {
-    val colors=MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().padding(bottom=10.dp).clip(RoundedCornerShape(20.dp))
-        .background(Brush.horizontalGradient(listOf(colors.primaryContainer,colors.surface)))
-        .clickable { onFriend() }.padding(start=8.dp,top=6.dp,bottom=6.dp,end=2.dp),
-        verticalAlignment=Alignment.CenterVertically) {
-        avatar(Modifier.size(46.dp))
-        Text(greeting(hour, minutes, track, name),
-            Modifier.weight(1f).padding(horizontal=9.dp),maxLines=2,fontSize=12.sp,lineHeight=17.sp,
-            overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,color=colors.onSurface)
-        ActionGlyph(Icons.Rounded.Headphones,"星光音乐",colors.primary){onMusic()}
-        ActionGlyph(Icons.Rounded.Cottage,"星光小屋",colors.primary){onHome()}
+    val embedded = LocalCompanionOnCard.current
+    val colors = MaterialTheme.colorScheme
+    val text = if (embedded) Color.White.copy(.90f) else colors.onSurface
+    val accent = if (embedded) Color.White else colors.primary
+    val seed = remember(mascot, hour) { kotlin.random.Random.nextInt(0, 999) }
+    val greeting = greeting(hour, minutes, track, name, mascot, seed)
+    Column(Modifier.fillMaxWidth().padding(bottom = if (embedded) 0.dp else 6.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(start = if (embedded) 12.dp else 2.dp,
+            end = if (embedded) 4.dp else 0.dp)) {
+            val wideText = maxWidth < 144.dp + with(LocalDensity.current) { 12.sp.toDp() * 8 }
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+                    .clickable(onClickLabel = "打开看板娘", role = Role.Button, onClick = onFriend)
+                    .heightIn(min = 48.dp).padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    avatar(Modifier.size(34.dp).background(if (embedded) Color.White.copy(.92f) else Color.Transparent, CircleShape))
+                    Text(greeting, Modifier.weight(1f).padding(horizontal = 8.dp), color = text,
+                        style = MaterialTheme.typography.bodySmall, maxLines = if (wideText) 3 else 2,
+                        overflow = TextOverflow.Ellipsis)
+                }
+                CompanionShortcuts(wideText, accent, onMusic, onHome)
+            }
+        }
+        if (embedded) HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = Color.White.copy(.18f))
     }
+}
+
+@Composable
+private fun CompanionShortcuts(stacked: Boolean, tint: Color, onMusic: () -> Unit, onHome: () -> Unit) {
+    val actions: @Composable () -> Unit = {
+        IconButton(onClick = onMusic) {
+            Icon(Icons.Rounded.Headphones, "星光音乐", Modifier.size(21.dp), tint = tint)
+        }
+        IconButton(onClick = onHome) {
+            Icon(Icons.Rounded.Cottage, "星光小屋", Modifier.size(21.dp), tint = tint)
+        }
+    }
+    if (stacked) Column { actions() } else Row { actions() }
 }
 
 @Composable

@@ -2,6 +2,7 @@
 
 package com.starreader.app.ui.starlight
 
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
@@ -63,16 +64,20 @@ internal fun ThemeMarket(draft: WorkshopSkin, back:()->Unit, open:()->Unit, expo
             }
             item {
                 Row(verticalAlignment=Alignment.CenterVertically){
-                    OutlinedTextField(q,{q=it.take(60)},Modifier.weight(1f),singleLine=true,placeholder={Text("搜索主题或作者")})
+                    OutlinedTextField(q, { q = it.take(60) }, Modifier.weight(1f), singleLine = true,
+                        shape = RoundedCornerShape(16.dp), placeholder = { Text("搜索主题或作者") })
                     ActionGlyph(Icons.Rounded.Search,"查询社区"){run{refresh()}}
                 }
                 Choices(listOf("最新","热门","收藏"),order){order=it;run{refresh()}}
                 if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
-                if(status!="")Hint(status)
+                if (status.isNotBlank()) Text(status,
+                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primary.copy(.08f),
+                        RoundedCornerShape(12.dp)).padding(12.dp),
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
             }
             items(items) {v->
                 Tile {
-                    Text(v.name,fontWeight=FontWeight.Bold)
+                    Text(v.name, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
                     Hint(v.author+"　·　v"+v.version+"　·　"+v.likes+" 人收藏")
                     val id=v.id
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
@@ -80,7 +85,7 @@ internal fun ThemeMarket(draft: WorkshopSkin, back:()->Unit, open:()->Unit, expo
                             Text(if(v.favorite)"取消收藏" else "收藏")
                         }
                         TextButton({run {download(id)}}){Text("下载预览")}
-                        if(v.mine)TextButton({confirm=id}){Text("下架")}
+                        if (v.mine) TextButton({ confirm = id }) { Text("下架", color = MaterialTheme.colorScheme.error) }
                     }
                 }
             }

@@ -2,10 +2,14 @@ package com.starreader.mobile
 
 import androidx.compose.runtime.*
 import com.starreader.app.data.circle.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
+import okio.ByteString.Companion.encodeUtf8
 
 private fun String.recordId() = also { require(matches(Regex("[a-zA-Z0-9_-]{1,64}"))) { "记录编号无效" } }
 internal val JsonObject.display get() = str("display_name").ifBlank { str("nickname") }.ifBlank { "星光书友" }
+internal data class CloudSession(val site: String, val owner: String, val generation: Int)
 
 @Stable internal class CircleClient(private val bridge: Bridge) {
     var me by mutableStateOf(json())
@@ -14,17 +18,29 @@ internal val JsonObject.display get() = str("display_name").ifBlank { str("nickn
         private set
     var expired by mutableStateOf(false)
     private var token = ""
-    private var generation = 0
+    private var generation by mutableIntStateOf(0)
     val id get() = me.str("id")
+    val cloudSession get() = CloudSession(site, id, generation)
     private val secret get() = "circle@$site"
+
+    fun requireSession(session: CloudSession) {
+        if (session != cloudSession || session.owner.isBlank()) problem("登录已切换，请刷新")
+    }
 
     private suspend fun send(path: String, payload: JsonObject? = null,
                              method: String = if (payload == null) "GET" else "POST",
-                             authenticated: Boolean = true, invite: String = "", star: Boolean = false, studio: Boolean = false): JsonObject {
+                             authenticated: Boolean = true, invite: String = "", star: Boolean = false, studio: Boolean = false,
+                             backup: Boolean = false): JsonObject {
         if (authenticated && token.isEmpty()) problem("请先登录书圈")
         val current = generation
         val result = try {
-            bridge.request(if (studio) "$site/api/starlight" else if (star) "$site/api/circle/star" else "$site/api/collections/$path", method, payload?.toString().orEmpty(),
+            val url = when {
+                backup -> "$site/api/starreader/backup"
+                studio -> "$site/api/starlight"
+                star -> "$site/api/circle/star"
+                else -> "$site/api/collections/$path"
+            }
+            bridge.request(url, method, payload?.toString().orEmpty(),
                 if (authenticated) "Bearer $token" else "",credential=invite).str("text")
         } catch (e: ReadFailure) {
             if (current == generation && authenticated && e.message?.contains("登录状态已失效") == true) {
@@ -45,7 +61,9 @@ internal val JsonObject.display get() = str("display_name").ifBlank { str("nickn
         val user = obj.child("record")
         user.str("id").recordId()
         if (user.flag("removed")) problem("该账号暂时无法加入书圈")
+        val current = generation
         bridge.setKey(secret,stored)
+        if (current != generation) problem("登录已切换，请刷新")
         token = stored
         me = user
         expired = false
@@ -59,7 +77,10 @@ internal val JsonObject.display get() = str("display_name").ifBlank { str("nickn
         me = json()
         site = url
         if (pass.isEmpty()) {
-            token = bridge.getKey(secret)
+            val current = generation
+            val saved = bridge.getKey(secret)
+            if (current != generation) problem("登录已切换，请刷新")
+            token = saved
             if (token.isNotEmpty()) setIdentity(send("circle_members/auth-refresh", json()))
             return
         }
@@ -78,18 +99,40 @@ internal val JsonObject.display get() = str("display_name").ifBlank { str("nickn
         me = json()
         if (site.isNotBlank()) bridge.setKey(secret,"")
     }
-    suspend fun readCloud():JsonObject? {
-        val account=id.recordId()
-        val result=send("circle_backups/records?perPage=1&filter="+quoted("user_id='$account'"))
-        return result.rows("items").firstOrNull()?.also{require(it.str("user_id")==account)}
+    suspend fun readCloud(session: CloudSession): JsonObject? {
+        requireSession(session)
+        val account = session.owner.recordId()
+        val result = send("circle_backups/records?perPage=2&filter=" + quoted("user_id='$account'"))
+        val items = result["items"] as? JsonArray ?: problem("云端记录无效")
+        if (items.size > 1 || result.int("totalItems") > 1) problem("云端有多份备份，请先核对，已停止同步")
+        if (items.isEmpty()) {
+            if (result.int("totalItems") > 0) problem("云端记录无效")
+            return null
+        }
+        val row = items.first() as? JsonObject ?: problem("云端记录无效")
+        if (row.str("user_id") != account) problem("云端记录不属于当前账号")
+        return row
     }
 
-    suspend fun writeCloud(owner:String,prior:JsonObject?,payload:String) {
-        require(owner==id && id.isNotBlank()){"账号已切换"}
-        val current=readCloud()
-        require(current?.str("id")==prior?.str("id") && current?.str("payload")==prior?.str("payload") && id==owner){"云备份已变化，请重新同步"}
-        if(prior==null)send("circle_backups/records",json("user_id" to id,"payload" to payload))
-        else send("circle_backups/records/"+prior.str("id").recordId(),json("payload" to payload),"PATCH")
+    suspend fun writeCloud(session:CloudSession,prior:JsonObject?,payload:String) {
+        requireSession(session)
+        val owner = session.owner
+        val expected = if (prior == null) "" else withContext(Dispatchers.Default) {
+            require(prior.str("user_id") == owner && prior.str("payload").isNotBlank()) { "云端记录无效" }
+            prior.str("payload").encodeUtf8().sha256().hex()
+        }
+        requireSession(session)
+        val response = try {
+            send("",json("owner" to owner, "expected" to expected, "payload" to payload),backup=true)
+        } catch (e: ReadFailure) {
+            when {
+                e.message?.contains("HTTP 409") == true -> problem("云端已有更新，请重新合并")
+                e.message?.contains("HTTP 404") == true || e.message?.contains("HTTP 405") == true ->
+                    problem("书圈服务尚未启用安全同步，请更新服务端后重试。原备份未覆盖。")
+                else -> throw e
+            }
+        }
+        if (!response.flag("saved")) problem("未收到保存确认，请重新同步")
     }
 
     suspend fun presence(active: Boolean) {
@@ -196,13 +239,21 @@ internal val JsonObject.display get() = str("display_name").ifBlank { str("nickn
         require(text.isNotBlank() && text.length <= 1000 && peer != id)
         send("circle_messages/records",json("sender" to id,"recipient" to peer.recordId(),"body" to text.trim(),"seen" to false))
     }
-    suspend fun publish(text: String, kind: String, title: String, post: String = "") {
+    suspend fun publish(text: String, kind: String, title: String, post: String = "",
+                        quote: String = "", chapter: String = "") {
         require(text.isNotBlank() && text.length <= 2000) { "请输入 1 至 2000 个字" }
         val author = json("user_id" to id,"author_nickname" to me.display,
             "author_avatar_key" to me.str("avatar_key").ifBlank { "star_cat" },"content" to text.trim())
         if (post.isNotBlank()) send("circle_comments/records",JsonObject(author + json("post_id" to post.recordId())))
-        else send("circle_posts/records",JsonObject(author + json("post_type" to kind,
-            "book_title" to title.trim(),"tags" to JsonArray(emptyList()), "rating" to 0)))
+        else {
+            val excerpt = quote.takeIf { it.isNotBlank() }
+            if (excerpt != null) require(excerpt.length <= 200 && chapter.length <= 160) {
+                "摘录最多 200 字，章节名最多 160 字"
+            }
+            send("circle_posts/records",JsonObject(author + json("post_type" to kind,
+                "book_title" to title.trim(),"tags" to JsonArray(emptyList()), "rating" to 0,
+                "quote_text" to excerpt, "quote_chapter" to chapter.takeIf { excerpt != null && it.isNotBlank() })))
+        }
     }
     suspend fun like(post: String): Boolean {
         val endpoint = "circle_likes/records"

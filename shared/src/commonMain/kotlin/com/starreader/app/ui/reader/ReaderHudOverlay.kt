@@ -1,22 +1,44 @@
 package com.starreader.app.ui.reader
 
+import com.starreader.app.ui.components.StarThumbInset
+import com.starreader.app.ui.components.drawStarRail
+import com.starreader.app.ui.components.drawStarThumb
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.setProgress
+import com.starreader.app.ui.theme.StarTokens
+import com.starreader.app.ui.theme.LocalStarDarkTheme
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,10 +73,10 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MyLocation
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -62,9 +84,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -75,7 +95,6 @@ import androidx.compose.ui.semantics.stateDescription
 import com.starreader.app.ui.components.StarSegmentedPill
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -84,17 +103,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -104,18 +118,13 @@ import com.starreader.app.data.model.IllustrationTitle
 import com.starreader.app.data.repo.SourceEndpoints
 import kotlin.math.roundToInt
 
-private val StarHudViolet = Color(0xFF8B6BFF)
-private val StarHudPink = Color(0xFFFF7AB6)
-private val StarHudGradient = Brush.horizontalGradient(listOf(StarHudViolet, StarHudPink))
-private val StarHudDiagGradient = Brush.linearGradient(listOf(StarHudViolet, StarHudPink))
+private fun readerAccent(dark: Boolean) = if (dark) Color(0xFFCEBFFF) else Color(0xFF5541AC)
 
 /**
  * 轻盈呼吸感「悬浮胶囊 HUD」控制栏（替代厚重实色顶底栏）。
  *
  * - 透明背景，四周书籍正文若隐若现可见，带 220ms 柔和淡入淡出 + 轻位移缩放动效；
- * - 顶部悬浮胶囊组：圆形返回钮 + 圆角章节名胶囊 + 圆形封面缩略图 + 圆形书签切换钮；
- * - 底部主胶囊条：`|<` 上一章 + 星光紫粉渐变纤细进度滑块 + 居中圆润页码小胶囊（如 `7 / 10`）+ `>|` 下一章；
- * - 右下角纵向叠放两颗独立圆形浮岛按钮：「目录」与「设置」。
+ * 书籍信息与章节合并展示。拖动只预览，松手后定位，取消时保持原进度。
  */
 @Composable
 fun FloatingReaderHud(
@@ -139,272 +148,143 @@ fun FloatingReaderHud(
     onOpenToc: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
-    extraTools: (@Composable () -> Unit)? = null
+    extraTools: (@Composable () -> Unit)? = null,
+    paperColor: Color? = null
 ) {
-    val capsuleBg = if (isDark) Color(0xFF211C36).copy(alpha = 0.94f) else Color.White.copy(alpha = 0.94f)
-    val capsuleBorder = if (isDark) Color(0x3DC6B4FF) else Color(0x288B6BFF)
-    val textPrimary = if (isDark) Color(0xFFEDEAF8) else Color(0xFF282536)
-    val textSecondary = if (isDark) Color(0xFFA7A0BE) else Color(0xFF6B657E)
-
-    val enterSpec = tween<Float>(durationMillis = 220, easing = FastOutSlowInEasing)
-    val exitSpec = tween<Float>(durationMillis = 200, easing = FastOutSlowInEasing)
-
-    Box(modifier = modifier.fillMaxSize()) {
-        // Fade only the edges behind the controls. Never change the page's text bounds.
-        AnimatedVisibility(visible, enter = fadeIn(enterSpec), exit = fadeOut(exitSpec)) {
-            val shade = if (isDark) Color(0xff121020) else Color(0xfff6f4fc)
-            Box(Modifier.fillMaxSize().drawBehind {
-                val top = (78.dp.toPx() / size.height.coerceAtLeast(1f)).coerceAtMost(.28f)
-                val bottom = (182.dp.toPx() / size.height.coerceAtLeast(1f)).coerceAtMost(.44f)
-                drawRect(Brush.verticalGradient(
-                    0f to shade, top * .70f to shade.copy(.97f), top * 1.6f to shade.copy(.14f),
-                    1f - bottom * 1.24f to shade.copy(.14f), 1f - bottom * .83f to shade.copy(.95f), 1f to shade
-                ))
-            })
-        }
-        // 1. 顶部悬浮胶囊组
-        AnimatedVisibility(
-            visible = visible,
-            enter = fadeIn(enterSpec) +
-                slideInVertically(tween(220, easing = FastOutSlowInEasing)) { -it / 2 } +
-                scaleIn(enterSpec, initialScale = 0.96f),
-            exit = fadeOut(exitSpec) +
-                slideOutVertically(tween(200, easing = FastOutSlowInEasing)) { -it / 2 } +
-                scaleOut(exitSpec, targetScale = 0.96f),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                // 左侧：圆形返回按钮
-                FloatingCircleButton(
-                    icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "返回",
-                    bgColor = capsuleBg,
-                    borderColor = capsuleBorder,
-                    iconTint = textPrimary,
-                    onClick = onBack
-                )
-
-                // 中间：圆角胶囊展示当前章节名
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(40.dp)
-                        .shadow(elevation = 8.dp, shape = RoundedCornerShape(20.dp), ambientColor = Color(0x22000000), spotColor = Color(0x22000000))
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(capsuleBg)
-                        .border(0.8.dp, capsuleBorder, RoundedCornerShape(20.dp))
-                        .clickable(onClick = onOpenToc)
-                        .padding(horizontal = 14.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = chapterTitle.ifBlank { bookTitle },
-                        color = textPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+    val palette = MaterialTheme.colorScheme
+    val sameMode = isDark == LocalStarDarkTheme.current
+    val accent = if (sameMode) palette.primary else readerAccent(isDark)
+    val paper = paperColor ?: if (sameMode) palette.surface else if (isDark) Color(0xFF211F3A) else Color.White
+    val ink = if (sameMode) palette.onSurface else if (isDark) Color(0xFFF3EFFF) else Color(0xFF282536)
+    val panel = lerp(paper, Color.White, if (isDark) .08f else .30f)
+    val edge = ink.copy(.1f)
+    val pages = totalPages > 1
+    val last = ((if (pages) totalPages else totalChapters) - 1).coerceAtLeast(0)
+    val current = (if (pages) currentPageIndex else currentChapterIndex).coerceIn(0, last)
+    AnimatedVisibility(visible, modifier.fillMaxSize(), enter = fadeIn(tween(160)), exit = fadeOut(tween(120))) {
+        Box(Modifier.fillMaxSize().drawBehind {
+            val top = (90.dp.toPx() / size.height.coerceAtLeast(1f)).coerceAtMost(.30f)
+            val bottom = (155.dp.toPx() / size.height.coerceAtLeast(1f)).coerceAtMost(.40f)
+            drawRect(Brush.verticalGradient(0f to paper, top * .76f to paper.copy(.98f), top * 1.3f to paper.copy(0f),
+                1f - bottom * 1.3f to paper.copy(0f), 1f - bottom * .82f to paper.copy(.96f), 1f to paper))
+        }.statusBarsPadding().navigationBarsPadding().padding(horizontal = 18.dp, vertical = 14.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                FloatingCircleButton(Icons.AutoMirrored.Filled.ArrowBack, "返回", panel, edge, ink, onClick = onBack)
+                Box(Modifier.weight(1f).padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+                    Row(Modifier.shadow(5.dp, CircleShape).clip(CircleShape).background(panel)
+                        .border(.8.dp, edge, CircleShape).clickable(onClickLabel = "书籍详情", onClick = onOpenBookInfo)
+                        .heightIn(min = 44.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (cover != null) Box(Modifier.size(25.dp).clip(CircleShape)) { cover() }
+                        Text(chapterTitle.ifBlank { bookTitle }, color = ink, fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
-
-                // 右侧：圆形书籍封面缩略图（点击查看书籍详情）
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .shadow(elevation = 8.dp, shape = CircleShape, ambientColor = Color(0x22000000), spotColor = Color(0x22000000))
-                        .clip(CircleShape)
-                        .background(StarHudDiagGradient)
-                        .border(1.2.dp, capsuleBg, CircleShape)
-                        .clickable(onClick = onOpenBookInfo),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (cover != null) {
-                        cover()
-                    } else {
-                        Text(
-                            text = bookTitle.firstOrNull()?.toString() ?: "书",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
+                FloatingCircleButton(if (isBookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                    if (isBookmarked) "更新书签" else "添加书签", panel, edge, if (isBookmarked) accent else ink,
+                    onClick = onToggleBookmark)
+            }
+            Column(Modifier.align(Alignment.BottomCenter).widthIn(max = 600.dp).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    FloatingCircleButton(Icons.AutoMirrored.Filled.List, "目录", panel, edge, ink, onClick = onOpenToc)
+                    Row(Modifier.weight(1f).padding(horizontal = 8.dp).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)) { extraTools?.invoke() }
+                    FloatingCircleButton(Icons.Filled.Tune, "设置", panel, edge, ink, onClick = onOpenSettings)
+                }
+                Row(Modifier.fillMaxWidth().shadow(7.dp, CircleShape).clip(CircleShape).background(panel)
+                    .border(.8.dp, edge, CircleShape).padding(horizontal = 5.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onPreviousChapter, enabled = currentChapterIndex > 0) {
+                        Icon(Icons.Filled.ChevronLeft, "上一章", tint = ink.copy(if (currentChapterIndex > 0) .8f else .26f))
+                    }
+                    key(visible, currentChapterIndex, pages) {
+                        ReaderPositionSlider(
+                            modifier = Modifier.weight(1f), pages = pages, current = current, last = last,
+                            accent = accent, ink = ink, jump = if (pages) onJumpToPage else onJumpToChapter
                         )
                     }
-                }
-
-                // 右侧：圆形书签切换按钮（已加书签时星光紫粉高亮）
-                FloatingCircleButton(
-                    icon = if (isBookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                    contentDescription = "书签",
-                    bgColor = if (isBookmarked) {
-                        if (isDark) Color(0xFF3A285C) else Color(0xFFF6EEFF)
-                    } else capsuleBg,
-                    borderColor = if (isBookmarked) StarHudPink.copy(alpha = 0.65f) else capsuleBorder,
-                    iconTint = if (isBookmarked) StarHudPink else textPrimary,
-                    onClick = onToggleBookmark
-                )
-            }
-        }
-
-        // 底部悬浮工具与进度条
-        AnimatedVisibility(
-            visible = visible,
-            enter = fadeIn(enterSpec) +
-                slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it / 2 } +
-                scaleIn(enterSpec, initialScale = 0.96f),
-            exit = fadeOut(exitSpec) +
-                slideOutVertically(tween(200, easing = FastOutSlowInEasing)) { it / 2 } +
-                scaleOut(exitSpec, targetScale = 0.96f),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 14.dp)
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(end = 2.dp)
-                ) {
-                    extraTools?.invoke()
-                    FloatingCircleButton(
-                        icon = Icons.AutoMirrored.Filled.List,
-                        contentDescription = "目录",
-                        bgColor = capsuleBg,
-                        borderColor = capsuleBorder,
-                        iconTint = StarHudViolet,
-                        sizeDp = 46,
-                        onClick = onOpenToc
-                    )
-                    FloatingCircleButton(
-                        icon = Icons.Filled.Settings,
-                        contentDescription = "设置",
-                        bgColor = capsuleBg,
-                        borderColor = capsuleBorder,
-                        iconTint = StarHudPink,
-                        sizeDp = 46,
-                        onClick = onOpenSettings
-                    )
-                }
-
-                // 底部主进度胶囊条
-                val usePageSlider = totalPages > 1
-                val maxStep = if (usePageSlider) totalPages - 1 else (totalChapters - 1).coerceAtLeast(0)
-                val initialStep = if (usePageSlider) currentPageIndex.coerceIn(0, maxStep) else currentChapterIndex.coerceIn(0, maxStep)
-
-                var isDraggingSlider by remember { mutableStateOf(false) }
-                var previewFraction by remember(initialStep, maxStep) {
-                    mutableFloatStateOf(if (maxStep > 0) initialStep.toFloat() / maxStep else 0f)
-                }
-                val previewStep = (previewFraction * maxStep).roundToInt().coerceIn(0, maxStep)
-                val pillText = if (usePageSlider) {
-                    "${previewStep + 1} / $totalPages"
-                } else {
-                    "${previewStep + 1} / ${totalChapters.coerceAtLeast(1)}"
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .shadow(elevation = 10.dp, shape = RoundedCornerShape(28.dp), ambientColor = Color(0x28000000), spotColor = Color(0x28000000))
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(capsuleBg)
-                        .border(0.8.dp, capsuleBorder, RoundedCornerShape(28.dp))
-                        .padding(horizontal = 10.dp, vertical = 10.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        // 居中圆润页码小胶囊（拖动滑块实时预览页码）
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(
-                                    if (isDraggingSlider) StarHudViolet.copy(alpha = 0.18f)
-                                    else (if (isDark) Color(0x22FFFFFF) else Color(0x128B6BFF))
-                                )
-                                .padding(horizontal = 12.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                text = pillText,
-                                color = if (isDraggingSlider) StarHudViolet else textSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-
-                        // 主行：|< 上一章 + 星光紫粉渐变纤细滑块 + 下一章 >|
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            val canPrev = currentChapterIndex > 0
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .clickable(enabled = canPrev, onClick = onPreviousChapter),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.SkipPrevious,
-                                    contentDescription = "上一章",
-                                    tint = if (canPrev) textPrimary else textSecondary.copy(alpha = 0.35f),
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-
-                            GradientSlimSlider(
-                                fraction = previewFraction,
-                                trackBg = if (isDark) Color(0x33FFFFFF) else Color(0x208B6BFF),
-                                onFractionChange = { f ->
-                                    isDraggingSlider = true
-                                    previewFraction = f
-                                },
-                                onChangeFinished = { f ->
-                                    isDraggingSlider = false
-                                    val target = (f * maxStep).roundToInt().coerceIn(0, maxStep)
-                                    if (usePageSlider) onJumpToPage(target) else onJumpToChapter(target)
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(28.dp)
-                            )
-
-                            val canNext = currentChapterIndex + 1 < totalChapters
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .clickable(enabled = canNext, onClick = onNextChapter),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.SkipNext,
-                                    contentDescription = "下一章",
-                                    tint = if (canNext) textPrimary else textSecondary.copy(alpha = 0.35f),
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
+                    val next = currentChapterIndex + 1 < totalChapters
+                    IconButton(onClick = onNextChapter, enabled = next) {
+                        Icon(Icons.Filled.ChevronRight, "下一章", tint = ink.copy(if (next) .8f else .26f))
                     }
                 }
             }
         }
+    }
+}
+
+// Keep preview local. A cancelled touch, including an interrupted window gesture, must never save a new position.
+@Composable
+private fun ReaderPositionSlider(
+    modifier: Modifier, pages: Boolean, current: Int, last: Int, accent: Color, ink: Color, jump: (Int) -> Unit
+) {
+    var preview by remember(current, last) { mutableStateOf<Float?>(null) }
+    var focused by remember { mutableStateOf(false) }
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val fraction = preview ?: (current / last.coerceAtLeast(1).toFloat())
+    val label = (if (pages) "本章页码" else "章节") + " ${(fraction * last).roundToInt() + 1} / ${last + 1}"
+    val onJump by rememberUpdatedState(jump)
+    fun commit(value: Int): Boolean {
+        val target = value.coerceIn(0, last)
+        if (target == current) return false
+        onJump(target)
+        return true
+    }
+    val star = remember { Path() }
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy((-9).dp)) {
+        Canvas(Modifier.fillMaxWidth().height(48.dp).semantics {
+            contentDescription = label
+            stateDescription = label
+            progressBarRangeInfo = ProgressBarRangeInfo(current.toFloat(), 0f..last.toFloat(), (last - 1).coerceAtLeast(0))
+            if (last > 0) setProgress { it.isFinite() && commit(it.roundToInt()) } else disabled()
+        }.onFocusChanged { focused = it.isFocused }.onKeyEvent {
+            if (it.type != KeyEventType.KeyDown || last == 0) false else when (it.key) {
+                Key.DirectionLeft -> commit(current + if (rtl) 1 else -1)
+                Key.DirectionRight -> commit(current + if (rtl) -1 else 1)
+                Key.MoveHome -> commit(0)
+                Key.MoveEnd -> commit(last)
+                else -> false
+            }
+        }.focusable(last > 0).pointerInput(current, last, rtl) {
+            if (last == 0) return@pointerInput
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                val margin = StarThumbInset.toPx().coerceAtMost(size.width / 2f)
+                fun at(x: Float): Float {
+                    val part = ((x - margin) / (size.width - 2 * margin).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    return if (rtl) 1f - part else part
+                }
+                down.consume()
+                preview = at(down.position.x)
+                try {
+                    while (true) {
+                        val touch = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                        if (touch.isConsumed) break
+                        val position = at(touch.position.x)
+                        if (touch.changedToUp()) {
+                            touch.consume()
+                            commit((position * last).roundToInt())
+                            break
+                        }
+                        if (!touch.pressed) break
+                        touch.consume()
+                        preview = position
+                    }
+                } finally { preview = null }
+            }
+        }) {
+            val margin = StarThumbInset.toPx().coerceAtMost(size.width / 2f)
+            val start = Offset(if (rtl) size.width - margin else margin, center.y)
+            val end = Offset(size.width - start.x, center.y)
+            val emphasis = if (preview != null) 1f else if (focused) .55f else 0f
+            drawStarRail(start, end, fraction, accent, ink.copy(.16f), emphasis, compact = true)
+            drawStarThumb(start + (end - start) * fraction, accent, emphasis, focused,
+                compact = true, enabled = last > 0, path = star)
+        }
+        Text(label, modifier = Modifier.padding(bottom = 2.dp), color = ink.copy(.76f), fontSize = 12.sp,
+            lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -415,13 +295,13 @@ private fun FloatingCircleButton(
     bgColor: Color,
     borderColor: Color,
     iconTint: Color,
-    sizeDp: Int = 40,
+    sizeDp: Int = 44,
     onClick: () -> Unit
 ) {
     Box(
         modifier = Modifier
             .size(sizeDp.dp)
-            .shadow(elevation = 8.dp, shape = CircleShape, ambientColor = Color(0x24000000), spotColor = Color(0x24000000))
+            .shadow(elevation = 4.dp, shape = CircleShape, ambientColor = Color(0x24000000), spotColor = Color(0x24000000))
             .clip(CircleShape)
             .background(bgColor)
             .border(0.8.dp, borderColor, CircleShape)
@@ -433,98 +313,6 @@ private fun FloatingCircleButton(
             contentDescription = contentDescription,
             tint = iconTint,
             modifier = Modifier.size((sizeDp * 0.46f).dp)
-        )
-    }
-}
-
-/**
- * 纤细星光紫粉渐变进度滑块（无 Material3 厚重轨道）。
- */
-@Composable
-private fun GradientSlimSlider(
-    fraction: Float,
-    trackBg: Color,
-    onFractionChange: (Float) -> Unit,
-    onChangeFinished: (Float) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    var widthPx by remember { mutableFloatStateOf(1f) }
-    var liveFraction by remember(fraction) { mutableFloatStateOf(fraction.coerceIn(0f, 1f)) }
-
-    Canvas(
-        modifier = modifier
-            .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
-            .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    val f = (offset.x / widthPx).coerceIn(0f, 1f)
-                    liveFraction = f
-                    onFractionChange(f)
-                    onChangeFinished(f)
-                }
-            }
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        val f = (offset.x / widthPx).coerceIn(0f, 1f)
-                        liveFraction = f
-                        onFractionChange(f)
-                    },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        val f = (change.position.x / widthPx).coerceIn(0f, 1f)
-                        liveFraction = f
-                        onFractionChange(f)
-                    },
-                    onDragEnd = {
-                        onChangeFinished(liveFraction)
-                    },
-                    onDragCancel = {
-                        onChangeFinished(liveFraction)
-                    }
-                )
-            }
-    ) {
-        val cy = size.height * 0.5f
-        val trackHeight = 4.dp.toPx()
-        val thumbRadius = 7.5.dp.toPx()
-        val usableW = (size.width - thumbRadius * 2f).coerceAtLeast(1f)
-        val thumbX = thumbRadius + usableW * liveFraction.coerceIn(0f, 1f)
-
-        // 底轨
-        drawRoundRect(
-            color = trackBg,
-            topLeft = Offset(thumbRadius, cy - trackHeight * 0.5f),
-            size = Size(usableW, trackHeight),
-            cornerRadius = CornerRadius(trackHeight * 0.5f, trackHeight * 0.5f)
-        )
-
-        // 星光紫粉渐变已读轨
-        val activeW = (thumbX - thumbRadius).coerceAtLeast(0f)
-        if (activeW > 0.5f) {
-            drawRoundRect(
-                brush = StarHudGradient,
-                topLeft = Offset(thumbRadius, cy - trackHeight * 0.5f),
-                size = Size(activeW, trackHeight),
-                cornerRadius = CornerRadius(trackHeight * 0.5f, trackHeight * 0.5f)
-            )
-        }
-
-        // 柔和外光环 + 纯白紫边圆钮
-        drawCircle(
-            color = StarHudPink.copy(alpha = 0.22f),
-            radius = thumbRadius + 3.dp.toPx(),
-            center = Offset(thumbX, cy)
-        )
-        drawCircle(
-            color = Color.White,
-            radius = thumbRadius,
-            center = Offset(thumbX, cy)
-        )
-        drawCircle(
-            brush = StarHudDiagGradient,
-            radius = thumbRadius,
-            center = Offset(thumbX, cy),
-            style = Stroke(width = 2.dp.toPx())
         )
     }
 }
@@ -567,7 +355,7 @@ fun DualColorTocSheet(
     var reversed by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
 
-    var mode by remember { mutableStateOf(0) }
+    var mode by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var locate by remember { mutableStateOf(false) }
     val visible = remember(chapters, query, reversed, mode, visited) {
         val filtered = if (query.isBlank()) {
@@ -630,11 +418,12 @@ fun DualColorTocSheet(
 
     val palette = androidx.compose.material3.MaterialTheme.colorScheme
     val sameMode = isDark == com.starreader.app.ui.theme.LocalStarDarkTheme.current
+    val accent = if (sameMode) palette.primary else readerAccent(isDark)
     val sheetBg = if (sameMode) palette.surface else if (isDark) Color(0xFF191628) else Color(0xFFFCFBFD)
     val readDotColor = if (isDark) Color(0xFF5D5970) else Color(0xFFC2BECA)
-    val readTextColor = if (isDark) Color(0xFFABA6C1) else Color(0xFF706C81)
+    val readTextColor = if (sameMode) palette.onSurfaceVariant else if (isDark) Color(0xFFABA6C1) else Color(0xFF706C81)
     val unreadRingColor = if (isDark) Color(0xFF837D99) else Color(0xFFABA4BD)
-    val unreadTextColor = if (isDark) Color(0xFFE5E1F2) else Color(0xFF2E2A3B)
+    val unreadTextColor = if (sameMode) palette.onSurface else if (isDark) Color(0xFFE5E1F2) else Color(0xFF2E2A3B)
     val currentBgLight = if (sameMode) palette.surfaceVariant else if (isDark) Color(0xFF282042) else Color(0xFFF6F0FF)
     val currentFillStart = if (sameMode) palette.primaryContainer else if (isDark) Color(0xFF453175) else Color(0xFFE4D5FF)
     val currentFillEnd = if (sameMode) palette.secondaryContainer else if (isDark) Color(0xFF663664) else Color(0xFFFBD5EC)
@@ -673,48 +462,50 @@ fun DualColorTocSheet(
                     color = readTextColor
                 )
 
-                // 定位到当前正在读的章节
-                IconButton(onClick = {
-                    query = ""
-                    mode = 0
-                    collapsedVolumes.clear()
-                    locate = true
-                }) {
-                    Icon(
-                        Icons.Filled.MyLocation,
-                        contentDescription = "定位当前章",
-                        tint = StarHudViolet,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-
-                if (hasIllustrations) {
-                    IconButton(onClick = onOpenGallery) {
-                        Icon(Icons.Filled.Image, contentDescription = "插画集", tint = StarHudViolet, modifier = Modifier.size(19.dp))
+                Row(Modifier.widthIn(max = 200.dp).horizontalScroll(rememberScrollState())) {
+                    // 定位到当前正在读的章节
+                    IconButton(onClick = {
+                        query = ""
+                        mode = 0
+                        collapsedVolumes.clear()
+                        locate = true
+                    }) {
+                        Icon(
+                            Icons.Filled.MyLocation,
+                            contentDescription = "定位当前章",
+                            tint = accent,
+                            modifier = Modifier.size(19.dp)
+                        )
                     }
-                }
-                if (isWebNovel && onRefreshToc!=null) {
-                    IconButton(onClick = onRefreshToc, enabled = !refreshingToc) {
-                        if (refreshingToc) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 1.6.dp, color = StarHudViolet)
-                        } else {
-                            Icon(Icons.Filled.CloudSync, contentDescription = "刷新追更", tint = StarHudViolet, modifier = Modifier.size(19.dp))
+
+                    if (hasIllustrations) {
+                        IconButton(onClick = onOpenGallery) {
+                            Icon(Icons.Filled.Image, contentDescription = "插画集", tint = accent, modifier = Modifier.size(19.dp))
                         }
                     }
-                }
-                if(onOpenRules!=null)IconButton(onClick = onOpenRules) {
-                    Icon(Icons.AutoMirrored.Filled.Rule, contentDescription = "分章规则", tint = readTextColor, modifier = Modifier.size(19.dp))
-                }
-                IconButton(onClick = {
-                    reversed = !reversed
-                    startAtCurrent = false
-                }) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Sort,
-                        contentDescription = "正倒序",
-                        tint = if (reversed) StarHudPink else readTextColor,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    if (isWebNovel && onRefreshToc!=null) {
+                        IconButton(onClick = onRefreshToc, enabled = !refreshingToc) {
+                            if (refreshingToc) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 1.6.dp, color = accent)
+                            } else {
+                                Icon(Icons.Filled.CloudSync, contentDescription = "刷新追更", tint = accent, modifier = Modifier.size(19.dp))
+                            }
+                        }
+                    }
+                    if(onOpenRules!=null)IconButton(onClick = onOpenRules) {
+                        Icon(Icons.AutoMirrored.Filled.Rule, contentDescription = "分章规则", tint = readTextColor, modifier = Modifier.size(19.dp))
+                    }
+                    IconButton(onClick = {
+                        reversed = !reversed
+                        startAtCurrent = false
+                    }) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Sort,
+                            contentDescription = "正倒序",
+                            tint = if (reversed) accent else readTextColor,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
 
@@ -741,9 +532,10 @@ fun DualColorTocSheet(
                     }
                 },
                 colors = TextFieldDefaults.colors(
-                    focusedContainerColor = if (isDark) Color(0xFF242038) else Color(0xFFF3F0F8),
-                    unfocusedContainerColor = if (isDark) Color(0xFF242038) else Color(0xFFF3F0F8),
-                    focusedIndicatorColor = Color.Transparent,
+                    focusedContainerColor = currentBgLight,
+                    unfocusedContainerColor = currentBgLight,
+                    focusedTextColor = unreadTextColor, unfocusedTextColor = unreadTextColor,
+                    cursorColor = accent, focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent
                 ),
                 shape = RoundedCornerShape(14.dp)
@@ -768,7 +560,7 @@ fun DualColorTocSheet(
                     when (entry) {
                         is TocEntry.VolumeHeader -> {
                             val isCollapsed = collapsedVolumes[entry.volumeKey] == true
-                            val headerBg = if (isDark) Color(0xFF231D3A) else Color(0xFFF3EEFF)
+                            val headerBg = currentBgLight
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -780,9 +572,9 @@ fun DualColorTocSheet(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "✦ ${entry.title}",
+                                    text = "${entry.title}",
                                     modifier = Modifier.weight(1f),
-                                    color = StarHudViolet,
+                                    color = accent,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
@@ -798,16 +590,16 @@ fun DualColorTocSheet(
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(50))
-                                            .background(StarHudViolet.copy(alpha = 0.16f))
+                                            .background(accent.copy(alpha = 0.16f))
                                             .clickable {
                                                 onCacheRange(entry.firstChapterIndex, entry.chapterCount)
                                             }
-                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                            .padding(horizontal = 10.dp, vertical = 9.dp)
                                     ) {
                                         Text(
                                             text = "缓存本卷",
-                                            color = StarHudViolet,
-                                            fontSize = 10.5.sp,
+                                            color = accent,
+                                            fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                     }
@@ -816,7 +608,7 @@ fun DualColorTocSheet(
                                 Icon(
                                     imageVector = if (isCollapsed) Icons.Filled.ExpandMore else Icons.Filled.ExpandLess,
                                     contentDescription = if (isCollapsed) "展开分卷" else "收起分卷",
-                                    tint = StarHudViolet,
+                                    tint = accent,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -836,6 +628,7 @@ fun DualColorTocSheet(
                                         .padding(vertical = 3.dp)
                                         .clip(pillShape)
                                         .background(currentBgLight)
+                                        .border(.8.dp, accent.copy(.3f), pillShape)
                                         .drawBehind {
                                             val fillW = size.width * chapterProgress
                                             drawRect(
@@ -857,7 +650,7 @@ fun DualColorTocSheet(
                                         modifier = Modifier
                                             .size(20.dp)
                                             .clip(CircleShape)
-                                            .background(StarHudDiagGradient),
+                                            .background(StarTokens.AccentGradient),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
@@ -885,7 +678,7 @@ fun DualColorTocSheet(
                                     }
                                     Text(
                                         text = pctLabel,
-                                        color = StarHudViolet,
+                                        color = accent,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )

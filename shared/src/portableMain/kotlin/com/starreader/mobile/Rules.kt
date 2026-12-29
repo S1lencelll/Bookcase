@@ -64,7 +64,9 @@ internal fun Content.cleaned(rules:List<Replacement>):Content {
 }
 
 @Composable internal fun Rules(a:LibraryState) {
-    var tab by rememberSaveable{mutableIntStateOf(0)}
+    val tab=a.ruleTab
+    val list = rememberLazyListState()
+    LaunchedEffect(tab) { list.scrollToItem(0) }
     var mode by remember {mutableIntStateOf(-1)}
     var heading by remember {mutableStateOf("")}
     var expression by remember{mutableStateOf("")}
@@ -76,11 +78,12 @@ internal fun Content.cleaned(rules:List<Replacement>):Content {
         expression=if(isChapter)data.chapterRules.getOrNull(n)?.pattern.orEmpty() else data.replacements.getOrNull(n)?.replace.orEmpty()
         mode=n
     }
-    LazyColumn(contentPadding=PaddingValues(horizontal=16.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
-        item{ StarSegmentedPill(listOf("自定义分章","正文净化"),tab,{tab=it}) }
+    LazyColumn(state=list,contentPadding=PaddingValues(horizontal=16.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
+        item{ StarSegmentedPill(listOf("自定义分章","正文净化"),tab,{a.ruleTab=it}) }
         item{
-            Text(if(isChapter)"仅用于新导入的 TXT。自定义规则优先，保留内置分章和原书进度。"
-                else "按顺序替换正文中的固定文字。留空即删除匹配内容，原书和离线缓存保持不变。",style=type.bodyMedium,color=colors.onSurfaceVariant)
+            PocketMessage(if(isChapter) Icons.AutoMirrored.Rounded.Rule else Icons.Rounded.FindReplace,
+                if(isChapter)"仅用于新导入的 TXT。自定义规则优先，保留内置分章和原书进度。"
+                else "按顺序替换正文中的固定文字。留空即删除匹配内容，原书和离线缓存保持不变。")
         }
         item{ Button({edit(if(isChapter)data.chapterRules.size else data.replacements.size)},Modifier.fillMaxWidth(),
             enabled=if(isChapter)data.chapterRules.size<50 else data.replacements.size<80){
@@ -101,6 +104,9 @@ internal fun Content.cleaned(rules:List<Replacement>):Content {
                     a.edit{it.copy(replacements=it.replacements.mapIndexed{k,v->if(k==i)v.copy(enabled=b) else v})}
                 }
             }
+        }
+        if(!isChapter && data.replacements.isEmpty()) item {
+            StarEmptyState(Icons.Rounded.AutoFixHigh,"还没有净化规则","添加常见水印或译名，先在示例文本里查看替换效果。")
         }
         if(isChapter) item {
             StarCaption("内置分章")

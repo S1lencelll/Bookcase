@@ -221,6 +221,15 @@ internal fun Discover(a:LibraryState) {
             if (d.searched) clusterBooks(d.results) else d.results.map { BookCluster(it,listOf(it)) }
         }
         val list = rememberLazyGridState()
+        com.starreader.app.ui.main.TabTop(list) {
+            if (d.running == 0 && a.online) {
+                if (d.searched) {
+                    val draft = d.query
+                    d.find(a, rules, d.submitted)
+                    d.query = draft
+                } else if (selected != null && !aggregate) d.browse(a, selected, d.category, force = true)
+            }
+        }
         var lastKey by rememberSaveable { mutableIntStateOf(d.key) }
         LaunchedEffect(d.key) {
             if (lastKey != d.key) { list.scrollToItem(0); lastKey=d.key }
@@ -266,7 +275,7 @@ internal fun Discover(a:LibraryState) {
             if (!d.searched && (aggregate || selected?.categories.isNullOrEmpty())) {
                 item(span={GridItemSpan(maxLineSpan)}) {
                     StarSectionCard {
-                        ItemRow(Icons.Rounded.ManageSearch,"全源聚合搜索","输入书名或作者搜索已启用的来源"){show="picker"}
+                        ItemRow(Icons.AutoMirrored.Rounded.ManageSearch,"全源聚合搜索","输入书名或作者搜索已启用的来源"){show="picker"}
                         StarIndentedDivider()
                         ItemRow(Icons.Rounded.AddLink,"从网页加入书架","使用作品目录网址"){show="url"}
                     }
@@ -294,12 +303,17 @@ internal fun Discover(a:LibraryState) {
                 }
             }
             if (waiting) item(span={GridItemSpan(maxLineSpan)}) {
-                Box(Modifier.fillMaxWidth().padding(26.dp),contentAlignment=Alignment.Center) { CircularProgressIndicator(Modifier.size(26.dp)) }
+                Row(Modifier.fillMaxWidth().padding(20.dp),verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(10.dp,Alignment.CenterHorizontally)) {
+                    CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
+                    Text(if(d.searched)"正在搜索" else "正在加载书单",style=type.bodyMedium,color=colors.onSurfaceVariant)
+                }
             } else if (rows.isEmpty() && (d.searched || (!aggregate && !selected?.categories.isNullOrEmpty()))) {
                 item(span={GridItemSpan(maxLineSpan)}) {
                     StarSectionCard { StarEmptyState(Icons.Rounded.SearchOff,
                         if (d.searched) "没有搜到相关作品" else "书单暂时没有加载出来",
                         d.errors.firstOrNull() ?: "试试切换来源，或登录原站后再试。",
+                        art = if (d.searched) StarEmptyArt.SEARCH else if (d.errors.isNotEmpty()) StarEmptyArt.OFFLINE else null,
                         actionLabel="重新加载", onAction={if(d.searched) search(d.submitted) else selected?.let{d.browse(a,it,d.category,force=true)}}) }
                 }
             } else if (!d.searched && !d.end && selected != null && !aggregate && rows.isNotEmpty()) {
@@ -339,11 +353,12 @@ internal fun Discover(a:LibraryState) {
         OutlinedButton({show="";a.native("import",json("type" to "source"))},Modifier.fillMaxWidth()){ Text("导入 JSON") }
     }
     if(show=="errors") Sheet("请求详情",{show=""}) {
-        d.errors.forEach { Text(it,style=type.bodyMedium) }
+        d.errors.forEach { PocketMessage(Icons.Rounded.CloudOff,it,error=true) }
         FilledTonalButton({show="";if (d.searched) search(d.submitted) else selected?.let {d.browse(a,it,d.category,force=true)} }){Text("重试")}
     }
     if(show=="url") Sheet(if(d.kind==2)"添加影音" else if(d.kind==3)"添加文库" else "从网页导入",{show=""}) {
         Field(url,"HTTPS 网址",{url=it})
+        if(url.isNotBlank() && !https(url.trim())) Text("请输入完整的 HTTPS 网址",style=type.bodySmall,color=colors.error)
         if(d.kind!=3) Field(name,"名称（选填）",{name=it})
         Button({
             val address=url.trim()
@@ -410,7 +425,7 @@ private fun CatalogBrowse(a:LibraryState,d:Browsing,detail:(Entry)->Unit){
     val scope=rememberCoroutineScope()
     var job by remember{mutableStateOf<Job?>(null)}
     var loading by remember{mutableStateOf(false)}
-    fun browse(url:String){
+    fun browse(url:String, refresh: Boolean = false){
         if(loading)return
         loading=true
         failure=""
@@ -420,21 +435,24 @@ private fun CatalogBrowse(a:LibraryState,d:Browsing,detail:(Entry)->Unit){
                     val response=a.bridge.request(url)
                     parseOpds(response.str("final").ifBlank{url},response.str("text"))
                 }
-                d.pages=(d.pages+page).takeLast(40)
+                d.pages=if (refresh) d.pages.dropLast(1) + page else (d.pages+page).takeLast(40)
             } catch(e:CancellationException){throw e} catch(e:Exception){failure=e.notice()}
             finally{loading=false}
         }
+    }
+    val list = com.starreader.app.ui.main.rememberTabListState {
+        if (catalog != null && catalog.url.isNotBlank() && a.online) browse(catalog.url, refresh = true)
     }
     Column(Modifier.padding(horizontal=16.dp)) {
         if(loading) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             TextButton({job?.cancel()}){Text("取消加载")}
         }
-        if(failure.isNotEmpty()) Text(failure,color=colors.error)
+        if(failure.isNotEmpty()) PocketMessage(Icons.Rounded.CloudOff,failure,error=true)
         if(catalog==null) {
             StarCaption("我的文库")
             val places=catalogs
-            LazyColumn(verticalArrangement=Arrangement.spacedBy(10.dp)) {
+            LazyColumn(state = list, verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 items((places+a.data.catalogs).distinct()){url->
                     val label=when(url){places[0]->"轻小说文库 · 简体中文";places[1]->"古登堡计划";else->url.drop(8).substringBefore('/')}
                     StarSectionCard {
@@ -444,7 +462,7 @@ private fun CatalogBrowse(a:LibraryState,d:Browsing,detail:(Entry)->Unit){
                         }
                     }
                 }
-                item{Text("点右上角「添加书库」可加入自己的 OPDS 1.x 文库",style=type.bodySmall,color=colors.onSurfaceVariant)}
+                item{PocketMessage(Icons.Rounded.Info,"点右上角「添加书库」可加入自己的 OPDS 1.x 文库")}
             }
         } else {
             Bar(catalog.title.ifBlank{"OPDS 文库"},back={job?.cancel();d.pages=d.pages.dropLast(1);failure=""})
@@ -452,7 +470,7 @@ private fun CatalogBrowse(a:LibraryState,d:Browsing,detail:(Entry)->Unit){
                 IconButton({browse(catalog.search.replace("{searchTerms}",quoted(query)))},enabled=query.isNotBlank()){Icon(Icons.Rounded.Search,"搜索文库")}
             })
             key(catalog) {
-                LazyColumn(verticalArrangement=Arrangement.spacedBy(10.dp)){
+                LazyColumn(state = list, verticalArrangement=Arrangement.spacedBy(10.dp)){
                     items(catalog.rows,key={it.url}){entry->SearchCard(a,entry){ if(entry.format=="catalog")browse(entry.url)else detail(entry) }}
                     if(catalog.next.isNotBlank())item{OutlinedButton({browse(catalog.next)},Modifier.fillMaxWidth()){Text("下一页")}}
                     if(catalog.rows.isEmpty())item{Text("这一页没有可下载的项目")}

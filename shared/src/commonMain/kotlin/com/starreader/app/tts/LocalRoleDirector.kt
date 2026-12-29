@@ -7,7 +7,7 @@ enum class RoleSlot(val label: String) {
     MALE_YOUNG("少年"),
     FEMALE_YOUNG("少女"),
     MALE_ELDER("长者"),
-    FEMALE_MATURE("熟女");
+    FEMALE_MATURE("成熟女声");
 
     val isDialogue: Boolean get() = this != NARRATOR
 }
@@ -91,15 +91,16 @@ class LocalRoleDirector {
 
         return when {
             // 愤怒/激昂动词或感叹/反问标点
-            ANGRY_VERBS.any { lead.contains(it) } -> TtsEmotion.ANGRY
             WHISPER_VERBS.any { lead.contains(it) } -> TtsEmotion.WHISPER
             SAD_VERBS.any { lead.contains(it) } -> TtsEmotion.SAD
+            HAPPY_VERBS.any { lead.contains(it) } -> TtsEmotion.EXCITED
+            ANGRY_VERBS.any { lead.contains(it) } -> TtsEmotion.ANGRY
             trimmed.endsWith("？！") || trimmed.endsWith("!?") ||
                 trimmed.endsWith("！？") || trimmed.endsWith("?!") ||
                 trimmed.endsWith('！') || trimmed.endsWith('!') -> TtsEmotion.EXCITED
 
             // 疑问句
-            trimmed.endsWith('？') || trimmed.endsWith('?') -> TtsEmotion.QUESTION
+            trimmed.endsWith('？') || trimmed.endsWith('?') || lead.contains("问") -> TtsEmotion.QUESTION
 
             // 悲伤/叹息/省略留白
             text.contains("…") || text.contains("...") -> TtsEmotion.SAD
@@ -151,8 +152,9 @@ class LocalRoleDirector {
         )
 
         private val ANGRY_VERBS = listOf("吼", "怒", "喊", "喝道", "咆哮", "暴喝", "斥")
-        private val WHISPER_VERBS = listOf("低声", "轻声", "呢喃", "耳语", "小声", "喃喃")
-        private val SAD_VERBS = listOf("叹", "哽咽", "泣", "悲", "黯然", "苦笑")
+        private val HAPPY_VERBS = listOf("欣喜", "兴奋", "激动", "欢呼", "雀跃", "开心", "高兴", "大笑", "惊喜")
+        private val WHISPER_VERBS = listOf("低声", "轻声", "呢喃", "耳语", "小声", "喃喃", "低语", "压低声音", "悄悄")
+        private val SAD_VERBS = listOf("叹", "哽咽", "泣", "悲", "黯然", "苦笑", "含泪", "哭着")
 
         /** Edge-TTS 零配置默认多角色音色映射 */
         fun resolveEdgeVoice(
@@ -189,17 +191,30 @@ class LocalRoleDirector {
             if (roleSlot == RoleSlot.NARRATOR) return narratorSid.coerceIn(0, max - 1)
             if (!multiRoleEnabled || max <= 2) return dialogueSid.coerceIn(0, max - 1)
 
-            // 在可用说话人空间内均匀分布 5 个角色槽位，确保各角色声线互不冲突
+            // Reserve both user-selected voices before distributing character voices.
             val baseNar = narratorSid.coerceIn(0, max - 1)
             val baseDlg = dialogueSid.coerceIn(0, max - 1)
-            val step = (max / 5).coerceAtLeast(1)
-            return when (roleSlot) {
-                RoleSlot.NARRATOR -> baseNar
-                RoleSlot.DEFAULT_DIALOGUE, RoleSlot.FEMALE_YOUNG -> baseDlg
-                RoleSlot.MALE_YOUNG -> (baseNar + step) % max
-                RoleSlot.MALE_ELDER -> (baseNar + step * 2) % max
-                RoleSlot.FEMALE_MATURE -> (baseDlg + step) % max
+            val index = when (roleSlot) {
+                RoleSlot.NARRATOR -> return baseNar
+                RoleSlot.DEFAULT_DIALOGUE -> return baseDlg
+                RoleSlot.MALE_YOUNG -> 0
+                RoleSlot.FEMALE_YOUNG -> 1
+                RoleSlot.MALE_ELDER -> 2
+                RoleSlot.FEMALE_MATURE -> 3
             }
+            return availableSpeaker(index, max, baseNar, baseDlg)
+        }
+
+        /** Select one non-reserved voice in O(1), including when both defaults use the same ID. */
+        fun availableSpeaker(index: Int, count: Int, narrator: Int, dialogue: Int): Int {
+            val lo = minOf(narrator, dialogue)
+            val hi = maxOf(narrator, dialogue)
+            val available = count - if (lo == hi) 1 else 2
+            if (available <= 0) return dialogue.coerceIn(0, (count - 1).coerceAtLeast(0))
+            var sid = (index and Int.MAX_VALUE) % available
+            if (sid >= lo) sid++
+            if (lo != hi && sid >= hi) sid++
+            return sid
         }
     }
 }

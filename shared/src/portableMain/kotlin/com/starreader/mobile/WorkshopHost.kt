@@ -50,7 +50,11 @@ private fun WorkshopPicture(path: String, modifier: Modifier, scale: ContentScal
 }
 
 @Composable internal fun SampleRoom(modifier:Modifier) = WorkshopPicture("@starlight_home",modifier,ContentScale.Crop)
-@Composable internal fun Dragon(modifier:Modifier) = WorkshopPicture("@starlight_dragon",modifier,ContentScale.Fit)
+@Composable internal fun Dragon(modifier:Modifier) {
+    val a = requireNotNull(LocalCommunity.current)
+    val actor = a.data.studio.mascot
+    key(actor) { artwork(a, null, actor.atlas)?.let { MascotSprite(it, actor, a.data.studio.mood, modifier) } }
+}
 
 @Composable internal fun SampleAlbumCanvas(modifier: Modifier) {
     val palette=MaterialTheme.colorScheme

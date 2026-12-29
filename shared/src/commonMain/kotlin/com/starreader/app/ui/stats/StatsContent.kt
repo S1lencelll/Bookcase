@@ -2,6 +2,7 @@
 
 package com.starreader.app.ui.stats
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.rounded.Edit
@@ -110,20 +111,22 @@ fun StatsContent(
     onOpenAiReports: () -> Unit = {},
     onOpenBook: (Long) -> Unit = {},
     showcase: @Composable () -> Unit,
+    annualEntry: (@Composable () -> Unit)? = null,
+    onRefresh: () -> Unit = {},
     coverImage: @Composable (TopBookRow, Modifier) -> Unit
 ) {
     LazyColumn(
+        state = com.starreader.app.ui.main.rememberTabListState(onRefresh),
         modifier = Modifier
             .fillMaxSize()
-            .background(StarTokens.PageBg)
             .statusBarsPadding()
-            .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(horizontal = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(top=6.dp).heightIn(min=34.dp)
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 44.dp)
             ) {
                 com.starreader.app.ui.components.StarTitle("阅历")
                 if (state.persona.isNotBlank()) {
@@ -153,6 +156,8 @@ fun StatsContent(
             )
         }
 
+        if (annualEntry != null) item { annualEntry() }
+
         // ② 周期切换
         item { RangeSelector(current = state.range, onSelect = onRangeChange) }
 
@@ -162,9 +167,10 @@ fun StatsContent(
         // ④ 双轨环形图 + 24 小时曲线
         item {
             DualRingCard(
-                readSeconds = state.rangeReadSeconds,
+                readSeconds = state.rangeReadSeconds - state.rangeUnknownSeconds,
                 listenSeconds = state.rangeListenSeconds,
-                avgWordsPerMinute = state.avgWordsPerMinute
+                avgWordsPerMinute = state.avgWordsPerMinute,
+                unclassified = state.rangeUnknownSeconds
             )
         }
         item { HourCurveCard(hours = state.hours) }
@@ -255,8 +261,9 @@ fun HeatmapCard(cells: List<DayCell>, range:StatsRange) {
     }
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(StarTokens.CardRadius),
+        border = BorderStroke(StarTokens.BorderWidth, StarTokens.CardBorder),
+        color = StarTokens.CardBg,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -266,15 +273,15 @@ fun HeatmapCard(cells: List<DayCell>, range:StatsRange) {
             ) {
                 val dates=if(cells.isEmpty()) "" else cells.first().dateKey.takeLast(5)+" 至 "+cells.last().dateKey.takeLast(5)
                 Column(Modifier.weight(1f)) {
-                    Text("阅读日历", style = MaterialTheme.typography.titleSmall)
+                    Text("阅读日历", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     if (cells.isNotEmpty()) Text(if (range == StatsRange.ALL) "${cells.first().dateKey} 至 ${cells.last().dateKey}" else dates,
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 val activeDays = cells.count { it.seconds > 0 }
                 Text(
                     "活跃 $activeDays 天",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    modifier = Modifier.background(heat.copy(.09f), CircleShape).padding(horizontal = 10.dp, vertical = 6.dp),
+                    fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = heat
                 )
             }
             Spacer(Modifier.height(10.dp))
@@ -294,11 +301,11 @@ fun HeatmapCard(cells: List<DayCell>, range:StatsRange) {
                             Box(Modifier.weight(1f),contentAlignment=Alignment.Center) {
                                 if(cell!=null) {
                                     val fill = colorForLevel(cell.level)
-                                    Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp))
+                                    Box(Modifier.padding(horizontal = 2.dp).size(40.dp).clip(RoundedCornerShape(11.dp))
                                         .background(fill).semantics {
                                             contentDescription = "${cell.dateKey}，${StatsValues.formatDuration(cell.seconds)}"
                                         }.clickable { selectedCell=cell }, contentAlignment=Alignment.Center) {
-                                        Text(cell.dateKey.takeLast(2), fontSize=12.sp,
+                                        Text(cell.dateKey.takeLast(2), fontSize = 12.sp, maxLines = 1, fontWeight = FontWeight.Medium,
                                             color = if (fill.luminance() < .18f) Color.White else Color.Black)
                                     }
                                 }
@@ -307,6 +314,7 @@ fun HeatmapCard(cells: List<DayCell>, range:StatsRange) {
                     }
                 }
             } else Row(verticalAlignment = Alignment.Top) {
+                val daySize = 20.dp
                 // 左侧星期标签
                 Column(
                     modifier = Modifier.padding(end = 6.dp),
@@ -315,13 +323,13 @@ fun HeatmapCard(cells: List<DayCell>, range:StatsRange) {
                     val labels = listOf("一", "", "", "四", "", "", "日")
                     labels.forEach { day ->
                         Box(
-                            modifier = Modifier.height(14.dp),
+                            modifier = Modifier.height(daySize),
                             contentAlignment = Alignment.CenterEnd
                         ) {
                             if (day.isNotEmpty()) {
                                 Text(
                                     day,
-                                    fontSize = 9.sp,
+                                    fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
@@ -339,10 +347,10 @@ fun HeatmapCard(cells: List<DayCell>, range:StatsRange) {
                         val col = columns[colIdx]
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             col.forEach { cell ->
-                                if(cell==null) Spacer(Modifier.size(14.dp)) else Box(
+                                if(cell==null) Spacer(Modifier.size(daySize)) else Box(
                                     modifier = Modifier
-                                        .size(14.dp)
-                                        .clip(RoundedCornerShape(3.dp))
+                                        .size(daySize)
+                                        .clip(RoundedCornerShape(5.dp))
                                         .background(colorForLevel(cell.level))
                                         .semantics { contentDescription = "${cell.dateKey}，${StatsValues.formatDuration(cell.seconds)}" }
                                         .clickable { selectedCell = cell }
@@ -359,7 +367,7 @@ fun HeatmapCard(cells: List<DayCell>, range:StatsRange) {
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("少", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("少", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.width(5.dp))
                 (0..4).forEach { lv ->
                     Box(
@@ -371,7 +379,7 @@ fun HeatmapCard(cells: List<DayCell>, range:StatsRange) {
                     Spacer(Modifier.width(3.dp))
                 }
                 Spacer(Modifier.width(2.dp))
-                Text("多", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("多", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -418,19 +426,25 @@ fun HeatmapCard(cells: List<DayCell>, range:StatsRange) {
 // ============================================================================
 
 @Composable
-fun DualRingCard(readSeconds: Long, listenSeconds: Long, avgWordsPerMinute: Int) {
+fun DualRingCard(readSeconds: Long, listenSeconds: Long, avgWordsPerMinute: Int, unclassified: Long = 0L) {
     val total = readSeconds + listenSeconds
     val readRatio = if (total > 0L) readSeconds.toFloat() / total else 0f
     val listenRatio = if (total > 0L) 1f - readRatio else 0f
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
+    val readingInk = StarTokens.PrimaryDeep
+    val audioInk = StarTokens.TintAmber.foreground
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(StarTokens.CardRadius),
+        border = BorderStroke(StarTokens.BorderWidth, StarTokens.CardBorder),
+        color = StarTokens.CardBg,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Text("眼读 / 听书分布", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text("眼读与听书分布", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(if (unclassified > 0) "已知方式 ${StatsValues.formatDuration(total)} · 另有历史汇总 ${StatsValues.formatDuration(unclassified)}"
+                else "总计 ${StatsValues.formatDuration(total)}",
+                style = MaterialTheme.typography.bodySmall, color = StarTokens.TextSecondary)
             Spacer(Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -461,7 +475,7 @@ fun DualRingCard(readSeconds: Long, listenSeconds: Long, avgWordsPerMinute: Int)
                             val listenSweep = (360f - readSweep).coerceAtLeast(0f)
                             if (listenSweep > 0.5f) {
                                 drawArc(
-                                    color = StarGold,
+                                    color = audioInk,
                                     startAngle = -90f + readSweep,
                                     sweepAngle = listenSweep,
                                     useCenter = false,
@@ -472,7 +486,7 @@ fun DualRingCard(readSeconds: Long, listenSeconds: Long, avgWordsPerMinute: Int)
                             }
                             if (readSweep > 0.5f) {
                                 drawArc(
-                                    color = StarViolet,
+                                    color = readingInk,
                                     startAngle = -90f,
                                     sweepAngle = readSweep,
                                     useCenter = false,
@@ -486,14 +500,14 @@ fun DualRingCard(readSeconds: Long, listenSeconds: Long, avgWordsPerMinute: Int)
 
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            StatsValues.formatDuration(total),
-                            fontSize = 12.sp,
+                            StatsValues.percent(readRatio),
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1
                         )
                         Text(
-                            "总计",
-                            fontSize = 9.sp,
+                            "眼读",
+                            fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -506,13 +520,13 @@ fun DualRingCard(readSeconds: Long, listenSeconds: Long, avgWordsPerMinute: Int)
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     LegendRow(
-                        color = StarViolet,
+                        color = readingInk,
                         label = "眼读",
                         duration = StatsValues.formatDuration(readSeconds),
                         percent = if (total > 0) StatsValues.percent(readRatio) else "0%"
                     )
                     LegendRow(
-                        color = StarGold,
+                        color = audioInk,
                         label = "听书",
                         duration = StatsValues.formatDuration(listenSeconds),
                         percent = if (total > 0) StatsValues.percent(listenRatio) else "0%"
@@ -554,11 +568,14 @@ fun HourCurveCard(hours: List<HourBucket>) {
     }
     val maxVal = normalized.maxOfOrNull { it.readSeconds + it.listenSeconds } ?: 0L
     val peak = normalized.maxByOrNull { it.readSeconds + it.listenSeconds }
-    val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+    val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = .22f)
+    val readingInk = StarTokens.PrimaryDeep
+    val audioInk = StarTokens.TintAmber.foreground
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(StarTokens.CardRadius),
+        border = BorderStroke(StarTokens.BorderWidth, StarTokens.CardBorder),
+        color = StarTokens.CardBg,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -566,19 +583,33 @@ fun HourCurveCard(hours: List<HourBucket>) {
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("24 小时活跃度", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.weight(1f))
+                Text("24 小时活跃度", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold)
                 if (peak != null && (peak.readSeconds + peak.listenSeconds) > 0L) {
                     Text(
                         "峰值 ${peak.hour}:00",
                         fontSize = 11.sp,
-                        color = StarViolet,
+                        color = readingInk,
                         fontWeight = FontWeight.Medium
                     )
                 }
             }
             Spacer(Modifier.height(12.dp))
 
+            if (maxVal <= 0L) {
+                Text("这个时段还没有按小时记录的阅读或听书时长。", Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                    style = MaterialTheme.typography.bodyMedium, color = StarTokens.TextSecondary)
+                return@Column
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.size(9.dp).background(readingInk, CircleShape))
+                Text("总时长", style = MaterialTheme.typography.labelMedium, color = StarTokens.TextSecondary)
+                if (normalized.any { it.listenSeconds > 0 }) {
+                    Spacer(Modifier.width(6.dp))
+                    Box(Modifier.size(9.dp).background(audioInk, CircleShape))
+                    Text("其中听书", style = MaterialTheme.typography.labelMedium, color = StarTokens.TextSecondary)
+                }
+            }
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -605,7 +636,6 @@ fun HourCurveCard(hours: List<HourBucket>) {
                     strokeWidth = 1f
                 )
 
-                if (maxVal <= 0L) return@Canvas
 
                 val points = normalized.mapIndexed { idx, bucket ->
                     val total = (bucket.readSeconds + bucket.listenSeconds).toFloat()
@@ -633,14 +663,14 @@ fun HourCurveCard(hours: List<HourBucket>) {
                 drawPath(
                     path = fillPath,
                     brush = Brush.verticalGradient(
-                        colors = listOf(StarViolet.copy(alpha = 0.35f), Color.Transparent),
+                        colors = listOf(readingInk.copy(alpha = 0.35f), Color.Transparent),
                         startY = topPad,
                         endY = h - bottomPad
                     )
                 )
                 drawPath(
                     path = linePath,
-                    color = StarViolet,
+                    color = readingInk,
                     style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
 
@@ -658,7 +688,7 @@ fun HourCurveCard(hours: List<HourBucket>) {
                     }
                     drawPath(
                         path = listenPath,
-                        color = StarGold,
+                        color = audioInk,
                         style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
                     )
                 }
@@ -666,8 +696,8 @@ fun HourCurveCard(hours: List<HourBucket>) {
                 // 峰值高亮点
                 if (peak != null) {
                     val p = points[peak.hour.coerceIn(0, 23)]
-                    drawCircle(color = StarViolet.copy(alpha = 0.25f), radius = 7.dp.toPx(), center = p)
-                    drawCircle(color = StarViolet, radius = 3.5.dp.toPx(), center = p)
+                    drawCircle(color = readingInk.copy(alpha = 0.25f), radius = 7.dp.toPx(), center = p)
+                    drawCircle(color = readingInk, radius = 3.5.dp.toPx(), center = p)
                     drawCircle(color = Color.White, radius = 1.5.dp.toPx(), center = p)
                 }
             }
@@ -678,7 +708,7 @@ fun HourCurveCard(hours: List<HourBucket>) {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 listOf("0:00", "6:00", "12:00", "18:00", "23:00").forEach { tick ->
-                    Text(tick, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(tick, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -693,12 +723,13 @@ fun HourCurveCard(hours: List<HourBucket>) {
 fun TopBooksCard(rows: List<TopBookRow>, onOpenBook: (Long) -> Unit = {}, coverImage: @Composable (TopBookRow, Modifier) -> Unit) {
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(StarTokens.CardRadius),
+        border = BorderStroke(StarTokens.BorderWidth, StarTokens.CardBorder),
+        color = StarTokens.CardBg,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Text("阅读时长排行", style = MaterialTheme.typography.titleSmall)
+            Text("阅读时长排行", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(12.dp))
 
             if (rows.isEmpty()) {
@@ -712,7 +743,7 @@ fun TopBooksCard(rows: List<TopBookRow>, onOpenBook: (Long) -> Unit = {}, coverI
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable { onOpenBook(row.bookId) }
+                                .clickable(enabled = row.bookId > 0) { onOpenBook(row.bookId) }
                                 .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -732,8 +763,8 @@ fun TopBooksCard(rows: List<TopBookRow>, onOpenBook: (Long) -> Unit = {}, coverI
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = row.title,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -799,8 +830,8 @@ fun ContentEntriesCard(
     onOpenAiReports: () -> Unit
 ) {
     StarSectionCard {
-        StarSettingRow(Icons.Filled.FormatQuote, "金句笔记", onOpenNotes,
-            subtitle = "查看划线摘抄与读书批注，支持导出 Markdown", tint = StarTokens.TintPink)
+        StarSettingRow(com.starreader.app.ui.components.StarIcons.quote, "金句笔记", onOpenNotes,
+            subtitle = "整理摘录与批注，分享金句到书圈", tint = StarTokens.TintPink)
         StarIndentedDivider()
         StarSettingRow(Icons.Filled.EmojiEvents, "完结书墙", onOpenShelfWall,
             subtitle = "年度已读完作品、五星封神与书封拼图", tint = StarTokens.TintAmber)

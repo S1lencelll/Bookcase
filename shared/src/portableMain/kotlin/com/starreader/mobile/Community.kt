@@ -2,8 +2,12 @@ package com.starreader.app.ui.circle
 
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import com.starreader.mobile.*
 import kotlinx.datetime.DateTimeUnit
@@ -18,7 +22,12 @@ internal val LocalCommunity = staticCompositionLocalOf<LibraryState?> { null }
 internal fun CirclePhoto(image:Any, modifier:Modifier) {
     val a = LocalCommunity.current ?: return
     val url = image as? String ?: return
-    artwork(a,null,url)?.let { Image(it,"自定义头像",modifier, contentScale=ContentScale.Crop) }
+    key(a, url) {
+        val bitmap by produceState<ImageBitmap?>(null) {
+            a.watchAvatar(url) { value = it }
+        }
+        bitmap?.let { Image(it,"自定义头像",modifier, contentScale=ContentScale.Crop) }
+    }
 }
 
 internal fun decodeReadingWeek(raw:String):ReadingWeek {

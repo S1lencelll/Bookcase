@@ -2,6 +2,9 @@
 
 package com.starreader.app.ui.circle
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -29,7 +32,8 @@ import com.starreader.app.ui.circle.CircleUiTokens as T
 
 @Composable
 internal fun ReadingShowcaseCard(card: ReadingShowcase, modifier: Modifier = Modifier) {
-    Column(modifier.fillMaxWidth().background(T.inset).padding(14.dp),
+    Column(modifier.fillMaxWidth().clip(T.inner).background(T.inset)
+        .border(.8.dp, T.CardBorder, T.inner).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(if (card.medals.isEmpty()) "累计时长" else "星光徽章", Modifier.weight(1f),
@@ -133,9 +137,11 @@ internal fun ShowcaseEditor(
             Text(if (joined) "保存后圈友可见。仅更新本次选择，全部取消并保存即可撤下。"
                 else "可以直接分享图片，加入星光书圈后还可展示在名片上。",
                 fontSize = 13.sp, color = T.TextSecondary)
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .toggleable(showTime, enabled = !busy, role = Role.Switch) { showTime = it },
+                verticalAlignment = Alignment.CenterVertically) {
                 Text("展示阅读和听书时长", Modifier.weight(1f), color = T.TextPrimary)
-                Switch(showTime, { showTime = it }, enabled = !busy)
+                Switch(showTime, null, enabled = !busy)
             }
             if (unlocked.isEmpty()) Text("点亮第一枚徽章后就能展示啦", color = T.TextSecondary)
             else {
@@ -152,8 +158,10 @@ internal fun ShowcaseEditor(
                             val checked = id in selected
                             Row(Modifier.weight(1f).clip(T.inner).background(if (checked)
                                 T.PrimaryPurple.copy(alpha = .12f) else T.CardBg)
-                                .clickable(enabled = !busy) { selected = if (checked) selected - id else selected + id }
-                                .padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                .border(.8.dp, if (checked) T.PrimaryDeep.copy(.5f) else T.CardBorder, T.inner)
+                                .toggleable(checked, enabled = !busy, role = Role.Checkbox) {
+                                    selected = if (checked) selected - id else selected + id
+                                }.heightIn(min = 52.dp).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 StarMedalEmblem(id, b.tier, 30.dp)
                                 Text(b.def.name, Modifier.weight(1f).padding(start = 4.dp), fontSize = 13.sp, color = T.TextPrimary)
                                 Checkbox(checked, null, Modifier.size(20.dp))

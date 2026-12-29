@@ -3,23 +3,23 @@ package com.starreader.app.ui.theme
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 
-// ================= 星空主题品牌色 =================
-/** 深夜底色 */
-val StarNight = Color(0xFF0E0B26)
-/** 靛蓝夜空 */
-val StarIndigo = Color(0xFF1C1650)
-/** 紫罗兰暮色 */
-val StarDusk = Color(0xFF3B2A78)
-/** 主色：星光紫 */
-val StarViolet = Color(0xFF6147D3)
-/** 夜间模式下更亮的星光紫 */
-val StarVioletLight = Color(0xFFBEB1FF)
-/** 辅色：星云粉 */
+// 星夜紫用于主操作和夜空，薰衣草雾用于衬底，星辉暖金只作强调。
+// 在浅色表面用深金色，避免小字和细线消失在白底上。
+val StarNight = Color(0xFF100D22)
+val StarIndigo = Color(0xFF251C48)
+val StarDusk = Color(0xFF432F78)
+val StarViolet = Color(0xFF6044AA)
+val StarVioletLight = Color(0xFFD7C5FF)
+val StarVioletSoft = Color(0xFFECE6FF)
+internal val LavenderInk = Color(0xFF64557F)
+internal val LavenderLight = Color(0xFFD2C5EC)
+internal val WarmPlum = Color(0xFF603C68)
+internal val Amethyst = Color(0xFF594187)
+val StarGold = Color(0xFFFFDB92)
+internal val StarGoldInk = Color(0xFF855311)
+internal val StarGoldSoft = Color(0xFFFFF1D5)
+internal val StarGoldNight = Color(0xFF48311B)
 val StarPink = Color(0xFFF28DC0)
-/** 点缀：星点暖金 */
-val StarGold = Color(0xFFFFD98A)
-/** 浅紫容器色 */
-val StarVioletSoft = Color(0xFFEBE6FF)
 
 // ---- 旧变量兼容：全局仍在引用 AccentRed，统一映射到星光紫 ----
 val AccentRed = StarViolet
@@ -27,21 +27,21 @@ val AccentRedDark = StarVioletLight
 val AccentRedSoft = StarVioletSoft
 
 // ---- 页面 / 卡片 ----
-val PageLight = Color(0xFFF6F6FC)
+val PageLight = Color(0xFFFAF8FF)
 val CardLight = Color(0xFFFFFFFF)
-val PageDark = Color(0xFF11111D)
-val CardDark = Color(0xFF1D1D2E)
+val PageDark = Color(0xFF17132B)
+val CardDark = Color(0xFF251F3D)
 
 // ---- 顶部背景渐变（浅薰衣草 → 页面底色） ----
-val HeaderWarmTop = Color(0xFFE8E5FF)
-val HeaderWarmMid = Color(0xFFF2F1FF)
+val HeaderWarmTop = StarVioletSoft
+val HeaderWarmMid = Color(0xFFF5F0FF)
 
 // ---- 文字 ----
-val InkPrimary = Color(0xFF201F35)
-val InkSecondary = Color(0xFF626179)
-val InkTertiary = Color(0xFF77758C)
-val InkNight = Color(0xFFF2F0FF)
-val InkNightSecondary = Color(0xFFBCBAD2)
+val InkPrimary = Color(0xFF29263E)
+val InkSecondary = Color(0xFF605978)
+val InkTertiary = Color(0xFF686080)
+val InkNight = Color(0xFFFAF6FF)
+val InkNightSecondary = Color(0xFFCEC5E7)
 
 // ---- 旧变量兼容（阅读页还在用） ----
 val PaperWhite = Color(0xFFFAF9F6)
@@ -51,18 +51,18 @@ val NightSurface = Color(0xFF1E1E21)
 val NightText = Color(0xFFE6E6EA)
 
 // ================= 渐变画刷 =================
-/** 主渐变：星光紫 → 星云粉 */
+/** 深色渐变保留白色标签的对比度。 */
 val StarGradient: Brush
-    get() = Brush.linearGradient(listOf(StarViolet, StarPink))
+    get() = Brush.linearGradient(listOf(StarViolet, WarmPlum))
 
 /** 横向主渐变（进度条、按钮） */
 val StarGradientHorizontal: Brush
-    get() = Brush.horizontalGradient(listOf(StarViolet, StarPink))
+    get() = Brush.horizontalGradient(listOf(StarViolet, WarmPlum))
 
 /** 夜空渐变：深夜 → 靛蓝 → 紫罗兰暮色 */
 val NightSkyBrush: Brush
     get() = Brush.linearGradient(
-        colors = listOf(StarNight, StarIndigo, StarDusk, Color(0xFF6B3F8F))
+        colors = listOf(StarNight, StarIndigo, StarDusk, WarmPlum)
     )
 
 /**

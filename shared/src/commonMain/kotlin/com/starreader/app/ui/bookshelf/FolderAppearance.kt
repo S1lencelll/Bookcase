@@ -2,6 +2,7 @@
 
 package com.starreader.app.ui.bookshelf
 
+import androidx.compose.foundation.border
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -145,10 +146,12 @@ internal fun FolderAppearance(folder: FolderView<ShelfBook>, onDismiss: () -> Un
             Text("主题色", fontWeight = FontWeight.Medium)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 tones.forEachIndexed { i, color ->
-                    Box(Modifier.weight(1f).height(46.dp).clip(CircleShape).semantics { contentDescription = toneNames[i] }
+                    Box(Modifier.weight(1f).height(48.dp).clip(CircleShape).semantics { contentDescription = toneNames[i] }
                         .selectable(i == tone, enabled = !saving, role = Role.RadioButton) { tone = i },
                         contentAlignment = Alignment.Center) {
-                        Box(Modifier.size(34.dp).background(color, CircleShape), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(36.dp).background(color, CircleShape)
+                            .border(if (tone == i) 2.dp else .8.dp, if (tone == i) MaterialTheme.colorScheme.onSurface
+                                else MaterialTheme.colorScheme.outlineVariant, CircleShape), contentAlignment = Alignment.Center) {
                             if (tone == i) Icon(Icons.Filled.Check, null, Modifier.size(20.dp), tint = Color.White)
                         }
                     }
@@ -157,8 +160,9 @@ internal fun FolderAppearance(folder: FolderView<ShelfBook>, onDismiss: () -> Un
             Text("分组图标", fontWeight = FontWeight.Medium)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 symbols.forEachIndexed { i, symbol ->
-                    Icon(symbol, symbolNames[i], Modifier.weight(1f).height(46.dp).clip(RoundedCornerShape(12.dp))
+                    Icon(symbol, symbolNames[i], Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(12.dp))
                         .background(accent.copy(alpha = if (i == icon) .16f else .04f))
+                        .then(if (i == icon) Modifier.border(1.dp, accent, RoundedCornerShape(12.dp)) else Modifier)
                         .selectable(i == icon, enabled = !saving, role = Role.RadioButton) { icon = i }
                         .padding(11.dp), tint = if (i == icon) accent else MaterialTheme.colorScheme.onSurfaceVariant)
                 }

@@ -2,6 +2,9 @@
 
 package com.starreader.app.ui.stats
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import com.starreader.app.ui.theme.StarTokens
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -48,8 +51,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.starreader.app.ui.theme.AccentRed
-import com.starreader.app.ui.theme.StarViolet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -88,26 +89,26 @@ internal fun ReportJournal(
             Text("${reports.size} 篇", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Surface(
                 onClick = { if (!generating) generate("WEEKLY") },
                 enabled = !generating,
                 shape = RoundedCornerShape(18.dp),
-                color = AccentRed.copy(alpha = if (generating) 0.06f else 0.14f)
+                color = StarTokens.PrimaryDeep.copy(alpha = if (generating) 0.06f else 0.14f)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (generating) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(12.dp),
                             strokeWidth = 1.5.dp,
-                            color = AccentRed
+                            color = StarTokens.PrimaryDeep
                         )
                         Spacer(Modifier.width(6.dp))
                     }
-                    Text("生成本周报告", fontSize = 12.sp, color = AccentRed, fontWeight = FontWeight.Medium)
+                    Text("生成本周报告", fontSize = 12.sp, color = StarTokens.PrimaryDeep, fontWeight = FontWeight.Medium)
                 }
             }
             Surface(
@@ -118,7 +119,7 @@ internal fun ReportJournal(
             ) {
                 Text(
                     "生成本月报告",
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                     fontSize = 12.sp,
                     color = if (generating) MaterialTheme.colorScheme.onSurfaceVariant
                     else MaterialTheme.colorScheme.onSurface
@@ -179,10 +180,10 @@ internal fun ReportJournal(
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(13.dp),
                                         strokeWidth = 1.5.dp,
-                                        color = StarViolet
+                                        color = StarTokens.PrimaryDeep
                                     )
                                     Spacer(Modifier.width(8.dp))
-                                    Text("AI 正在撰写阅读报告…", fontSize = 12.sp, color = StarViolet)
+                                    Text("AI 正在撰写阅读报告…", fontSize = 12.sp, color = StarTokens.PrimaryDeep)
                                 }
                                 if (streamText.isNotBlank()) {
                                     Spacer(Modifier.height(8.dp))
@@ -240,12 +241,14 @@ private fun AiReportCard(
     val typeLabel = if (report.periodType.equals("MONTHLY", ignoreCase = true)) "月报" else "周报"
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(StarTokens.CardRadius),
+        color = StarTokens.CardBg,
+        border = BorderStroke(StarTokens.BorderWidth, StarTokens.CardBorder),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(StarTokens.CardRadius))
             .combinedClickable(
+                onClickLabel = if (expanded) "收起报告" else "展开报告", onLongClickLabel = "删除报告",
                 onClick = { expanded = !expanded },
                 onLongClick = onLongClick
             )
@@ -253,14 +256,14 @@ private fun AiReportCard(
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(
-                    color = StarViolet.copy(alpha = 0.14f),
+                    color = StarTokens.PrimaryDeep.copy(alpha = 0.14f),
                     shape = RoundedCornerShape(6.dp)
                 ) {
                     Text(
                         typeLabel,
-                        fontSize = 10.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = StarViolet,
+                        color = StarTokens.PrimaryDeep,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }
@@ -273,29 +276,25 @@ private fun AiReportCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    report.dateLabel,
-                    fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
                 Spacer(Modifier.width(4.dp))
                 TextButton(onClick = onSavePoster) {
-                    Text("存长图", fontSize = 11.sp, color = StarViolet)
+                    Text("存长图", fontSize = 11.sp, color = StarTokens.PrimaryDeep)
                 }
             }
 
+            Text(report.dateLabel, fontSize = 12.sp, color = StarTokens.TextSecondary)
             if (tags.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(tags) { tag ->
                         Surface(
-                            color = StarViolet.copy(alpha = 0.10f),
+                            color = StarTokens.PrimaryDeep.copy(alpha = 0.10f),
                             shape = RoundedCornerShape(50)
                         ) {
                             Text(
                                 "# $tag",
-                                fontSize = 10.sp,
-                                color = StarViolet,
+                                fontSize = 12.sp,
+                                color = StarTokens.PrimaryDeep,
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                             )
                         }
@@ -306,15 +305,15 @@ private fun AiReportCard(
             Spacer(Modifier.height(8.dp))
             Text(
                 text = report.reportContent,
-                fontSize = 13.sp,
-                lineHeight = 22.sp,
+                fontSize = 14.sp,
+                lineHeight = 23.sp,
                 maxLines = if (expanded) Int.MAX_VALUE else 8,
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(6.dp))
             Text(
                 text = if (expanded) "点击收起 · 长按删除" else "点击展开全文 · 长按删除",
-                fontSize = 10.sp,
+                fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }

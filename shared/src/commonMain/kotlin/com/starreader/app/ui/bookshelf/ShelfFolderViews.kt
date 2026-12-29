@@ -2,6 +2,7 @@
 
 package com.starreader.app.ui.bookshelf
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,12 +34,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -56,8 +54,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.starreader.app.ui.theme.StarTokens
-import com.starreader.app.ui.theme.bookCoverPalette
-import com.starreader.app.ui.theme.drawFourPointStar
 import com.starreader.app.data.model.ShelfBook
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -84,7 +80,8 @@ internal fun ShelfFolderItem(
         }
     } else {
         Surface(
-            color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(14.dp), shadowElevation = 1.dp
+            color = StarTokens.CardBg, shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(StarTokens.BorderWidth, StarTokens.CardBorder)
         ) {
             Row(Modifier.fillMaxWidth().then(tap).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 FolderCover(folder, Modifier.size(50.dp, 68.dp))
@@ -109,7 +106,7 @@ private fun FolderDescription(folder: FolderView<ShelfBook>, grid: Boolean, modi
                 Icon(folder.look.symbol(), null, Modifier.size(15.dp), tint = accent)
             }
             Text(
-                folder.name, fontWeight = FontWeight.SemiBold, fontSize = if (grid) 12.sp else 14.sp,
+                folder.name, fontWeight = FontWeight.SemiBold, fontSize = if (grid) 13.sp else 15.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis
             )
         }
@@ -122,7 +119,7 @@ private fun FolderDescription(folder: FolderView<ShelfBook>, grid: Boolean, modi
                     append(" · $updates 本更新")
                 }
             },
-            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = if (grid) 10.sp else 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = if (grid) 11.sp else 12.sp,
             maxLines = 2, overflow = TextOverflow.Ellipsis
         )
     }
@@ -167,18 +164,10 @@ internal fun FolderCover(folder: FolderView<ShelfBook>, modifier: Modifier, comp
     }
 }
 
-/** 缩略图按平台 按实际尺寸异步解码，缺图时保留原书的典藏配色和书脊。 */
+/** 分组预览与原书共用装帧，真实缩略图由各平台按实际尺寸异步解码。 */
 @Composable
 internal fun MiniBookCover(book: ShelfBook, modifier: Modifier) {
-    val palette = bookCoverPalette(book.coverSeed)
-    Box(modifier.background(Brush.linearGradient(listOf(palette.top, palette.mid, palette.bottom)))
-        .drawBehind {
-            drawRect(Color.Black.copy(alpha = .17f), size = Size(size.width * .12f, size.height))
-            drawFourPointStar(Offset(size.width * .55f, size.height * .42f), size.minDimension * .17f, palette.accent)
-            drawRect(palette.accent.copy(alpha = .65f), Offset(size.width * .32f, size.height * .72f),
-                Size(size.width * .46f, size.height * .035f))
-        }
-    ) {
+    Box(modifier.starJacket(book.coverSeed, miniature = true)) {
         val path = book.displayCoverPath
         if (!path.isNullOrBlank()) {
             LocalBookImage.current(book, path, Modifier.matchParentSize()) {}

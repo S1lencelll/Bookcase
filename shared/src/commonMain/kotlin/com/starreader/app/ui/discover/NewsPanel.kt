@@ -2,6 +2,10 @@
 
 package com.starreader.app.ui.discover
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.rounded.Newspaper
+import com.starreader.app.ui.components.StarEmptyState
+import com.starreader.app.ui.components.StarEmptyArt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -69,7 +73,7 @@ internal fun NewsPanel(
     Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 16.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = close) { Icon(Icons.AutoMirrored.Filled.ArrowBack,"返回发现") }
-            Text("星阅资讯", Modifier.weight(1f), fontSize = 23.sp, fontWeight = FontWeight.Bold)
+            com.starreader.app.ui.components.StarTitle("星阅资讯", Modifier.weight(1f), compact = true)
             IconButton(onClick = { refresh++ }, enabled = !loading) { Icon(Icons.Default.Refresh,"刷新资讯", tint=colors.primary) }
         }
         StarSegmentedPill(NewsChannel.entries.map { it.label }, tab, { tab = it })
@@ -77,27 +81,34 @@ internal fun NewsPanel(
         Text((if (tab == 0) "动漫快讯" else "热门${channel.label}") + "  ·  " + publisher,
             Modifier.padding(vertical=14.dp), color = colors.onSurfaceVariant, fontSize = 13.sp)
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (failed) Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (articles.isEmpty()) "当前来源暂时无法访问" else "更新失败，正在显示上次内容",
-                Modifier.weight(1f), fontSize = 13.sp)
+        if (failed && articles.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("更新失败，正在显示上次内容", Modifier.weight(1f), fontSize = 13.sp)
             TextButton(onClick = { refresh++ }) { Text("重试") }
         }
         key(channel) {
             LazyVerticalGrid(GridCells.Fixed(2), horizontalArrangement=Arrangement.spacedBy(12.dp),
                 verticalArrangement=Arrangement.spacedBy(12.dp), contentPadding=PaddingValues(bottom=24.dp)) {
+                if (!loading && articles.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                    if (failed) StarEmptyState(Icons.Rounded.Newspaper, "当前来源暂时无法访问",
+                        "检查网络后重试，或切换到其他栏目。", actionLabel = "重试", onAction = { refresh++ },
+                        art = StarEmptyArt.OFFLINE)
+                    else StarEmptyState(Icons.Rounded.Newspaper, "暂无资讯", "切换栏目，或稍后再刷新。",
+                        actionLabel = "刷新", onAction = { refresh++ })
+                }
                 itemsIndexed(articles, key={ _, it -> it.link }) { index, item ->
-                    Card(onClick={ detail=item }, shape=RoundedCornerShape(16.dp),
+                    Card(onClick = { detail = item }, shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(.8.dp, colors.outlineVariant),
                         colors=CardDefaults.cardColors(containerColor=colors.surface)) {
                         Box(Modifier.padding(7.dp).fillMaxWidth().aspectRatio(if(tab==0) 1.42f else .81f)
                             .clip(RoundedCornerShape(12.dp)).background(Brush.linearGradient(
                                 listOf(colors.primaryContainer, colors.tertiaryContainer))),contentAlignment=Alignment.Center) {
-                            Text(item.work.take(1).ifEmpty { "✦" },fontSize=28.sp,color=colors.primary)
+                            Text(item.work.take(1).ifEmpty { "阅" },fontSize=28.sp,color=colors.primary)
                             item.cover?.let { image(it) }
                             if (tab != 0) Text("${index+1}",Modifier.align(Alignment.TopStart).padding(6.dp)
                                 .background(colors.primary,RoundedCornerShape(8.dp)).padding(horizontal=8.dp,vertical=3.dp),
                                 color=colors.onPrimary,fontSize=11.sp,fontWeight=FontWeight.Bold)
                         }
-                        Text(item.title, Modifier.padding(horizontal=10.dp),fontWeight=FontWeight.Medium,
+                        Text(item.title, Modifier.padding(horizontal=10.dp),fontWeight=FontWeight.SemiBold,
                             minLines=2,maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=14.sp,lineHeight=20.sp)
                         Row(Modifier.padding(10.dp),verticalAlignment=Alignment.CenterVertically,
                             horizontalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -127,7 +138,7 @@ internal fun NewsPanel(
             },
             confirmButton = { TextButton(onClick={
                 open(item.link)
-            }) { Text(if (tab==0) "阅读原文 ↗" else "查看资料 ↗") } },
+            }) { Text(if (tab==0) "阅读原文" else "查看资料") } },
             dismissButton = { TextButton(onClick={
                 if (tab==0) detail=null else find(channel.route,item.work)
             }) { Text(if (tab==0) "关闭" else "在星阅搜索") } })

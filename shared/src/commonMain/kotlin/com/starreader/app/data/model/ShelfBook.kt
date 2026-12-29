@@ -41,10 +41,14 @@ internal class BackupIndex<T : ShelfBook>(books: List<T>) {
 
     fun match(kind: String, file: String, title: String): T? {
         fun compatible(book: T) = kind.isEmpty() || book.sourceType == kind
+        fun web(book: T) = book.sourceType == "WEB_NOVEL" || book.sourceType == "WEB_COMIC"
         if (file.isNotEmpty()) {
-            val matches = byFile[file].orEmpty().filter(::compatible)
-            if (matches.isNotEmpty()) return matches.singleOrNull() ?: matches.singleOrNull { it.title == title }
+            // A web import stores the source name/domain in fileName. Even one candidate
+            // from that source may be an entirely different book.
+            return byFile[file].orEmpty().singleOrNull {
+                compatible(it) && if (title.isEmpty()) !web(it) else it.title == title
+            }
         }
-        return if (title.isEmpty()) null else byTitle[title].orEmpty().singleOrNull(::compatible)
+        return if (title.isEmpty()) null else byTitle[title].orEmpty().singleOrNull { compatible(it) && !web(it) }
     }
 }

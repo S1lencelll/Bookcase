@@ -17,7 +17,7 @@ internal data class WorkshopSkin(
 internal val LocalSkin=staticCompositionLocalOf<WorkshopSkin?> { null }
 // A preview seed only. Applying this entry clears the override and uses the real default theme.
 internal val originalTheme = WorkshopSkin("星阅默认", StarViolet.toArgb() and 0xffffff,
-    StarPink.toArgb() and 0xffffff, 4, 20)
+    StarGold.toArgb() and 0xffffff, 4, 20)
 internal val samples=listOf(
     WorkshopSkin("白龙手札",0x565b92,0xb18193,10,20),
     WorkshopSkin("春日来信",0xb54a74,0xd08a54,6,24),

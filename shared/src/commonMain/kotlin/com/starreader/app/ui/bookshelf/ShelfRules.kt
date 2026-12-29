@@ -56,7 +56,9 @@ internal class MoveHistory {
     fun last(medium: ShelfMedium) = if (medium == ShelfMedium.ANIME) null else stack(medium == ShelfMedium.COMICS).lastOrNull()
     fun isLatest(move: ShelfMove) = stack(move.isComic).lastOrNull() === move
     fun remove(move: ShelfMove) {
-        if (isLatest(move)) stack(move.isComic).removeLast()
+        val list = stack(move.isComic)
+        // java.util.List.removeLast() is only available on Android 15 and newer.
+        if (list.lastOrNull() === move) list.removeAt(list.lastIndex)
     }
     fun changed(medium: ShelfMedium, old: String, new: String) {
         val comic = medium == ShelfMedium.COMICS

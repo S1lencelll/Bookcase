@@ -1,8 +1,10 @@
 package com.starreader.app.ui.circle
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -11,6 +13,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.heading
@@ -39,10 +43,13 @@ internal fun CircleSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = T.PageBg,
         contentColor = T.TextPrimary,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = T.TextMuted.copy(alpha = .45f)) }
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+        tonalElevation = 0.dp,
+        scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = .42f),
+        dragHandle = { BottomSheetDefaults.DragHandle(width = 40.dp, color = T.PrimaryDeep.copy(alpha = .45f)) }
     ) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 18.dp)) {
-            Row(Modifier.fillMaxWidth().padding(bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 CircleEmblem(icon)
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge,
@@ -51,8 +58,14 @@ internal fun CircleSheet(
                         color = T.TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 action()
-                IconButton(onClick = close) { Icon(Icons.Rounded.Close, "关闭$title", tint = T.TextSecondary) }
+                IconButton(onClick = close) {
+                    Icon(Icons.Rounded.Close, "关闭$title",
+                        Modifier.size(34.dp).background(T.inset, CircleShape).padding(7.dp), tint = T.TextSecondary)
+                }
             }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Brush.horizontalGradient(
+                listOf(T.PrimaryDeep.copy(.24f), T.DividerColor, Color.Transparent))))
+            Spacer(Modifier.height(10.dp))
             content()
         }
     }
@@ -60,9 +73,11 @@ internal fun CircleSheet(
 
 @Composable
 internal fun CircleEmblem(icon: ImageVector) {
-    Box(Modifier.size(40.dp).background(T.PrimaryDeep.copy(alpha = .11f), T.inner),
+    Box(Modifier.size(42.dp).background(Brush.linearGradient(listOf(T.mist, T.inset)), T.inner)
+        .border(.8.dp, T.PrimaryDeep.copy(.13f), T.inner),
         contentAlignment = Alignment.Center) {
-        Icon(icon, null, Modifier.size(23.dp), tint = T.PrimaryDeep)
+        Icon(icon, null, Modifier.size(22.dp), tint = T.PrimaryDeep)
+        Icon(Icons.Rounded.AutoAwesome, null, Modifier.align(Alignment.TopEnd).padding(3.dp).size(10.dp), tint = T.gleam)
     }
 }
 
@@ -70,7 +85,8 @@ internal fun CircleEmblem(icon: ImageVector) {
 internal fun CircleQuiet(icon: ImageVector, title: String, hint: String) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Box(Modifier.size(64.dp).background(T.PrimaryDeep.copy(alpha = .08f), CircleShape),
+        Box(Modifier.size(68.dp).background(Brush.linearGradient(listOf(T.mist, T.dawn)), CircleShape)
+            .border(.8.dp, T.PrimaryDeep.copy(.14f), CircleShape),
             contentAlignment = Alignment.Center) {
             Icon(icon, null, Modifier.size(30.dp), tint = T.PrimaryDeep)
             Icon(Icons.Rounded.AutoAwesome, null, Modifier.align(Alignment.TopEnd).size(16.dp), tint = T.goldText)
@@ -85,7 +101,7 @@ internal fun CircleSearch(query: String, hint: String, limit: Int = 60, change: 
     val focus = LocalFocusManager.current
     OutlinedTextField(
         value = query, onValueChange = { change(it.take(limit)) },
-        singleLine = true, shape = T.card, modifier = Modifier.fillMaxWidth(),
+        singleLine = true, shape = T.pill, modifier = Modifier.fillMaxWidth(),
         textStyle = MaterialTheme.typography.bodyMedium,
         placeholder = { Text(hint, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         leadingIcon = { Icon(Icons.Rounded.Search, null, Modifier.size(21.dp)) },
@@ -93,8 +109,9 @@ internal fun CircleSearch(query: String, hint: String, limit: Int = 60, change: 
             { IconButton(onClick = { change("") }) { Icon(Icons.Rounded.Cancel, "清空搜索", Modifier.size(20.dp)) } }
         },
         colors = OutlinedTextFieldDefaults.colors(
-            focusedContainerColor = T.CardBg, unfocusedContainerColor = T.CardBg,
-            unfocusedBorderColor = T.CardBorder, unfocusedPlaceholderColor = T.TextSecondary
+            focusedContainerColor = T.CardBg, unfocusedContainerColor = T.inset,
+            focusedBorderColor = T.PrimaryDeep, focusedLeadingIconColor = T.PrimaryDeep,
+            unfocusedBorderColor = T.PrimaryDeep.copy(.1f), unfocusedPlaceholderColor = T.TextSecondary
         ),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() })

@@ -12,7 +12,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import com.starreader.app.ui.theme.LocalStarDarkTheme
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -21,9 +25,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import com.starreader.app.ui.theme.LocalBrand
+import com.starreader.app.ui.theme.LocalCardTintOverride
 import com.starreader.app.ui.theme.StarTokens
 import com.starreader.app.ui.theme.Starfield
 import com.starreader.app.ui.theme.drawFourPointStar
+import com.starreader.app.ui.theme.holoTilt
 
 /** Use the Android title metrics on every host. */
 @Composable
@@ -62,12 +71,44 @@ internal fun StarCaption(text: String, modifier: Modifier = Modifier, action: (@
 @Composable
 internal fun NightCard(modifier: Modifier = Modifier, stars: Int = 34, seed: Int = 7,
                        content: @Composable BoxScope.() -> Unit) {
-    Box(modifier.clip(RoundedCornerShape(StarTokens.CardRadius)).background(StarTokens.HeroGradient)) {
-        Canvas(Modifier.matchParentSize()) {
-            val p = Offset(size.width * .88f, size.height * .13f)
-            drawCircle(Brush.radialGradient(listOf(Color(0x368F84FF),Color.Transparent),p,size.width*.45f),size.width*.46f,p)
-        }
-        Starfield(Modifier.matchParentSize(),starCount=stars,seed=seed)
+    val night = LocalStarDarkTheme.current
+    val shape = RoundedCornerShape(StarTokens.CardRadius)
+    val line = Color.White.copy(alpha = if (night) .25f else .16f)
+    val tintOverride = LocalCardTintOverride.current?.takeIf { it.size >= 3 && LocalBrand.current == null }
+    val heroBrush = if (tintOverride != null) {
+        val c0 by animateColorAsState(tintOverride[0], tween(420), label = "hero0")
+        val c1 by animateColorAsState(tintOverride[1], tween(420), label = "hero1")
+        val c2 by animateColorAsState(tintOverride[2], tween(420), label = "hero2")
+        Brush.linearGradient(listOf(c0, c1, c2))
+    } else {
+        StarTokens.HeroGradient
+    }
+    Box(
+        modifier
+            .holoTilt(shape, intensity = if (night) 0.22f else 0.16f)
+            .background(heroBrush)
+            .border(.85.dp, line, shape)
+    ) {
+        Spacer(Modifier.matchParentSize().drawWithCache {
+            val p = Offset(size.width * .94f, size.height * .34f)
+            val glow = Brush.radialGradient(listOf(Color(0x468C98FF), Color.Transparent), p,
+                (size.width * .42f).coerceAtLeast(1f))
+            val stroke = Stroke(.8.dp.toPx())
+            val width = size.width * .90f
+            val height = size.height * .52f
+            onDrawBehind {
+                if (night) drawRect(glow)
+                rotate(-26f, p) {
+                    repeat(2) { index ->
+                        val pad = index * 15.dp.toPx()
+                        drawOval(line, p - Offset(width / 2f + pad, height / 2f + pad),
+                            Size(width + pad * 2f, height + pad * 2f), style = stroke)
+                    }
+                }
+            }
+        })
+        Starfield(Modifier.matchParentSize(), starCount = if (night) stars else stars / 3,
+            seed = seed, density = .76f, twinkle = false)
         CompositionLocalProvider(LocalContentColor provides Color.White) { content() }
     }
 }

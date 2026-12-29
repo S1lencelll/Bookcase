@@ -1,5 +1,8 @@
 package com.starreader.app.ui.discover
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import com.starreader.app.ui.theme.StarTokens
 
 import androidx.compose.foundation.BorderStroke
@@ -87,11 +90,11 @@ fun StarSearchBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 50.dp)
-            .clip(RoundedCornerShape(26.dp))
+            .heightIn(min = 54.dp)
+            .clip(RoundedCornerShape(StarTokens.CardRadius))
             .background(StarPalette.Card)
             .border(if (focused) 1.5.dp else 1.dp,
-                if (focused) StarPalette.PrimaryDeep else StarPalette.SearchBorder, RoundedCornerShape(26.dp)),
+                if (focused) StarPalette.PrimaryDeep else StarPalette.SearchBorder, RoundedCornerShape(StarTokens.CardRadius)),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (leading != null) leading() else {
@@ -126,15 +129,15 @@ fun StarSearchBar(
                 cursorBrush = SolidColor(StarPalette.PrimaryDeep),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { submit() }),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = placeholder }
             )
         }
         if (query.isNotEmpty()) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(42.dp)
                     .clip(CircleShape)
-                    .clickable { onQueryChange("") },
+                    .clickable(role = Role.Button) { onQueryChange("") },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -148,15 +151,15 @@ fun StarSearchBar(
         Spacer(Modifier.width(4.dp))
         Box(
             modifier = Modifier
-                .size(40.dp)
+                .size(44.dp)
                 .clip(CircleShape)
                 .background(androidx.compose.material3.MaterialTheme.colorScheme.primary)
-                .clickable(enabled = !searching) { submit() },
+                .clickable(enabled = !searching, role = Role.Button) { submit() },
             contentAlignment = Alignment.Center
         ) {
             if (searching) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(18.dp).semantics { contentDescription = "正在搜索" },
                     strokeWidth = 2.dp,
                     color = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary
                 )

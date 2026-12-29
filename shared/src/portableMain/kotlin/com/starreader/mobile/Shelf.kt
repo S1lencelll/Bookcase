@@ -76,7 +76,7 @@ internal fun Shelf(a: LibraryState) {
         moveToFolder = control::move, onMoveRequest = { moving = it },
         onImport = { a.native("import") }, onFolder = { a.native("import", json("type" to "folder")) },
         onScan = { a.native("import", json("type" to "scan")) },
-        onHistory = { a.panel(Panel.HISTORY) }, onOpenRules = { a.panel(Panel.RULES) },
+        onHistory = { a.panel(Panel.HISTORY) }, onOpenRules = { a.openRules() },
         onWebImport = { web = true }, onSpeechHint = { a.tell("导入一本书后，在阅读页底部点「听书」") }
     )
     ShelfContent(state, index, actions, events, a.data.books.isEmpty(),
@@ -88,7 +88,7 @@ internal fun Shelf(a: LibraryState) {
         readingTitle = { book -> if (book.sourceType == PDF) book.progressLabel else withContext(Dispatchers.Default) {
             runCatching { a.store.catalog(book.id).getOrNull(book.chapter)?.title }.getOrNull()
         } },
-        artwork = { StarAction(Icons.Rounded.AutoAwesome, "每日一图", it) { a.panel(Panel.ART) } },
+        onArtwork = { a.panel(Panel.ART) },
         companion = { FriendOnShelf(a) },
         backHandler = { enabled, back -> BackHandler(enabled, back) },
         wallpaper = { PocketWallpaper(a) },
@@ -136,34 +136,29 @@ internal fun Shelf(a: LibraryState) {
             ItemRow(Icons.Rounded.PushPin,if(v.pinned>0)"取消置顶" else "置顶") {
                 a.modify(v.id){it.copy(pinned=if(it.pinned>0) 0 else now())};editing=null
             }
-            if(v.playable && v.count>1) ItemRow(Icons.Rounded.FormatListNumbered,"选集"){editing=null;episodes=v}
+            if(v.playable && v.count>1) ItemRow(Icons.Rounded.FormatListNumbered,"选集","共 ${v.count} 集"){editing=null;episodes=v}
             if(!v.playable)ItemRow(Icons.Rounded.RateReview,"写短评",v.review.take(48).ifBlank{null}){editing=null;review=v}
-            if(!v.playable) ItemRow(Icons.Rounded.DriveFileMove,"移至分组",v.group.ifBlank{"未分组"}){editing=null;moving=listOf(v)}
+            if(!v.playable) ItemRow(Icons.AutoMirrored.Rounded.DriveFileMove,"移至分组",v.group.ifBlank{"未分组"}){editing=null;moving=listOf(v)}
             ItemRow(Icons.Rounded.Edit,"更改名称"){editing=null;renaming=v}
-            if (v.playable && v.count>1) {
-                var rows by remember {mutableStateOf(emptyList<Chapter>())}
-                LaunchedEffect(v.id) { rows=withContext(Dispatchers.Default){a.store.catalog(v.id)} }
-                rows.forEachIndexed { n, row -> TextButton({editing=null;a.open(v.id,n)}){ Text(row.title) } }
-            }
             if (v.sourceType==WEB) ItemRow(Icons.Rounded.Download,"管理缓存","已缓存 ${v.cached} 章"){editing=null;a.panel(Panel.DOWNLOADS)}
             ItemRow(Icons.Rounded.TaskAlt,if(v.done)"标记为在读" else "标记已完成"){a.modify(v.id){it.copy(done=!it.done)};editing=null}
             ItemRow(Icons.Rounded.DeleteOutline,"从书架移除",tint=StarTokens.TintPink){editing=null;deleting=v}
         }
     }
     renaming?.let { v -> Editor("更改名称",v.title,{renaming=null}) { name -> a.modify(v.id){it.copy(title=name)};renaming=null } }
-    deleting?.let { v -> Confirm("移除《${v.title}》？","这会删除星阅内的副本、缓存和笔记。原文件保留。","移除",{deleting=null}){
+    deleting?.let { v -> Confirm("移除《${v.title}》？","这会删除星阅内的副本、缓存和笔记。原文件保留。","移除",{deleting=null},destructive=true){
         a.remove(v.id);deleting=null
     } }
 }
 
 @Composable
-private fun RecentCard(a: LibraryState,recent:List<Volume>) {
+internal fun RecentCard(a: LibraryState, recent: List<Volume>, companion: @Composable () -> Unit = {}) {
     val cards=remember(recent){recent.map { v->
         ShelfResume(v.id,v.title,v.progress,if(v.playable)v.progressLabel else v.facts.remainingLabel(),v.pinned>0,
-            v.chapter,v.offset,v.isComic,v.fresh,v.playable)
+            v.chapter,v.offset,v.isComic,v.newChapters,v.playable,v.displayCoverPath)
     }}
     ResumeShelf(cards,((a.data.diary[today()]?.seconds ?: 0)/60).toInt(),a.data.streak(),a.prefs.goal,
-        open={a.open(it)},heading={n->
+        open={a.open(it)},companion=companion,heading={n->
             val v=recent[n]
             val title by produceState<String?>(null,v.id,v.chapter,v.count){
                 if(v.sourceType!=PDF)value=withContext(Dispatchers.Default){runCatching{a.store.catalog(v.id).getOrNull(v.chapter)?.title}.getOrNull()}
@@ -171,6 +166,6 @@ private fun RecentCard(a: LibraryState,recent:List<Volume>) {
             if(v.sourceType==PDF)v.progressLabel else title
         }){n,mod->
         val v=recent[n]
-        Cover(a,v.title,v.cover,mod,v)
+        BookCover(v,mod,compact=true)
     }
 }

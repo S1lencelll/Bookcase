@@ -2,6 +2,8 @@
 
 package com.starreader.app.ui.starlight
 
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
@@ -29,16 +31,17 @@ internal fun Panel(title:String,back:()->Unit,scroll:Boolean=true,content:@Compo
         Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background) {
             Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding(),contentAlignment=Alignment.TopCenter) {
                 Column(Modifier.widthIn(max=780.dp).fillMaxSize()) {
-                    Row(Modifier.fillMaxWidth().heightIn(min=52.dp).padding(horizontal=6.dp),
+                    Row(Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(horizontal=6.dp),
                         verticalAlignment=Alignment.CenterVertically) {
                         ActionGlyph(Icons.AutoMirrored.Rounded.ArrowBack,"返回",click=back)
-                        Text(title,Modifier.weight(1f),fontWeight=FontWeight.Bold,fontSize=20.sp, maxLines=1,
+                        Text(title, Modifier.weight(1f).semantics { heading() }, fontWeight = FontWeight.Bold, fontSize = 21.sp, maxLines = 1,
                             overflow=TextOverflow.Ellipsis)
                     }
+                    HorizontalDivider(color = StarTokens.DividerColor)
                     // Keep a bounded viewport for lazy lists. On simple pages the bottom spacing scrolls with the content.
                     val body = Modifier.fillMaxWidth().weight(1f)
                     val viewport = if(scroll) body.verticalScroll(rememberScrollState()) else body
-                    Column(viewport.padding(start=16.dp, end=16.dp, top=6.dp, bottom=if(scroll) 28.dp else 6.dp),
+                    Column(viewport.padding(start=16.dp, end=16.dp, top = 14.dp, bottom = if (scroll) 28.dp else 6.dp),
                         verticalArrangement=Arrangement.spacedBy(11.dp),content=content)
                 }
             }

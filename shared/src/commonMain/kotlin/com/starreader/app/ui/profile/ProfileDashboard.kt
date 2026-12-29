@@ -8,7 +8,7 @@ import com.starreader.app.ui.components.StarIndentedDivider
 import com.starreader.app.ui.theme.StarTokens
 import com.starreader.app.ui.theme.StarIconTint
 import com.starreader.app.ui.components.StarEmptyState
-import androidx.compose.foundation.selection.toggleable
+import com.starreader.app.ui.components.StarEmptyArt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.IconButton
@@ -17,10 +17,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,46 +24,33 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 internal data class ProfileOption(
     val icon: ImageVector,
     val title: String,
     val subtitle: String,
     val tint: StarIconTint,
+    val keywords: String = "",
     val onClick: () -> Unit
 )
 
@@ -75,8 +58,11 @@ internal data class ProfileOption(
 internal fun ProfileDashboard(
     sections: List<Pair<String, List<ProfileOption>>>,
     backHandler: @Composable (Boolean, () -> Unit) -> Unit,
-    userCard: @Composable () -> Unit, studio: @Composable () -> Unit, musicGame: @Composable () -> Unit,
-    appearancePicker: @Composable () -> Unit, intro: @Composable () -> Unit
+    userCard: @Composable () -> Unit,
+    studio: @Composable (String) -> Unit,
+    appearancePicker: @Composable () -> Unit, intro: (@Composable () -> Unit)?,
+    watchTitle: String = "放映厅",
+    onRefresh: () -> Unit = {}
 ) {
     var finding by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -84,9 +70,10 @@ internal fun ProfileDashboard(
     backHandler(finding) { stopSearch() }
     val pageScroll = rememberScrollState()
     val resultScroll = rememberScrollState()
+    com.starreader.app.ui.main.TabTop(if (finding) resultScroll else pageScroll, onRefresh)
     LaunchedEffect(query) { if (finding) resultScroll.scrollTo(0) }
-    Column(Modifier.fillMaxSize().background(StarTokens.PageBg).statusBarsPadding()
-        .navigationBarsPadding().imePadding().padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().statusBarsPadding()
+        .navigationBarsPadding().imePadding().padding(horizontal = 18.dp)) {
         if (finding) {
             val focus = remember { FocusRequester() }
             LaunchedEffect(Unit) { focus.requestFocus() }
@@ -98,40 +85,42 @@ internal fun ProfileDashboard(
                         IconButton({ query = "" }) { Icon(Icons.Rounded.Close, "清空搜索") }
                     } },
                     placeholder = { Text("搜索设置", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(StarTokens.CardRadius),
                     modifier = Modifier.weight(1f).focusRequester(focus)
                 )
                 TextButton(onClick = { stopSearch() }) { Text("取消") }
             }
         }
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(if (finding) resultScroll else pageScroll)) {
+            val term = query.trim()
+            val spaceResult = finding && term.isNotEmpty() && hasStarSpaceResult(term, watchTitle)
             if (!finding) {
                 ProfileTitle { finding=true }
                 Spacer(Modifier.height(8.dp))
                 userCard()
                 Spacer(Modifier.height(12.dp))
-                studio()
-                Spacer(Modifier.height(16.dp))
-                musicGame()
+                studio("")
+            } else if (spaceResult) {
+                studio(term)
             }
-            val term = query.trim()
             val appearance = "外观主题 跟随系统 星光浅色 深空暗夜".contains(term)
             val matches = sections.mapNotNull { (group, entries) ->
-                val rows = entries.filter { group.contains(term, true) || it.title.contains(term, true) || it.subtitle.contains(term, true) }
+                val rows = entries.filter { group.contains(term, true) || it.title.contains(term, true) || it.subtitle.contains(term, true) ||
+                    it.keywords.contains(term, true) }
                 if (rows.isEmpty()) null else group to rows
             }
             if (appearance) {
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(18.dp))
                 GroupTitle("外观主题")
                 appearancePicker()
             }
-            val tour = "星阅介绍 产品介绍 宣传片 播放视频 新手入门 应用与关于".contains(term)
-            if (matches.isEmpty() && !appearance && !tour) {
+            val tour = intro != null && "星阅介绍 产品介绍 宣传片 播放视频 新手入门 应用与关于".contains(term)
+            if (matches.isEmpty() && !appearance && !tour && !spaceResult) {
                 StarEmptyState(Icons.Rounded.Search, "没有找到相关设置", "可以试试「备份」「听书」或「主题」。",
-                    actionLabel = "查看全部设置", onAction = { query = "" })
+                    actionLabel = "查看全部设置", onAction = { query = "" }, art = StarEmptyArt.SEARCH)
             }
             matches.forEach { (group, rows) ->
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(18.dp))
                 GroupTitle(group)
                 StarSectionCard {
                     rows.forEachIndexed { i, row ->
@@ -151,22 +140,5 @@ internal fun ProfileDashboard(
 
 @Composable
 internal fun GroupTitle(text: String) {
-    Row(
-        modifier = Modifier.padding(bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(width = 3.dp, height = 12.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(StarTokens.AccentGradient)
-        )
-        Spacer(Modifier.width(7.dp))
-        Text(
-            text,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = StarTokens.PrimaryDeep
-        )
-    }
+    com.starreader.app.ui.components.StarCaption(text, Modifier.padding(bottom = 6.dp))
 }

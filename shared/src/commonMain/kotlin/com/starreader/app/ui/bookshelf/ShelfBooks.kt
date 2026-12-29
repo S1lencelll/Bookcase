@@ -2,8 +2,11 @@
 
 package com.starreader.app.ui.bookshelf
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import com.starreader.app.ui.components.StarSectionCard
 import com.starreader.app.ui.components.StarEmptyState
+import com.starreader.app.ui.components.StarEmptyArt
 import com.starreader.app.ui.theme.StarTokens
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -23,7 +26,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -78,37 +80,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.starreader.app.ui.theme.AccentRed
-import com.starreader.app.ui.theme.NightSkyBrush
-import com.starreader.app.ui.theme.SparkleIcon
 import com.starreader.app.ui.theme.StarGold
-import com.starreader.app.ui.theme.StarGradient
-import com.starreader.app.ui.theme.StarGradientHorizontal
 import com.starreader.app.ui.theme.StarIndigo
 import com.starreader.app.ui.theme.StarProgressBar
-import com.starreader.app.ui.theme.Starfield
-import com.starreader.app.ui.theme.bookCoverPalette
-import com.starreader.app.ui.theme.drawFourPointStar
-import kotlin.math.abs
+import com.starreader.app.ui.theme.starPressScale
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.starreader.app.data.model.ShelfBook
-import com.starreader.app.ui.displayAuthor
 
 // Images and language conversion are backed by each platform's file and network services.
 internal val LocalBookImage = staticCompositionLocalOf<@Composable (ShelfBook,String,Modifier,()->Unit)->Unit> {
@@ -180,28 +173,31 @@ internal fun BookGridItem(
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Column(
         modifier = if (dragEnabled) Modifier.shelfTap(onClick, onLongClick)
-            else Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            else Modifier
+                .starPressScale(interactionSource, pressedScale = 0.96f)
+                .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = androidx.compose.foundation.LocalIndication.current,
+                    onClick = onClick,
+                    onLongClick = onLongClick
+                )
     ) {
-        Surface(
-            shape = RoundedCornerShape((com.starreader.app.ui.theme.LocalSkin.current?.round?.div(2) ?: 10).dp),
-            shadowElevation = (com.starreader.app.ui.theme.LocalSkin.current?.style?.depth ?: 4).dp,
-            color = Color.Transparent
-        ) {
-            BookCover(
-                book = book,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(com.starreader.app.ui.theme.LocalSkin.current?.style?.let { Modifier.aspectRatio(it.ratio/100f) }
-                        ?: Modifier.height(shelfCoverHeight()))
-            )
+        val skin = com.starreader.app.ui.theme.LocalSkin.current
+        Column(Modifier.fillMaxWidth()
+            .semantics(mergeDescendants = true) {
+                stateDescription = listOf(book.progressLabel, if (showGroup) book.groupName else "")
+                    .filter(String::isNotBlank).joinToString("，")
+            }, horizontalAlignment = Alignment.CenterHorizontally) {
+            val cover = if (skin == null) Modifier.fillMaxWidth().height(shelfCoverHeight())
+                else Modifier.fillMaxWidth().aspectRatio(skin.style.ratio / 100f)
+            Column(Modifier.widthIn(max = if (skin == null) 126.dp else Dp.Infinity).fillMaxWidth()) {
+                BookCover(book, cover)
+                ShelfBookCaption(displayBookText(book.title), if (book.markedFinished) 1f else book.progressPercent)
+            }
         }
-        ShelfBookCaption(
-            displayBookText(book.title),
-            if (book.markedFinished) 1f else book.progressPercent,
-            if (book.markedFinished) "已完结" else book.progressLabel
-        ) { if (showGroup) GroupLabel(book) }
     }
 }
 
@@ -217,7 +213,7 @@ internal fun BookListRow(
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(14.dp),
-        shadowElevation = 1.dp,
+        border = BorderStroke(StarTokens.BorderWidth, StarTokens.CardBorder),
         modifier = Modifier
             .fillMaxWidth()
             .then(if (dragEnabled) Modifier.shelfTap(onClick, onLongClick)
@@ -242,8 +238,8 @@ internal fun BookListRow(
                     }
                     Text(
                         book.title, modifier = Modifier.weight(1f),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -254,7 +250,7 @@ internal fun BookListRow(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     if (book.markedFinished) "已完结" else book.progressLabel,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(6.dp))
@@ -269,11 +265,7 @@ internal fun BookListRow(
     }
 }
 
-/**
- * 精装实体书质感封面：
- * 1) 优先展示用户自定义 / EPUB / 网页封面图，叠加微妙书脊折痕与内描边；
- * 2) 默认生成 8 套高质感典藏布面/宣纸配色 + 4 种几何/星轨底纹 + 衬线排版 + 立体书脊压痕。
- */
+/** 优先显示原图并保留书脊压痕，缺图或加载失败时使用本地绘制的星夜精装封面。 */
 @Composable
 internal fun BookCover(
     book: ShelfBook,
@@ -283,304 +275,28 @@ internal fun BookCover(
     val coverPath = book.displayCoverPath
     var coverFailed by remember(coverPath) { mutableStateOf(false) }
     val hasVisualCover = !coverPath.isNullOrBlank() && !coverFailed
-    val isEpub = book.isEpub || book.fileName.endsWith(".epub", ignoreCase = true)
-    val formatTag = when {
-        book.sourceType == "LOCAL_PDF" -> "PDF"
-        book.isComic -> "漫画"
-        book.isWebNovel -> "网文"
-        isEpub -> "EPUB"
-        else -> "TXT"
+    val style = com.starreader.app.ui.theme.LocalSkin.current
+    if (compact) {
+        Box(modifier.clip(RoundedCornerShape(4.dp))) {
+            if (hasVisualCover) {
+                LocalBookImage.current(book, requireNotNull(coverPath), Modifier.fillMaxSize()) { coverFailed = true }
+            } else ShelfHardcover(book, true)
+        }
+        return
     }
-    val palette = remember(book.coverSeed) { bookCoverPalette(book.coverSeed) }
-    val patternType = remember(book.coverSeed) { abs(book.coverSeed % 4) }
-    val cornerRadius = if (compact) 6.dp else 9.dp
-    val shape = RoundedCornerShape(
-        topStart = if (compact) 3.dp else 4.dp,
-        bottomStart = if (compact) 3.dp else 4.dp,
-        topEnd = cornerRadius,
-        bottomEnd = cornerRadius
-    )
-
-    Box(
-        modifier = modifier
-            .clip(shape)
-            .background(
-                Brush.linearGradient(
-                    colorStops = arrayOf(
-                        0.0f to palette.top,
-                        0.52f to palette.mid,
-                        1.0f to palette.bottom
-                    )
-                )
-            )
-    ) {
-        if (hasVisualCover) {
-            LocalBookImage.current(book,requireNotNull(coverPath),Modifier.fillMaxSize()) { coverFailed = true }
-            // 实体书脊微光折痕，让真实图片也有精装书质感
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .width(if (compact) 5.dp else 8.dp)
-                    .align(Alignment.CenterStart)
-                    .background(
-                        Brush.horizontalGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.Black.copy(alpha = 0.24f),
-                                0.35f to Color.White.copy(alpha = 0.22f),
-                                0.65f to Color.Black.copy(alpha = 0.14f),
-                                1.0f to Color.Transparent
-                            )
-                        )
-                    )
-            )
-        } else {
-            // 典藏书封艺术底纹 + 书脊折痕 + 内框装饰
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                val accent = palette.accent
-
-                // 顶部柔和光晕
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            accent.copy(alpha = if (palette.isLight) 0.14f else 0.16f),
-                            Color.Transparent
-                        ),
-                        center = Offset(w * 0.82f, h * 0.16f),
-                        radius = w * 0.85f
-                    ),
-                    radius = w * 0.85f,
-                    center = Offset(w * 0.82f, h * 0.16f)
-                )
-
-                when (patternType) {
-                    0 -> {
-                        // 星轨弯月：右下角细环轨道 + 四角星
-                        val cx = w * 0.82f
-                        val cy = h * 0.82f
-                        drawCircle(
-                            color = accent.copy(alpha = 0.18f),
-                            radius = w * 0.42f,
-                            center = Offset(cx, cy),
-                            style = Stroke(width = 1.1f)
-                        )
-                        drawCircle(
-                            color = accent.copy(alpha = 0.11f),
-                            radius = w * 0.58f,
-                            center = Offset(cx, cy),
-                            style = Stroke(width = 0.9f)
-                        )
-                        if (!compact) {
-                            drawFourPointStar(
-                                center = Offset(w * 0.78f, h * 0.74f),
-                                radius = w * 0.085f,
-                                color = accent.copy(alpha = 0.45f)
-                            )
-                            drawCircle(
-                                color = accent.copy(alpha = 0.42f),
-                                radius = 2.2f,
-                                center = Offset(w * 0.62f, h * 0.86f)
-                            )
-                        }
-                    }
-
-                    1 -> {
-                        // 典藏双线框：精致内嵌边框
-                        val inset = if (compact) 4.dp.toPx() else 7.dp.toPx()
-                        val leftInset = if (compact) 7.dp.toPx() else 12.dp.toPx()
-                        drawRect(
-                            color = accent.copy(alpha = 0.24f),
-                            topLeft = Offset(leftInset, inset),
-                            size = Size(w - leftInset - inset, h - inset * 2),
-                            style = Stroke(width = 1f)
-                        )
-                        if (!compact) {
-                            val inner = 3.dp.toPx()
-                            drawRect(
-                                color = accent.copy(alpha = 0.12f),
-                                topLeft = Offset(leftInset + inner, inset + inner),
-                                size = Size(w - leftInset - inset - inner * 2, h - (inset + inner) * 2),
-                                style = Stroke(width = 0.8f)
-                            )
-                        }
-                    }
-
-                    2 -> {
-                        // 柔光丝带：优雅对角缎带光影 + 底部微星
-                        val band = Path().apply {
-                            moveTo(w * 0.15f, h)
-                            lineTo(w, h * 0.36f)
-                            lineTo(w, h * 0.62f)
-                            lineTo(w * 0.44f, h)
-                            close()
-                        }
-                        drawPath(
-                            path = band,
-                            color = accent.copy(alpha = if (palette.isLight) 0.10f else 0.08f)
-                        )
-                        if (!compact) {
-                            drawFourPointStar(
-                                center = Offset(w * 0.80f, h * 0.18f),
-                                radius = w * 0.065f,
-                                color = accent.copy(alpha = 0.38f)
-                            )
-                        }
-                    }
-
-                    else -> {
-                        // 远山墨韵：底部双层流畅曲线
-                        val wave1 = Path().apply {
-                            moveTo(0f, h * 0.78f)
-                            cubicTo(w * 0.30f, h * 0.66f, w * 0.62f, h * 0.88f, w, h * 0.74f)
-                            lineTo(w, h)
-                            lineTo(0f, h)
-                            close()
-                        }
-                        val wave2 = Path().apply {
-                            moveTo(0f, h * 0.86f)
-                            cubicTo(w * 0.35f, h * 0.94f, w * 0.68f, h * 0.76f, w, h * 0.84f)
-                            lineTo(w, h)
-                            lineTo(0f, h)
-                            close()
-                        }
-                        drawPath(wave1, accent.copy(alpha = if (palette.isLight) 0.11f else 0.09f))
-                        drawPath(wave2, accent.copy(alpha = if (palette.isLight) 0.16f else 0.13f))
-                    }
-                }
-
-                // 左侧书脊 3D 立体折痕
-                val spineW = if (compact) 6.dp.toPx() else 10.dp.toPx()
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        colorStops = arrayOf(
-                            0.0f to Color.Black.copy(alpha = if (palette.isLight) 0.14f else 0.34f),
-                            0.32f to Color.White.copy(alpha = if (palette.isLight) 0.35f else 0.18f),
-                            0.58f to Color.Black.copy(alpha = if (palette.isLight) 0.10f else 0.24f),
-                            0.78f to Color.White.copy(alpha = 0.08f),
-                            1.0f to Color.Transparent
-                        ),
-                        startX = 0f,
-                        endX = spineW
-                    ),
-                    size = Size(spineW, h)
-                )
-
-                // 底部轻微压暗增强立体感
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = if (palette.isLight) 0.06f else 0.20f)),
-                        startY = h * 0.65f,
-                        endY = h
-                    )
-                )
-            }
-
-            // 精致排版层
-            if (compact) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(start = 9.dp, top = 8.dp, end = 6.dp, bottom = 6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(12.dp)
-                            .height(1.5.dp)
-                            .background(palette.accent.copy(alpha = 0.8f), RoundedCornerShape(1.dp))
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = displayBookText(book.title),
-                        color = palette.titleColor,
-                        fontFamily = FontFamily.Serif,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        lineHeight = 12.5.sp
-                    )
-                    Spacer(Modifier.weight(1f))
-                }
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(start = 16.dp, top = 14.dp, end = 12.dp, bottom = 11.dp)
-                ) {
-                    // 置顶角标占用顶部装饰区，保留原书名位置。
-                    if (book.isPinned) Spacer(Modifier.height(3.dp))
-                    else Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .width(16.dp)
-                                .height(1.5.dp)
-                                .background(palette.accent.copy(alpha = 0.85f), RoundedCornerShape(1.dp))
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(3.dp)
-                                .clip(CircleShape)
-                                .background(palette.accent.copy(alpha = 0.7f))
-                        )
-                    }
-                    Spacer(Modifier.height(9.dp))
-                    Text(
-                        text = displayBookText(book.title),
-                        color = palette.titleColor,
-                        fontFamily = FontFamily.Serif,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                        lineHeight = 18.5.sp,
-                        letterSpacing = 0.3.sp
-                    )
-                    book.author.displayAuthor()?.let { author ->
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = displayBookText(author),
-                            color = palette.subtitleColor.copy(alpha = 0.88f),
-                            fontSize = 9.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            letterSpacing = 0.4.sp
-                        )
-                    }
-                    Spacer(Modifier.weight(1f))
-
-                }
-            }
+    val radius = style?.round?.let { (it / 2).dp } ?: 4.dp
+    val depth = style?.style?.depth?.dp ?: 6.dp
+    val binding = RoundedCornerShape(2.dp, radius, radius, 2.dp)
+    Box(modifier.shadow(depth, binding).clip(binding).background(Color(0xFF23243C))) {
+        Box(Modifier.matchParentSize().paperEdge())
+        Box(Modifier.fillMaxWidth(.91f).fillMaxHeight().clip(binding)) {
+            if (hasVisualCover) {
+                LocalBookImage.current(book, requireNotNull(coverPath), Modifier.fillMaxSize()) { coverFailed = true }
+            } else ShelfHardcover(book, false)
+            Box(Modifier.matchParentSize().clothSpine())
+            if (book.isPinned) BookPinIcon(Modifier.align(Alignment.TopStart).padding(3.dp)
+                .background(StarIndigo.copy(.88f), CircleShape).padding(3.dp), StarGold)
         }
-
-        if (!compact) {
-            if (book.isPinned) {
-                BookPinIcon(
-                    Modifier.align(Alignment.TopStart).padding(4.dp)
-                        .background(StarIndigo.copy(alpha = .92f), CircleShape)
-                        .border(.6.dp, StarGold.copy(alpha = .65f), CircleShape)
-                        .padding(3.dp),
-                    StarGold
-                )
-            }
-            BookFormatBadge(formatTag, Modifier.align(Alignment.BottomEnd).padding(6.dp))
-        }
-
-        // 统一柔和内高光描边，提升精装书边缘锐度
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .border(
-                    width = 0.6.dp,
-                    color = if (!hasVisualCover && palette.isLight) {
-                        Color.Black.copy(alpha = 0.10f)
-                    } else {
-                        Color.White.copy(alpha = 0.16f)
-                    },
-                    shape = shape
-                )
-        )
     }
 }
 
@@ -588,6 +304,7 @@ internal fun BookCover(
 
 @Composable
 internal fun EmptyShelf(
+    onSearch: () -> Unit, onMore: () -> Unit,
     onCreateGroup: () -> Unit,
     onMedium: (ShelfMedium) -> Unit,
     onHistory: () -> Unit,
@@ -598,39 +315,27 @@ internal fun EmptyShelf(
     onSpeechHint: () -> Unit,
     companionRow: @Composable () -> Unit
 ) {
+    val scroll = rememberScrollState()
+    com.starreader.app.ui.main.TabTop(scroll)
     Column(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scroll)
             .padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Spacer(Modifier.height(28.dp))
-        Text(
-            text = "书架",
-            fontSize = 27.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Spacer(Modifier.height(18.dp))
+        ShelfTitleBar(0, false, onHistory, onSearch, onImport, onMore)
         MediumTabs(ShelfMedium.NOVELS, onMedium)
         companionRow()
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            TextButton(onClick = onHistory) { Text("浏览记录 ›") }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TextButton(onClick = onCreateGroup) { Text("＋ 新建分组") }
         }
-        EmptyIllustration()
-        Spacer(Modifier.height(20.dp))
-        Text("书架还是空的", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = "导入本地 TXT / EPUB，仿真翻页、自动分章、云端听书",
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center
+        StarEmptyState(
+            Icons.AutoMirrored.Filled.MenuBook, "书架还是空的",
+            "导入 TXT 或 EPUB 文件，也可以从下方选择其他方式。",
+            art = StarEmptyArt.SHELF
         )
-        Spacer(Modifier.height(20.dp))
         Surface(
             onClick = onImport,
             shape = RoundedCornerShape(50),
@@ -639,7 +344,7 @@ internal fun EmptyShelf(
         ) {
             Box(
                 modifier = Modifier
-                    .background(StarGradientHorizontal, RoundedCornerShape(50))
+                    .background(StarTokens.AccentGradient, RoundedCornerShape(50))
                     .padding(horizontal = 36.dp, vertical = 12.dp)
             ) {
                 Text(
@@ -652,8 +357,8 @@ internal fun EmptyShelf(
         }
         Spacer(Modifier.height(26.dp))
         Text(
-            text = "也可以从这些地方开始",
-            fontSize = 11.sp,
+            text = "更多入口",
+            fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.fillMaxWidth()
         )
@@ -697,81 +402,6 @@ internal fun EmptyShelf(
 }
 
 @Composable
-private fun EmptyIllustration() {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(150.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .offset(x = (-34).dp, y = 8.dp)
-                .size(96.dp, 122.dp)
-                .rotate(-14f)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color.White)
-                .border(1.dp, AccentRed.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
-        )
-        Box(
-            modifier = Modifier
-                .offset(x = 34.dp, y = 6.dp)
-                .size(96.dp, 122.dp)
-                .rotate(12f)
-                .clip(RoundedCornerShape(10.dp))
-                .background(AccentRed.copy(alpha = 0.12f))
-        )
-        Box(
-            modifier = Modifier
-                .size(106.dp, 136.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(NightSkyBrush)
-                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(14.dp))
-        ) {
-            Starfield(modifier = Modifier.fillMaxSize(), starCount = 16, seed = 99, density = 0.7f)
-            Column(modifier = Modifier.padding(start = 14.dp, top = 16.dp, end = 12.dp)) {
-                SparkleIcon(modifier = Modifier.size(14.dp), color = StarGold)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "StarReader",
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(Modifier.height(10.dp))
-                Box(
-                    Modifier
-                        .width(46.dp)
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Color.White.copy(alpha = 0.35f))
-                )
-                Spacer(Modifier.height(5.dp))
-                Box(
-                    Modifier
-                        .width(62.dp)
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Color.White.copy(alpha = 0.20f))
-                )
-            }
-            // 星光书签
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(end = 14.dp)
-                    .width(12.dp)
-                    .height(28.dp)
-                    .background(
-                        StarGradient,
-                        RoundedCornerShape(bottomStart = 4.dp, bottomEnd = 4.dp)
-                    )
-            )
-        }
-    }
-}
-
-@Composable
 private fun QuickEntry(
     icon: ImageVector,
     title: String,
@@ -781,7 +411,7 @@ private fun QuickEntry(
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(14.dp),
-        shadowElevation = 1.dp,
+        border = BorderStroke(StarTokens.BorderWidth, StarTokens.CardBorder),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
@@ -794,22 +424,22 @@ private fun QuickEntry(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(CircleShape)
-                    .background(AccentRed.copy(alpha = 0.10f)),
+                    .background(StarTokens.PrimaryDeep.copy(alpha = .10f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     icon,
                     contentDescription = null,
-                    tint = AccentRed,
+                    tint = StarTokens.PrimaryDeep,
                     modifier = Modifier.size(17.dp)
                 )
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Text(
                     subtitle,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -825,13 +455,14 @@ internal fun ImportingBanner() {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp),
+            .clip(RoundedCornerShape(14.dp)).background(StarTokens.PrimaryDeep.copy(alpha = .09f))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         CircularProgressIndicator(
             modifier = Modifier.size(15.dp),
             strokeWidth = 2.dp,
-            color = AccentRed
+            color = StarTokens.PrimaryDeep
         )
         Spacer(Modifier.width(9.dp))
         Text("正在导入并解析章节…", fontSize = 12.sp)
@@ -850,13 +481,15 @@ internal fun MediumTabs(current: ShelfMedium, select: (ShelfMedium) -> Unit) {
 internal fun EmptyFilterHint(message: String, detail: String, canReset: Boolean, onReset: () -> Unit) {
     StarSectionCard {
         StarEmptyState(if (canReset) Icons.Filled.Search else Icons.AutoMirrored.Filled.MenuBook,
-            message, detail, actionLabel = if (canReset) "清除筛选" else null, onAction = onReset)
+            message, detail, actionLabel = if (canReset) "清除筛选" else null, onAction = onReset,
+            art = if (canReset) StarEmptyArt.SEARCH else StarEmptyArt.SHELF, compact = true)
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MoreMenu(
+    tools: @Composable () -> Unit,
     animeOnly: Boolean,
     undoCount: Int,
     onUndo: () -> Unit,
@@ -881,6 +514,7 @@ internal fun MoreMenu(
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.padding(vertical = 10.dp)
             )
+            tools()
             if (undoCount > 0) ActionRow(Icons.Filled.Restore, "撤销上次移书 · 可撤销 $undoCount 次", onUndo)
             ActionRow(Icons.Filled.Add, "导入 TXT / EPUB / CBZ / ZIP / PDF", onImport)
             ActionRow(Icons.Filled.Image, "导入漫画图片文件夹", onFolder)
@@ -936,7 +570,8 @@ internal fun BookFormatBadge(format: String, modifier: Modifier) {
         Row(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(4.dp).clip(CircleShape).background(dot))
             Spacer(Modifier.width(4.dp))
-            Text(format, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+            Text(format, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

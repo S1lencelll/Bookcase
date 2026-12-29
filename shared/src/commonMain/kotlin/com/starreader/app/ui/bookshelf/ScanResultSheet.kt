@@ -2,6 +2,9 @@
 
 package com.starreader.app.ui.bookshelf
 
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import com.starreader.app.ui.theme.StarTokens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -112,7 +115,7 @@ internal fun <Id : Any> ScanResultSheet(
             }
             Text(
                 "仅扫描已选择的目录和子目录，可勾选需要导入的文件",
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(10.dp))
@@ -123,12 +126,13 @@ internal fun <Id : Any> ScanResultSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (checked) StarTokens.PrimaryDeep.copy(alpha = .09f) else StarTokens.CardBg)
+                            .toggleable(checked, role = Role.Checkbox) {
                                 selectedPaths = if (checked) selectedPaths - file.uri
                                 else selectedPaths + file.uri
                             }
-                            .padding(vertical = 9.dp, horizontal = 4.dp),
+                            .padding(vertical = 10.dp, horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -142,14 +146,14 @@ internal fun <Id : Any> ScanResultSheet(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 file.name,
-                                fontSize = 13.sp,
+                                fontSize = 14.sp,
                                 fontWeight = if (checked) FontWeight.Medium else FontWeight.Normal,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 file.parent.ifBlank { "所选目录" },
-                                fontSize = 10.sp,
+                                fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -158,11 +162,11 @@ internal fun <Id : Any> ScanResultSheet(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             if (file.size < 0) "大小未知" else formatSize(file.size),
-                            fontSize = 10.sp,
+                            fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                    Spacer(Modifier.height(4.dp))
                 }
             }
             Spacer(Modifier.height(14.dp))
@@ -190,7 +194,7 @@ internal fun <Id : Any> ScanResultSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .then(
-                                if (canImport) Modifier.background(StarGradientHorizontal, RoundedCornerShape(50))
+                                if (canImport) Modifier.background(StarTokens.AccentGradient, RoundedCornerShape(50))
                                 else Modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(50))
                             )
                             .padding(vertical = 11.dp),
@@ -199,7 +203,7 @@ internal fun <Id : Any> ScanResultSheet(
                         Text(
                             "导入所选（${selectedPaths.size}）",
                             color = if (canImport) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 13.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }

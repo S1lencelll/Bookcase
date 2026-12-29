@@ -87,7 +87,7 @@ internal fun illustration(row:JsonObject,wallpaper:Boolean,allowMature:Boolean,r
                     else "https://api.lolicon.app/setu/v2?r18=${if(p.matureArt)2 else 0}&num=1&size=original&size=regular&proxy=i.pixiv.re&excludeAI=${p.excludeAi}"+
                         if(topic.isBlank())"" else "&tag="+quoted(topic.trim())
                 val data=codec.parseToJsonElement(a.bridge.read(url)).jsonObject
-                val row=if(wallpaper)data else data.rows("data").firstOrNull()?:problem("没有匹配的作品，换个标签试试")
+                val row=if(wallpaper)data else data.rows("data").firstOrNull()?:problem("暂无匹配作品，请换个标签")
                 val pic=illustration(row,wallpaper,p.matureArt,route)?:problem("作品信息不完整，请换一张")
                 for(path in pic.paths){
                     ensureActive()
@@ -105,9 +105,11 @@ internal fun illustration(row:JsonObject,wallpaper:Boolean,allowMature:Boolean,r
                 if(image!=null && pic!=null){
                     Image(image,pic.title,Modifier.fillMaxSize().clickable{full=true},contentScale=ContentScale.Fit)
                 }else if(busy)CircularProgressIndicator(Modifier.align(Alignment.Center),color=Color.White)
-                else Column(Modifier.align(Alignment.Center).padding(20.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                    Text(error,color=Color.White)
-                    TextButton({revision++}){Text("重试",color=Color.White)}
+                else Column(Modifier.align(Alignment.Center).verticalScroll(rememberScrollState()).padding(20.dp),
+                    horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(14.dp)){
+                    Icon(Icons.Rounded.ImageNotSupported,null,Modifier.size(40.dp),tint=Color.White.copy(.84f))
+                    Text(error,color=Color.White,textAlign=TextAlign.Center,style=type.bodyLarge)
+                    FilledTonalButton({revision++}){Text("重试")}
                 }
             }
             if(pic!=null)Row(verticalAlignment=Alignment.CenterVertically){
@@ -116,13 +118,13 @@ internal fun illustration(row:JsonObject,wallpaper:Boolean,allowMature:Boolean,r
                     Text(pic.author+(if(pic.mature)"  ·  R18" else ""),style=type.bodyMedium,color=colors.onSurfaceVariant)
                 }
                 StarAction(Icons.Rounded.ContentCopy,"复制作品链接"){a.native("copy",json("text" to pic.link))}
-                StarAction(Icons.Rounded.OpenInNew,"打开作品"){a.native("open",json("url" to pic.link))}
+                StarAction(Icons.AutoMirrored.Rounded.OpenInNew,"打开作品"){a.native("open",json("url" to pic.link))}
             }
             Button({revision++},Modifier.fillMaxWidth()){Text("换一张")}
         }
         val shown=bitmap
-        if(full && shown!=null)androidx.compose.ui.window.Dialog({full=false},androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)){
-            Image(shown,null,Modifier.fillMaxSize().background(Color.Black).clickable{full=false},contentScale=ContentScale.Fit)
+        if(full && shown!=null) PicturePreview({full=false}) {
+            Image(shown,item?.title ?: "每日一图",Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
         }
     }
     if(settings)Sheet("筛选与线路",{settings=false}){
@@ -141,5 +143,18 @@ internal fun illustration(row:JsonObject,wallpaper:Boolean,allowMature:Boolean,r
     }
     if(confirm)Confirm("年龄确认","我已满 18 周岁，了解开启后可能显示成人内容。","确认开启",{confirm=false}){
         confirm=false;a.settings{it.copy(matureArt=true)}
+    }
+}
+
+@Composable internal fun PicturePreview(close:()->Unit, content:@Composable BoxScope.()->Unit) {
+    androidx.compose.ui.window.Dialog(close,androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)) {
+        Box(Modifier.fillMaxSize().background(Color.Black).clickable(onClickLabel="关闭预览",onClick=close),
+            contentAlignment=Alignment.Center) {
+            content()
+            FilledIconButton(close,Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(12.dp),
+                colors=IconButtonDefaults.filledIconButtonColors(containerColor=Color.Black.copy(.68f),contentColor=Color.White)) {
+                Icon(Icons.Rounded.Close,"关闭预览")
+            }
+        }
     }
 }

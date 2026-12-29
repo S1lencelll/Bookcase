@@ -114,13 +114,13 @@ internal fun Workshop(a: LibraryState) {
         appearance={ LookPicker(p.appearance) { index -> a.settings { it.copy(appearance=index) } } },
         tune={
             StyleMixer(h,saved,assets={
-                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                     TextButton({select("font")}){Text(if(style.typeUri=="") "导入字体" else "更换字体")}
                     TextButton({select("icon")}){Text("我的图标")}
                     if(style.iconUri!="") TextButton({h.change(d.copy(style=style.copy(iconUri="")))}){Text("清除")}
                 }
             },wall={
-                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                     TextButton({select("video")}){Text("静音视频壁纸")}
                     TextButton({
                         a.launch {

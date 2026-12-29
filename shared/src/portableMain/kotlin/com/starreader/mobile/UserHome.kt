@@ -1,42 +1,27 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
-
 package com.starreader.mobile
 
-import androidx.compose.foundation.*
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.*
+import androidx.compose.material.icons.automirrored.rounded.Rule
 import androidx.compose.material.icons.rounded.*
-import androidx.compose.material3.*
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.*
-import androidx.compose.ui.*
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.*
-import androidx.compose.ui.unit.*
-import com.starreader.app.ui.components.*
-import com.starreader.app.ui.theme.*
-import kotlinx.coroutines.*
-import kotlinx.serialization.json.*
-
-
-import com.starreader.app.ui.profile.*
-import com.starreader.app.ui.starlight.*
-import com.starreader.app.ui.starbeat.BeatCard
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
-import com.starreader.app.ui.starbeat.BeatMedal
+import androidx.compose.ui.unit.dp
 import com.starreader.app.ui.circle.ProfileWishes
+import com.starreader.app.ui.components.StarIndentedDivider
+import com.starreader.app.ui.components.StarSectionCard
+import com.starreader.app.ui.profile.*
+import com.starreader.app.ui.starlight.MascotSprite
+import com.starreader.app.ui.starlight.Place
+import com.starreader.app.ui.starlight.StarMascot
+import com.starreader.app.ui.theme.StarTokens
+
+private const val WATCH_TITLE = "动漫馆"
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
@@ -46,26 +31,23 @@ internal fun UserHome(a:LibraryState) {
     val p=a.prefs
     var showWishes by remember { mutableStateOf(false) }
     var editing by remember{mutableStateOf(false)}
+    var backups by rememberSaveable { mutableStateOf(false) }
     if (showWishes && joined) PocketWishShelf(a) { showWishes = false }
     if(editing && joined) Account(a,a.vault){editing=false}
+    if (backups) ProfileBackupCenter(a) { backups = false }
     val groups=listOf(
-        "星光 AI 伴读" to listOf(
-            ProfileOption(Icons.Rounded.Forum,"AI 伴读对话","聊剧情、推荐好书，保留对话记录",StarTokens.TintPurple){a.panel(Panel.CHAT)},
-            ProfileOption(Icons.Rounded.AutoAwesome,"AI 模型与工具","配置模型接口与密钥",StarTokens.TintIndigo){a.panel(Panel.AI)}
-        ),
         "阅读与听书" to listOf(
             ProfileOption(Icons.Rounded.Palette,"阅读偏好","阅读模式、显示时间与电量、连续播放",StarTokens.TintPink){a.panel(Panel.SETTINGS)},
             ProfileOption(Icons.Rounded.Headphones,"听书引擎设置","系统朗读 · 语音、语速与对话",StarTokens.TintBlue){a.panel(Panel.SPEECH)},
-            ProfileOption(Icons.AutoMirrored.Rounded.Rule,"自定义分章正则","导入 TXT 时使用自己的分章规则",StarTokens.TintIndigo){a.panel(Panel.RULES)},
-            ProfileOption(Icons.Rounded.AutoFixHigh,"正文净化规则","清除水印、统一译名，保留原文件",StarTokens.TintPink){a.panel(Panel.RULES)}
+            ProfileOption(Icons.AutoMirrored.Rounded.Rule,"自定义分章正则","导入 TXT 时使用自己的分章规则",StarTokens.TintIndigo){a.openRules()},
+            ProfileOption(Icons.Rounded.AutoFixHigh,"正文净化规则","清除水印、统一译名，保留原文件",StarTokens.TintPink){a.openRules(cleanup=true)},
+            ProfileOption(Icons.Rounded.AutoAwesome,"AI 模型与工具","配置模型接口与密钥",StarTokens.TintIndigo){a.panel(Panel.AI)}
         ),
         "数据与缓存" to listOf(
-            ProfileOption(Icons.Rounded.Cloud,"星光云同步","使用书圈账号备份和恢复书架记录",StarTokens.TintMint){a.panel(Panel.CLOUD)},
+            ProfileOption(Icons.Rounded.Cloud, "数据备份与云同步中心", "云同步、JSON 导入导出与换机说明", StarTokens.TintMint,
+                "星光云同步 备份与恢复 导出 JSON 备份 从 JSON 恢复数据 迁移 进度 书签 阅历") { backups = true },
             ProfileOption(Icons.Rounded.Download,"下载管理","小说与漫画 · 下载队列、失败重试和空间清理",StarTokens.TintAmber){a.panel(Panel.DOWNLOADS)},
-            ProfileOption(Icons.Rounded.Cached,"图片内存缓存","${a.artBytes/1024} KB · 点击清理",StarTokens.TintAmber){a.clearImages()},
-            ProfileOption(Icons.Rounded.Inventory2,"备份与恢复","跨设备迁移说明与导入选项",StarTokens.TintPurple){a.panel(Panel.BACKUP)},
-            ProfileOption(Icons.Rounded.CloudUpload,"导出 JSON 备份","备份阅读进度、分组、书签与阅历",StarTokens.TintMint){a.export(false)},
-            ProfileOption(Icons.Rounded.CloudDownload,"从 JSON 恢复数据","合并恢复进度、分组、书签与阅历",StarTokens.TintMint){a.native("import",json("type" to "backup"))}
+            ProfileOption(Icons.Rounded.Cached,"图片内存缓存","${a.artBytes/1024} KB · 点击清理",StarTokens.TintAmber){a.clearImages()}
         ),
         "应用与关于" to listOf(
             ProfileOption(Icons.Rounded.SystemUpdate,"检查更新","星阅 · ${a.bridge.version}",StarTokens.TintIndigo){a.launch("检查更新"){a.checkVersion()}},
@@ -87,22 +69,70 @@ internal fun UserHome(a:LibraryState) {
             ReaderProfile(identity.display, identity.str("bio"), summary, joined, a.data.books.count { !it.playable },
                 "${tenths / 10}.${tenths % 10}", a.data.streak(),
                 edit = { if (joined) editing = true else a.panel(Panel.CIRCLE) },
-                open = { a.panel(Panel.CIRCLE) }, avatar = { Avatar(a, identity, 56) }) {
+                open = { a.panel(Panel.CIRCLE) },
+                avatar = {
+                    if (joined) Avatar(a, identity, 56)
+                    else {
+                        val img = artwork(a, null, "@starlight_cat")
+                        if (img != null) MascotSprite(img, StarMascot.CAT, 0, Modifier.size(56.dp), portrait = true)
+                        else Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.Pets, null, tint = StarTokens.TintPurple.foreground)
+                        }
+                    }
+                },
+                owner = joined && identity.flag("is_owner")
+            ) {
                 if (joined) ProfileWishes(a.wishes.size) { showWishes = true }
             }
         },
-        studio = { StudioLinks(::studio) },
-        musicGame = {
-            val records = a.data.beatRecords
-            val values = records.values
-            BeatCard(records.keys.map { it.substringBefore(':') }.distinct().size,
-                values.count { it.grade == "V" || it.grade == "φ" },
-                values.count { it.grade == "φ" }, values.sortedByDescending { it.score }.take(10).sumOf { it.score }/1000,
-                { a.panel(Panel.BEAT) }) {
-                BeatMedal(values.maxByOrNull { it.score }?.grade)
-            }
+        studio = { query ->
+            ProfileStarSpace(
+                visit = ::studio,
+                action = { key ->
+                    when (key) {
+                        "watch" -> a.discover("anime", "")
+                        "art" -> a.panel(Panel.ART)
+                    }
+                },
+                onStarBeat = { a.panel(Panel.BEAT) },
+                onChat = { a.panel(Panel.CHAT) },
+                query = query,
+                watchTitle = WATCH_TITLE
+            )
         },
         appearancePicker = { LookPicker(p.appearance) { n -> a.settings { it.copy(appearance = n) } } },
-        intro = { TourPreview(a) }
+        intro = { TourPreview(a) },
+        watchTitle = WATCH_TITLE
     )
+}
+
+@Composable
+private fun ProfileBackupCenter(a: LibraryState, close: () -> Unit) {
+    Sheet("数据备份与云同步中心", close) {
+        GroupTitle("多设备阅读")
+        StarSectionCard {
+            ItemRow(Icons.Rounded.Cloud, "星光云同步", "用书圈账号同步进度、书架与阅历", StarTokens.TintMint) {
+                close()
+                a.panel(Panel.CLOUD)
+            }
+            StarIndentedDivider()
+            ItemRow(Icons.Rounded.Inventory2, "换机与恢复说明", "了解如何导入原书并迁移阅读记录") {
+                close()
+                a.panel(Panel.BACKUP)
+            }
+        }
+        GroupTitle("阅读数据")
+        StarSectionCard {
+            ItemRow(Icons.Rounded.SaveAlt, "导出 JSON 备份", "保存进度、分组、书签与阅历", StarTokens.TintIndigo) {
+                close()
+                a.export(false)
+            }
+            StarIndentedDivider()
+            ItemRow(Icons.Rounded.FileOpen, "从 JSON 恢复数据", "选择备份文件，确认后合并到本机", StarTokens.TintBlue) {
+                close()
+                a.native("import", json("type" to "backup"))
+            }
+        }
+        PocketMessage(Icons.Rounded.Info, "备份含书签摘录，不含原书文件。换机时请先导入相同的书籍，再恢复记录。")
+    }
 }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -54,10 +55,14 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.starreader.app.ui.theme.LocalStarDarkTheme
@@ -66,7 +71,36 @@ import com.starreader.app.ui.theme.StarTokens
 import com.starreader.app.ui.theme.LocalBrand
 import com.starreader.app.ui.theme.drawFourPointStar
 
-/** Use the same small constellation and a contextual action on pages without content. */
+/** Coordinates in the local 2 × 2 transparent sprite sheet. Callers choose by state, never by copy. */
+internal enum class StarEmptyArt(val column: Int, val row: Int) {
+    SHELF(0, 0), SEARCH(1, 0), MESSAGE(0, 1), OFFLINE(1, 1)
+}
+
+@Composable
+private fun EmptyArtwork(art: StarEmptyArt, compact: Boolean, fallback: ImageVector) {
+    val sheet = emptySprites()
+    val side = when {
+        compact -> 76.dp
+        art == StarEmptyArt.SHELF -> 138.dp
+        else -> 108.dp
+    }
+    Box(Modifier.size(side), contentAlignment = Alignment.Center) {
+        if (sheet == null || sheet.width < 2 || sheet.height < 2) {
+            Icon(fallback, null, Modifier.size(32.dp), tint = StarTokens.PrimaryDeep)
+        } else Canvas(Modifier.matchParentSize()) {
+            val width = sheet.width / 2
+            val height = sheet.height / 2
+            val edge = size.minDimension.toInt()
+            if (edge > 0) drawImage(
+                sheet, srcOffset = IntOffset(art.column * width, art.row * height),
+                srcSize = IntSize(width, height),
+                dstOffset = IntOffset((size.width.toInt() - edge) / 2, (size.height.toInt() - edge) / 2),
+                dstSize = IntSize(edge, edge)
+            )
+        }
+    }
+}
+
 @Composable
 internal fun StarEmptyState(
     icon: ImageVector,
@@ -74,15 +108,20 @@ internal fun StarEmptyState(
     detail: String,
     modifier: Modifier = Modifier,
     actionLabel: String? = null,
-    onAction: (() -> Unit)? = null
+    onAction: (() -> Unit)? = null,
+    art: StarEmptyArt? = null,
+    compact: Boolean = false
 ) {
     val colors = MaterialTheme.colorScheme
     val accent = StarTokens.PrimaryDeep
     Column(
-        modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 20.dp),
+        modifier.fillMaxWidth().padding(horizontal = if (compact) 10.dp else 16.dp, vertical = if (compact) 10.dp else 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(Modifier.size(124.dp, 72.dp), contentAlignment = Alignment.Center) {
+        if (art != null) {
+            EmptyArtwork(art, compact, icon)
+            Spacer(Modifier.height(if (compact) 5.dp else 10.dp))
+        } else Box(Modifier.size(124.dp, 72.dp), contentAlignment = Alignment.Center) {
             Box(Modifier.size(58.dp).background(accent.copy(alpha = .1f), CircleShape))
             Canvas(Modifier.matchParentSize()) {
                 rotate(-16f) {
@@ -99,10 +138,12 @@ internal fun StarEmptyState(
                 Icon(icon, null, tint = accent, modifier = Modifier.size(23.dp))
             }
         }
-        Text(title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface,
+        Text(title, style = if (art == StarEmptyArt.SHELF && !compact) MaterialTheme.typography.titleLarge
+            else MaterialTheme.typography.titleMedium, color = colors.onSurface,
             fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
         Spacer(Modifier.height(5.dp))
-        Text(detail, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+        Text(detail, style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+            color = colors.onSurfaceVariant,
             textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 300.dp))
         if (onAction != null && actionLabel != null) {
             Spacer(Modifier.height(12.dp))
@@ -116,13 +157,11 @@ fun StarSectionCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val dark = LocalStarDarkTheme.current
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(StarTokens.CardRadius),
-        color = if (dark) MaterialTheme.colorScheme.surface else StarTokens.CardBg,
-        border = BorderStroke(StarTokens.BorderWidth,
-            if (dark) MaterialTheme.colorScheme.outlineVariant else StarTokens.CardBorder),
+        color = StarTokens.CardBg,
+        border = BorderStroke(StarTokens.BorderWidth, StarTokens.CardBorder),
         shadowElevation = StarTokens.CardElevation
     ) {
         Column(content = content)
@@ -156,12 +195,12 @@ fun StarSettingRow(
             modifier = Modifier.size(StarTokens.RowIconSize)
                 .clip(RoundedCornerShape(StarTokens.RowIconRadius))
                 .background(Brush.linearGradient(listOf(
-                    lerp(tint.background, colors.surface, .18f), tint.background
+                    lerp(tint.background, colors.surface, .28f), lerp(tint.background, tint.foreground, .08f)
                 ))),
             contentAlignment = Alignment.Center
         ) {
             val iconColor = if (dark) lerp(tint.foreground, Color.White, 0.3f) else tint.foreground
-            Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp),
+            Icon(icon, contentDescription = null, modifier = Modifier.size(21.dp),
                 tint = iconColor.copy(alpha = contentAlpha))
         }
         Spacer(Modifier.width(StarTokens.RowIconGap))
@@ -199,6 +238,48 @@ fun StarIndentedDivider(modifier: Modifier = Modifier) {
     )
 }
 
+/** Keep four shortcuts on one row when they fit, and give large labels two columns
+ * with the icon to their side. All items retain the full label for accessibility. */
+@Composable
+internal fun <T> StarQuickActions(
+    items: List<T>, title: (T) -> String, onOpen: (T) -> Unit, icon: @Composable (T) -> Unit
+) {
+    if (items.isEmpty()) return
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(6.dp)) {
+        val density = LocalDensity.current
+        val labelWidth = with(density) { (items.maxOf { title(it).length } * 13).sp.toDp() }
+        val compact = maxWidth / items.size < labelWidth + 14.dp
+        val columns = if (compact) 2 else items.size
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            for (row in items.chunked(columns)) {
+                Row(Modifier.fillMaxWidth()) {
+                    for (item in row) {
+                        val target = Modifier.weight(1f).clip(RoundedCornerShape(15.dp))
+                            .clickable(role = Role.Button) { onOpen(item) }
+                        if (compact) {
+                            Row(target.heightIn(min = 56.dp).padding(horizontal = 4.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                icon(item)
+                                Spacer(Modifier.width(7.dp))
+                                Text(title(item), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+                            }
+                        } else {
+                            Column(target.padding(vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                icon(item)
+                                Spacer(Modifier.height(6.dp))
+                                Text(title(item), style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center,
+                                    color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    if (row.size < columns) Spacer(Modifier.weight((columns - row.size).toFloat()))
+                }
+            }
+        }
+    }
+}
+
 /** The selection belongs to the caller. A pending selection may use an out-of-range index. */
 @Composable
 fun StarSegmentedPill(
@@ -213,12 +294,18 @@ fun StarSegmentedPill(
     val track = RoundedCornerShape(StarTokens.SegmentRadius)
     val thumb = RoundedCornerShape(StarTokens.SegmentRadius - 3.dp)
     BoxWithConstraints(
-        modifier = modifier.fillMaxWidth().height(maxOf(StarTokens.SegmentHeight, with(LocalDensity.current) { 20.sp.toDp() + 20.dp }))
+        modifier = modifier.fillMaxWidth()
             .clip(track)
             .background(if (dark || LocalBrand.current != null) colors.surfaceVariant else StarTokens.SegmentBg)
             .padding(3.dp)
     ) {
         val width = maxWidth / options.size
+        val typeSize = if (options.size > 4) 12.sp else 13.sp
+        val density = LocalDensity.current
+        val wrap = with(density) { typeSize.toDp() * options.maxOf { it.length } + 8.dp > width }
+        val height = with(density) {
+            maxOf(StarTokens.SegmentHeight - 6.dp, 18.sp.toDp() * (if (wrap) 2 else 1) + 12.dp)
+        }
         val offset = animateDpAsState(
             targetValue = width * selectedIndex.coerceIn(options.indices),
             animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f),
@@ -226,30 +313,32 @@ fun StarSegmentedPill(
         )
         if (selectedIndex in options.indices) {
             Surface(
-                modifier = Modifier.offset { androidx.compose.ui.unit.IntOffset(offset.value.roundToPx(), 0) }.width(width).fillMaxHeight(),
+                modifier = Modifier.offset { androidx.compose.ui.unit.IntOffset(offset.value.roundToPx(), 0) }.width(width).height(height),
                 shape = thumb,
-                color = if (dark) lerp(colors.surface, colors.primary, .12f) else StarTokens.CardBg,
-                border = BorderStroke(.8.dp, colors.primary.copy(alpha = .09f)),
+                color = if (dark) lerp(colors.surface, colors.primary, .24f) else StarTokens.CardBg,
+                border = BorderStroke(.8.dp, colors.primary.copy(alpha = if (dark) .24f else .09f)),
                 shadowElevation = 1.dp
             ) {}
         }
-        Row(Modifier.fillMaxWidth().fillMaxHeight().selectableGroup()) {
+        Row(Modifier.fillMaxWidth().height(height).selectableGroup()) {
             options.forEachIndexed { index, label ->
                 val selected = index == selectedIndex
                 Box(
-                    Modifier.weight(1f).fillMaxHeight().clip(thumb)
+                    Modifier.weight(1f).fillMaxHeight().clip(thumb).starHover(!selected)
                         .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(index) }),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = label,
                         modifier = Modifier.padding(horizontal = 3.dp),
-                        fontSize = if (options.size > 4) 12.sp else 13.sp,
-                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                        fontSize = typeSize,
+                        lineHeight = 18.sp,
+                        textAlign = TextAlign.Center,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (selected) {
-                            if (dark) colors.primary else StarTokens.PrimaryDeep
+                            if (dark) colors.onSurface else StarTokens.PrimaryDeep
                         } else if (dark) colors.onSurfaceVariant else StarTokens.TextSecondary,
-                        maxLines = 1,
+                        maxLines = if (wrap) 2 else 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -281,8 +370,8 @@ fun StarSafeTopBar(
                 modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge,
+                    textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 titleAccessory?.invoke()
             }
             Row(Modifier.widthIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, content = actions)

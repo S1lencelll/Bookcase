@@ -39,7 +39,7 @@ internal suspend fun bookWallPoster(
     card.draw { drawRect(Brush.linearGradient(listOf(Color(0xFF1A1438), Color(0xFF3E2468)))) }
     card.line(if (year == 0) "完结书墙" else "$year 年度完结书墙", 72, 130, 54, bold = true)
     val rated = entries.map { it.rating }.filter { it > 0 }
-    val average = if (rated.isEmpty()) "" else (rated.average() * 10).roundToInt().let { " · 平均打分 ${it / 10}.${it % 10} ★" }
+    val average = if (rated.isEmpty()) "" else (rated.average() * 10).roundToInt().let { " · 平均打分 ${it / 10}.${it % 10} 分" }
     card.line("共完结 ${entries.size} 本$average" + if (pages > 1) "   ·   ${page+1} / $pages" else "", 72, 184, 28, lilac)
     for ((index, book) in entries.withIndex()) {
         val x = 72 + index % 3 * 324
@@ -61,7 +61,7 @@ internal suspend fun bookWallPoster(
         if (image == null) card.line(book.bookTitle, x+22, y+75, 30, width=244, lines=5, bold=true)
         card.line(book.bookTitle, x, y+441, 24, width=288)
         val n = book.rating.coerceIn(0, 5)
-        card.line("★".repeat(n)+"☆".repeat(5-n), x, y+476, 22, gold, 288)
+        card.line("评分 $n / 5", x, y+476, 22, gold, 288)
     }
     card.line("星 阅    /    S T A R   R E A D E R", 72, height - 64, 26, lilac)
     return card.image

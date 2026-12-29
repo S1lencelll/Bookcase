@@ -48,7 +48,10 @@ internal fun Downloads(a: LibraryState) {
         if(run!=null) item{ DownloadStrip(a,run) }
         item{Picker(listOf("全部网文","已缓存"),mode){mode=it}}
         if(selected.isEmpty()) item {
-            StarEmptyState(Icons.Rounded.CloudDownload,"暂无可管理的章节","在发现页添加网络小说，本地导入的文件本身就可以离线阅读。")
+            if(mode==1 && volumes.isNotEmpty()) StarEmptyState(Icons.Rounded.CloudDownload,
+                "还没有缓存章节","切回全部网文，选一本书下载章节。",actionLabel="查看全部网文",onAction={mode=0})
+            else StarEmptyState(Icons.Rounded.CloudDownload,"暂无可管理的章节",
+                "在发现页添加网络小说，本地导入的文件本身就可以离线阅读。",actionLabel="去发现",onAction={a.page=Panel.DISCOVER})
         }
         items(selected,key={it.id}){v->
             StarSectionCard {
@@ -88,17 +91,18 @@ private fun DownloadStrip(a:LibraryState,task:CacheRun) {
 @Composable
 internal fun CacheSheet(a:LibraryState,v:Volume,close:()->Unit) {
     var toc by remember(v.id){mutableStateOf<List<Chapter>?>(null)}
-    var cached by remember(v.id){mutableStateOf<Set<Int>>(emptySet())}
+    var index by remember(v.id){mutableStateOf<androidx.compose.runtime.snapshots.SnapshotStateMap<Int, Unit>?>(null)}
+    val cached = index?.toMap()?.keys.orEmpty()
     var picks by remember(v.id){mutableStateOf<Set<Int>>(emptySet())}
     var filter by remember{mutableIntStateOf(0)}
     var confirm by remember{mutableStateOf(false)}
     var search by remember{mutableStateOf("")}
     var error by remember{mutableStateOf("")}
     val active=a.download?.takeIf {it.id==v.id}
-    LaunchedEffect(v.id,v.cached,active?.running){
+    LaunchedEffect(v.id){
         try {
             if(toc==null)toc=withContext(Dispatchers.Default){a.store.catalog(v.id)}
-            cached=withContext(Dispatchers.Default){a.store.cached(v.id)}
+            index=a.offlineIndex(v.id)
         }catch(e:CancellationException){throw e}catch(e:Exception){error=e.notice()}
     }
     val indices=remember(toc,cached,filter,search){toc.orEmpty().indices.filter { i->
@@ -109,23 +113,29 @@ internal fun CacheSheet(a:LibraryState,v:Volume,close:()->Unit) {
     val list=rememberLazyListState()
     LaunchedEffect(search,filter){list.scrollToItem(0)}
     ModalBottomSheet(onDismissRequest=close,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),containerColor=colors.surface) {
-        Column(Modifier.fillMaxHeight(.88f).imePadding().navigationBarsPadding().padding(horizontal=16.dp),
+        Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().fillMaxHeight(.90f).padding(horizontal=16.dp),
             verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            Text(v.title,style=type.titleLarge,maxLines=1,overflow=TextOverflow.Ellipsis)
-            if(active?.running==true)DownloadStrip(a,active)
-            if(error.isNotBlank())Text(error,color=colors.error)
-            StarSegmentedPill(listOf("全部 ${v.count}","已存 ${cached.size}","未存 ${v.count-cached.size}"),filter,{filter=it;picks=emptySet()})
+            SheetHeading(v.title,close)
             Field(search,"查找章节",{search=it;picks=emptySet()})
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())){
-                TextButton({picks=if(picks.size==indices.size)emptySet() else indices.toSet()}){Text(if(picks.size==indices.size)"取消全选" else "全选结果")}
-                for(size in listOf(10,30,50)) TextButton({picks=indices.asSequence().filter{it>=v.chapter && it !in cached}.take(size).toSet()},
-                    enabled=filter!=1){Text("从当前选 $size 章")}
-            }
-            if(toc==null && error.isBlank())LinearProgressIndicator(Modifier.fillMaxWidth())
-            if(indices.isEmpty() && toc!=null)Text("没有符合条件的章节",color=colors.onSurfaceVariant)
             LazyColumn(Modifier.weight(1f),state=list) {
+                if(active?.running==true)item { DownloadStrip(a,active) }
+                if(error.isNotBlank())item { PocketMessage(Icons.Rounded.ErrorOutline,error,error=true) }
+                item {
+                    StarSegmentedPill(listOf("全部 ${v.count}","已存 ${cached.size}","未存 ${v.count-cached.size}"),filter,{filter=it;picks=emptySet()})
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())){
+                        TextButton({picks=if(picks.size==indices.size)emptySet() else indices.toSet()},enabled=indices.isNotEmpty()){
+                            Text(if(indices.isNotEmpty() && picks.size==indices.size)"取消全选" else "全选结果")
+                        }
+                        for(size in listOf(10,30,50)) TextButton({picks=indices.asSequence().filter{it>=v.chapter && it !in cached}.take(size).toSet()},
+                            enabled=filter!=1 && indices.isNotEmpty()){Text("从当前选 $size 章")}
+                    }
+                    if(toc==null && error.isBlank())LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if(indices.isEmpty() && toc!=null)Text("没有符合条件的章节",color=colors.onSurfaceVariant)
+                }
                 items(indices,key={it}) { i->
-                    Row(Modifier.fillMaxWidth().clickable {picks=if(i in picks)picks-i else picks+i}.heightIn(min=52.dp),
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .background(if(i in picks)colors.primary.copy(.09f) else Color.Transparent)
+                        .clickable {picks=if(i in picks)picks-i else picks+i}.heightIn(min=52.dp),
                         verticalAlignment=Alignment.CenterVertically) {
                         Checkbox(i in picks,null)
                         Text(toc.orEmpty()[i].title,Modifier.weight(1f).padding(10.dp),style=type.bodyMedium)
@@ -139,7 +149,7 @@ internal fun CacheSheet(a:LibraryState,v:Volume,close:()->Unit) {
             }
         }
     }
-    if(confirm)Confirm("清理 ${removable.size} 章缓存？","仅移除正文副本，保留书架、阅读进度和笔记。","清理",{confirm=false}){
+    if(confirm)Confirm("清理 ${removable.size} 章缓存？","仅移除正文副本，保留书架、阅读进度和笔记。","清理",{confirm=false},destructive=true){
         confirm=false;a.clearContent(v,removable);picks=emptySet()
     }
 }

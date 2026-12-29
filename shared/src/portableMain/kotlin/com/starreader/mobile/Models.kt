@@ -72,6 +72,7 @@ internal data class Volume(
     val group: String = "",
     val pinned: Long = 0L,
     val done: Boolean = false,
+    // Number appended since import. Keep this range stable even when chapters are read out of order.
     val fresh: Int = 0,
     val cached: Int = 0,
     val seconds: Long = 0,
@@ -79,8 +80,12 @@ internal data class Volume(
     val visited: Set<Int> = emptySet(),
     val review: String = "",
     val finishYear: Int = 0,
-    val animeProvider: Int? = null
+    val animeProvider: Int? = null,
+    // Older libraries used readAt for both shelf recency and progress.
+    val progressUpdatedAt: Long? = null,
+    val contentSha256: String = ""
 ) : ShelfBook {
+    val positionTime get() = progressUpdatedAt ?: readAt
     override val isComic get() = sourceType == COMIC || sourceType == MANGA
     val web get() = sourceType == WEB || sourceType == MANGA
     val playable get() = sourceType == VIDEO || sourceType == AUDIO
@@ -101,14 +106,19 @@ internal data class Volume(
     }
     val facts get() = ShelfFacts(
         web, isComic, sourceType == WEB, readAt, added, progress, chapter, offset,
-        count, chars, done || (!web && progress >= .999f), fresh, group.isBlank()
+        count, chars, done || (!web && progress >= .999f), newChapters, group.isBlank()
     )
     override val isPinned get() = pinned > 0
     override val coverSeed get() = title.hashCode()
-    override val newChapters get() = if(done) 0 else fresh
+    override val newChapters: Int get() {
+        if (done || fresh <= 0 || count <= 0) return 0
+        val start = (count - fresh).coerceAtLeast(0)
+        return if (visited.size < count - start) count - start - visited.count { it in start until count }
+        else (start until count).count { it !in visited }
+    }
     override val progressPercent get() = progress
     override val markedFinished get() = done
-    override val latestTitle get() = if(fresh == 0) "" else "第 $count 章"
+    override val latestTitle get() = if(newChapters == 0) "" else "第 $count 章"
     override val groupName get() = group
     override val isEpub get() = sourceType == EPUB
     override val isWebNovel get() = sourceType == WEB
@@ -201,7 +211,10 @@ internal data class Preferences(
     val comicStrip: Boolean = true,
     val wallpaper: Boolean = false,
     val excludeAi: Boolean = true,
-    val matureArt: Boolean = false
+    val matureArt: Boolean = false,
+    val speechMultiRole: Boolean = false,
+    val speechActors: Map<String, String> = emptyMap(),
+    val speechStyle: Int = 1
 )
 
 @Serializable
@@ -224,10 +237,14 @@ internal data class Diary(
 @Serializable internal data class PocketStudio(
     val name:String="同桌",val stars:Int=30,val affinity:Int=0,val mood:Int=0,val showOnShelf:Boolean=true,
     val claimed:Map<String,String> = emptyMap(),val owned:Set<String> = emptySet(),
+    // Keep the old decoration inventory and coordinates decodable without rendering stickers.
     val selections:Map<String,Int> = emptyMap(),val roomName:String="同桌的藏书阁",val positionX:Float=.5f,val positionY:Float=.48f,
     val weather:Int=0,val layout:Int=0,val arrangements:Map<Int,List<Placement>> = emptyMap(),
     val favorites:Set<String> = emptySet(),val musicVolume:Float=.7f,val musicLoop:Boolean=false,
-    val speed:Float=5.5f,val offset:Int=0,val practice:Boolean=false
+    val speed:Float=5.5f,val offset:Int=0,val practice:Boolean=false,
+    val starCat:Boolean=false,
+    val daylight: Int = 0, val modern: Boolean = false, val hotspots: Boolean = true,
+    val loungeMotion: Boolean = true, val loungeWall: String = "", val useLoungeWall: Boolean = false
 )
 
 @Serializable internal data class Heading(val name:String,val pattern:String,val maxTitleLength:Int=60,val isEnabled:Boolean=true)
@@ -237,7 +254,10 @@ internal data class Diary(
     val date: String, val tags: List<String> = emptyList()
 )
 @Serializable internal data class ChatLine(val answer:Boolean,val text:String)
-@Serializable internal data class BookChat(val id:Long= freshId(),val title:String,val endpoint:String,val messages:List<ChatLine>)
+@Serializable internal data class BookChat(
+    val id: Long = freshId(), val title: String, val endpoint: String, val messages: List<ChatLine>,
+    val mascot: String = ""
+)
 
 @Serializable
 internal data class BestBeat(val score:Int,val grade:String)

@@ -2,6 +2,13 @@
 
 package com.starreader.app.ui.starlight
 
+import com.starreader.app.ui.components.StarAdjustment
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -24,7 +31,8 @@ import com.starreader.app.ui.circle.ProfileWishes
 private fun PaintControl(label:String,value:Int,choose:(Int)->Unit) {
     var hex by remember(value) {mutableStateOf(value.toString(16).uppercase().padStart(6,'0'))}
     Row(verticalAlignment=Alignment.CenterVertically) {
-        Box(Modifier.size(38.dp).background(rgb(value),CircleShape))
+        Box(Modifier.size(38.dp).background(rgb(value), CircleShape)
+            .border(.8.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape))
         Text(label,Modifier.weight(1f).padding(start=12.dp))
         OutlinedTextField(hex,{ s ->
             hex=s.removePrefix("#").uppercase().filter { it in "0123456789ABCDEF" }.take(6)
@@ -34,8 +42,14 @@ private fun PaintControl(label:String,value:Int,choose:(Int)->Unit) {
     LazyRow(horizontalArrangement=Arrangement.spacedBy(9.dp)) {
         val paints=listOf(0x6753aa,0x5668a4,0x2478c5,0x387874,0x568852,0xc99c45,0xcd7651,0xc14974,0x994a8a,0x373849)
         items(paints.size) {i ->
-            Box(Modifier.size(34.dp).clip(CircleShape).background(rgb(paints[i])).clickable {choose(paints[i])},contentAlignment=Alignment.Center) {
-                if(value==paints[i]) Icon(Icons.Rounded.Check,"已选",tint=Color.White)
+            val picked = value == paints[i]
+            val paint = rgb(paints[i])
+            Box(Modifier.size(46.dp).clip(CircleShape)
+                .semantics { contentDescription = "$label #${paints[i].toString(16).uppercase().padStart(6, '0')}" }
+                .selectable(picked, role = Role.RadioButton) { choose(paints[i]) }
+                .then(if (picked) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape) else Modifier)
+                .padding(4.dp).background(paint, CircleShape), contentAlignment = Alignment.Center) {
+                if (picked) Icon(Icons.Rounded.Check, null, tint = if (paint.luminance() < .18f) Color.White else Color.Black)
             }
         }
     }
@@ -66,8 +80,8 @@ internal fun ThemeProof(h:History,night:Boolean){
     var invert by remember { mutableStateOf(false) }
     Row(verticalAlignment=Alignment.CenterVertically) {
         Text("实时预览",Modifier.weight(1f),fontWeight=FontWeight.Bold)
-        IconButton(h::undo,enabled=h.back) { Icon(Icons.Rounded.Undo,"撤销") }
-        IconButton(h::redo,enabled=h.next) { Icon(Icons.Rounded.Redo,"重做") }
+        IconButton(h::undo,enabled=h.back) { Icon(Icons.AutoMirrored.Rounded.Undo,"撤销") }
+        IconButton(h::redo,enabled=h.next) { Icon(Icons.AutoMirrored.Rounded.Redo,"重做") }
         ActionGlyph(if(invert.xor(night)) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,"切换预览明暗") {invert=!invert}
     }
     Choices(listOf("名片","书架","阅读","音乐","小屋"),page){page=it}
@@ -82,7 +96,7 @@ internal fun ThemeProof(h:History,night:Boolean){
                         Row(verticalAlignment=Alignment.CenterVertically) {
                             Expression(0,Modifier.size(44.dp))
                             Column(Modifier.padding(start=12.dp)) {
-                                Text("白龙同桌",fontWeight=FontWeight.Bold,color=Color.White)
+                                Text("星阅同桌",fontWeight=FontWeight.Bold,color=Color.White)
                                 Text("书架  47 本　 ·　 连续  12 天",fontSize=12.sp,color=Color.White)
                             }
                         }
@@ -124,7 +138,7 @@ internal fun ThemeProof(h:History,night:Boolean){
                     else->Box(Modifier.fillMaxWidth().height(170.dp)) {
                         SampleRoom(Modifier.fillMaxSize())
                         Box(Modifier.fillMaxSize().background(rgb(d.main).copy(.23f)))
-                        Dragon(Modifier.align(Alignment.BottomCenter).fillMaxHeight(.85f))
+                        Dragon(Modifier.align(Alignment.BottomCenter).fillMaxHeight(.85f).aspectRatio(684f / 1536f))
                     }
                 }
             }
@@ -185,7 +199,8 @@ internal fun WorkshopBody(history:History, saved:List<WorkshopSkin>, close:()->U
                 items(samples.size) { i ->
                     val p=samples[i]
                     Column(Modifier.width(100.dp).clip(RoundedCornerShape(17.dp)).background(colors.surface)
-                        .clickable {history.change(p)}.padding(10.dp)) {
+                        .border(if (draft == p) 1.5.dp else .8.dp, if (draft == p) colors.primary else colors.outlineVariant, RoundedCornerShape(17.dp))
+                        .selectable(draft == p, role = Role.RadioButton) { history.change(p) }.padding(10.dp)) {
                         Box(Modifier.fillMaxWidth().height(37.dp).background(Brush.linearGradient(listOf(rgb(p.main),rgb(p.accent))),RoundedCornerShape(10.dp)))
                         Text(p.name,Modifier.padding(top=7.dp),fontSize=13.sp)
                     }
@@ -195,17 +210,14 @@ internal fun WorkshopBody(history:History, saved:List<WorkshopSkin>, close:()->U
                 OutlinedTextField(draft.name,{history.change(draft.copy(name=it.take(20)))},Modifier.fillMaxWidth(),singleLine=true,label={Text("主题名称")})
                 PaintControl("主色",draft.main) {history.change(draft.copy(main=it))}
                 PaintControl("辅助色",draft.accent) {history.change(draft.copy(accent=it))}
-                Text("底色浓度　${draft.tint}%")
-                Slider(draft.tint.toFloat(),{history.change(draft.copy(tint=it.roundToInt()))},valueRange=2f..18f)
-                Text("卡片圆角　${draft.round} dp")
-                Slider(draft.round.toFloat(),{history.change(draft.copy(round=it.roundToInt()))},valueRange=4f..28f)
+                StarAdjustment("底色浓度", "${draft.tint}%", draft.tint.toFloat(),{history.change(draft.copy(tint=it.roundToInt()))},valueRange=2f..18f)
+                StarAdjustment("卡片圆角", "${draft.round} dp", draft.round.toFloat(),{history.change(draft.copy(round=it.roundToInt()))},valueRange=4f..28f)
                 Row(Modifier.horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically) {
                     OutlinedButton(wallpaper){Text("选择书架壁纸")}
                     if(draft.wall.isNotBlank()) TextButton({history.change(draft.copy(wall=""))}) {Text("移除")}
                 }
                 if(draft.wall.isNotBlank()) {
-                    Text("壁纸可见度　${draft.opacity}%")
-                    Slider(draft.opacity.toFloat(),{history.change(draft.copy(opacity=it.roundToInt()))},valueRange=5f..35f)
+                    StarAdjustment("壁纸可见度", "${draft.opacity}%", draft.opacity.toFloat(),{history.change(draft.copy(opacity=it.roundToInt()))},valueRange=5f..35f)
                 }
                 Text("主色会按明暗模式调整文字对比度。导出仅包含配色和样式。",fontSize=12.sp,color=colors.onSurfaceVariant)
             }
@@ -247,21 +259,19 @@ internal fun StyleMixer(h:History, saved:List<WorkshopSkin>, assets:@Composable 
         Choices(listOf("版式","质感","页面联动","自动切换"),mode){mode=it}
         when(mode) {
             0->{
-                Hint("字体　·　${s.scale}%")
+                Hint("字体")
                 Choices(listOf("默认","衬线","简洁","等宽"),s.font){update(s.copy(font=it,typeUri=""))}
-                Slider(s.scale.toFloat(),{update(s.copy(scale=it.roundToInt()))},valueRange=90f..120f)
+                StarAdjustment("字体大小", "${s.scale}%", s.scale.toFloat(),{update(s.copy(scale=it.roundToInt()))},valueRange=90f..120f)
                 assets()
                 Hint("底栏样式")
                 Choices(listOf("图文","仅图标","选中显示文字"),s.nav){update(s.copy(nav=it))}
-                Hint("网格书架 · ${s.columns} 列 · 封面宽高比 ${s.ratio}%")
+                Hint("网格书架 · ${s.columns} 列")
                 Choices(listOf("两列","三列","四列","五列"),s.columns-2){update(s.copy(columns=it+2))}
-                Slider(s.ratio.toFloat(),{update(s.copy(ratio=it.roundToInt()))},valueRange=55f..100f)
+                StarAdjustment("封面宽高比", "${s.ratio}%", s.ratio.toFloat(),{update(s.copy(ratio=it.roundToInt()))},valueRange=55f..100f)
             }
             1->{
-                Hint("卡片不透明度  ${s.glass}%")
-                Slider(s.glass.toFloat(),{update(s.copy(glass=it.roundToInt()))},valueRange=65f..100f)
-                Hint("阴影  ${s.depth} dp")
-                Slider(s.depth.toFloat(),{update(s.copy(depth=it.roundToInt()))},valueRange=0f..12f)
+                StarAdjustment("卡片不透明度", "${s.glass}%", s.glass.toFloat(),{update(s.copy(glass=it.roundToInt()))},valueRange=65f..100f)
+                StarAdjustment("阴影", "${s.depth} dp", s.depth.toFloat(),{update(s.copy(depth=it.roundToInt()))},valueRange=0f..12f)
                 Choices(listOf("无边线","细边线","双倍宽度"),s.edge){update(s.copy(edge=it))}
                 Choices(listOf("静态","星屑","细雨","落雪"),s.particles){update(s.copy(particles=it))}
                 wall()

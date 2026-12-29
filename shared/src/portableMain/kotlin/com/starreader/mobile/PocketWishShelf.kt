@@ -71,9 +71,9 @@ internal fun WantToRead(a:LibraryState, post:JsonObject) {
     val author=post.str("book_author").trim()
     val id="wish:$kind:${title.length}:$title:$author"
     val saved=id in a.wishes
-    IconToggleButton(saved, { yes ->
+    FilledTonalIconToggleButton(saved, { yes ->
         a.wish(id,if (yes) PocketWish(title,author,kind=="comic") else null)
         a.tell(if(yes) "已加入想读清单" else "已移出想读清单")
     }) { Icon(if (saved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-        if(saved) "从想读移除" else "加入想读清单", tint=colors.primary) }
+        if(saved) "从想读移除" else "加入想读清单") }
 }

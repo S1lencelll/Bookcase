@@ -2,7 +2,12 @@
 
 package com.starreader.app.ui.discover
 
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import com.starreader.app.ui.components.StarEmptyState
+import com.starreader.app.ui.components.StarEmptyArt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Tune
@@ -79,10 +84,15 @@ internal data class SourceOption(
 
 @Composable
 internal fun SourceButton(name: String, picker: () -> Unit) {
-    Text(name.take(6) + " ▾",
-        Modifier.widthIn(max = 124.dp).padding(horizontal = 6.dp).clip(RoundedCornerShape(24.dp)).background(CircleUiTokens.inset)
-            .clickable(onClick = picker).padding(horizontal = 9.dp, vertical = 6.dp),
-        maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = CircleUiTokens.PrimaryDeep)
+    Row(Modifier.widthIn(max = 124.dp).padding(horizontal = 6.dp).clip(RoundedCornerShape(24.dp))
+        .background(CircleUiTokens.inset)
+        .clickable(role = Role.Button, onClickLabel = "切换来源", onClick = picker)
+        .padding(start = 9.dp, end = 5.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            fontSize = 12.sp, color = CircleUiTokens.PrimaryDeep)
+        Icon(Icons.Filled.ArrowDropDown, null, Modifier.size(18.dp), tint = CircleUiTokens.PrimaryDeep)
+    }
 }
 
 @Composable
@@ -97,7 +107,7 @@ internal fun CatalogBar(
             searching = searching, leading = {
                 SourceButton(if (aggregate || search) "全源聚合" else source ?: "全源聚合", picker)
             })
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (search) Text(searchHint, Modifier.weight(1f),
                 fontSize = 12.sp, color = CircleUiTokens.TextSecondary)
             else LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -166,7 +176,7 @@ internal fun SourcePicker(
                     if (enabled.isEmpty()) StarEmptyState(Icons.Filled.Source, "暂无来源", "请先启用或导入来源。",
                         actionLabel = "管理来源", onAction = onManage)
                     else StarEmptyState(Icons.Rounded.SearchOff, "没有匹配的来源", "请检查来源名称或分组。",
-                        actionLabel = "清除筛选", onAction = { filter = "" })
+                        actionLabel = "清除筛选", onAction = { filter = "" }, art = StarEmptyArt.SEARCH, compact = true)
                 }
             }
         }
@@ -194,13 +204,14 @@ internal fun SourceChoice(title: String, detail: String, selected: Boolean, onCl
 internal fun GroupChip(label: String, selected: Boolean, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
+        modifier = Modifier.semantics { this.selected = selected },
         shape = RoundedCornerShape(12.dp),
         color = if (selected) MaterialTheme.colorScheme.primaryContainer else StarPalette.Card,
         border = if (selected) null else androidx.compose.foundation.BorderStroke(.8.dp,StarPalette.CardBorder)
     ) {
         Text(
             label,
-            modifier = Modifier.widthIn(max = 184.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.widthIn(max = 184.dp).padding(horizontal = 12.dp, vertical = 10.dp),
             fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -215,11 +226,11 @@ internal fun CatalogEntry(book: SourceBook, grid: Boolean, count: Int, owned: Bo
     val cover: @Composable () -> Unit = {
         Box(
             modifier = (if (grid) Modifier.fillMaxWidth().aspectRatio(.75f) else Modifier.size(54.dp, 72.dp))
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(9.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant)
         ) {
-            Text("✦\n" + book.name.take(4), Modifier.align(Alignment.Center),
-                color = MaterialTheme.colorScheme.primary, fontSize = 10.sp, maxLines = 2)
+            Text(book.name.take(4), Modifier.align(Alignment.Center),
+                color = MaterialTheme.colorScheme.primary, fontSize = 11.sp, maxLines = 2)
             image()
         }
 
@@ -230,9 +241,9 @@ internal fun CatalogEntry(book: SourceBook, grid: Boolean, count: Int, owned: Bo
             Box {
                 cover()
                 if (count > 0) Text("$count 源", Modifier.align(Alignment.TopEnd).background(CircleUiTokens.PrimaryPurple,
-                    RoundedCornerShape(6.dp)).padding(4.dp), color = Color.White, fontSize = 10.sp)
+                    RoundedCornerShape(6.dp)).padding(4.dp), color = Color.White, fontSize = 11.sp)
             }
-            Text(book.name, Modifier.padding(top = 4.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
+            Text(book.name, Modifier.padding(top = 7.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
                 fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold)
             if (author != null) Text(author, fontSize = 11.sp, maxLines = 1, color = CircleUiTokens.TextSecondary, overflow = TextOverflow.Ellipsis)
         }
@@ -242,7 +253,7 @@ internal fun CatalogEntry(book: SourceBook, grid: Boolean, count: Int, owned: Bo
     val bottom = if (last) 16.dp else 0.dp
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(top, top, bottom, bottom))
         .background(CircleUiTokens.CardBg).clickable(onClick = onClick)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 92.dp).padding(horizontal = 10.dp, vertical = 6.dp),
+        Row(Modifier.fillMaxWidth().heightIn(min = 98.dp).padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             cover()
             Spacer(Modifier.width(10.dp))
@@ -262,8 +273,9 @@ internal fun CatalogEntry(book: SourceBook, grid: Boolean, count: Int, owned: Bo
                         Modifier.weight(1f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = CircleUiTokens.TextMuted)
                     Text(if (owned) "已在书架" else if (adding) "加入中" else "+ 书架",
                         Modifier.clip(RoundedCornerShape(18.dp)).background(CircleUiTokens.inset)
-                            .clickable(enabled = !owned && !adding, onClick = onAdd).padding(horizontal = 9.dp, vertical = 3.dp),
-                        fontSize = 11.sp, lineHeight = 15.sp, color = if (owned) CircleUiTokens.TextMuted else CircleUiTokens.PrimaryDeep)
+                            .clickable(enabled = !owned && !adding, role = Role.Button, onClick = onAdd)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        fontSize = 12.sp, lineHeight = 17.sp, color = if (owned) CircleUiTokens.TextMuted else CircleUiTokens.PrimaryDeep)
                 }
             }
         }
